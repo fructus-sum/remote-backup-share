@@ -13,9 +13,15 @@ IMG=rbs-keeper:dev
 SIMG=rbs-standin:dev
 WORK="$(mktemp -d)"   # test keys live only here
 LIMITS=(--memory 512m --cpus 1 --label dev.ephemeral=true)
-TUN=(--cap-add NET_ADMIN --cap-add SYS_ADMIN --device /dev/net/tun)
-# Extra Docker options for the Keeper only, e.g. KEEPER_EXTRA_CAPS="--cap-add DAC_READ_SEARCH".
-# Empty by default: the container rights in the design (NET_ADMIN, SYS_ADMIN, /dev/net/tun).
+# The Keeper's container rights, as in the design: the tunnel and firewall (NET_ADMIN,
+# /dev/net/tun) and the read-only SMB mount (SYS_ADMIN, DAC_READ_SEARCH). Hosts that use
+# AppArmor block the SMB mount under Docker's default profile, so there the Keeper runs
+# unconfined by AppArmor.
+TUN=(--cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add DAC_READ_SEARCH --device /dev/net/tun)
+if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = "Y" ]; then
+  TUN+=(--security-opt apparmor=unconfined)
+fi
+# Extra Docker options for the Keeper only, for trying other rights.
 # shellcheck disable=SC2206
 [ -n "${KEEPER_EXTRA_CAPS:-}" ] && TUN+=(${KEEPER_EXTRA_CAPS})
 VOLS=(cfg state log backups rbs)

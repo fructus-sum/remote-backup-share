@@ -96,7 +96,7 @@ jobs:
     source: {SOURCE_DIR}
     destination: sender
     mode: snapshot
-    retention: {{daily: 3, weekly: 1, monthly: 0}}
+    retention: {{daily: 7, weekly: 4, monthly: 12}}
 """
 
 

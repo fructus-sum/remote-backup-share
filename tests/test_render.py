@@ -71,6 +71,7 @@ def test_bc_config(state):
         "    source: /mnt/sources/sender",
         '  listen: "10.254.0.2"',
         "  port: 8091",
+        "    retention: {daily: 7, weekly: 4, monthly: 12}",
     ):
         assert line in text.splitlines()
     assert "web:\n  enabled: false" in text
