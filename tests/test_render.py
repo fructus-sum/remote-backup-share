@@ -1,0 +1,89 @@
+import pytest
+
+from rbs.keeper import render, start
+from rbs.state import StateError
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, "none"), ("", "none"), ("  ", "none"), ("20", "20GB"), (" 500 ", "500GB")],
+)
+def test_limit(value, expected):
+    assert render.parse_limit(value) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "20GB", "abc", "２０"])
+def test_bad_limit(value):
+    with pytest.raises(StateError, match="whole number"):
+        render.parse_limit(value)
+
+
+def test_fstab_line(state):
+    assert render.render_fstab(state) == (
+        "//10.254.0.1/k-ab12 /mnt/sources/sender cifs ro,vers=3.1.1,"
+        "credentials=/var/lib/rbs/smb.credentials,"
+        "uid=backup-controller,gid=backup-controller,noperm 0 0\n"
+    )
+
+
+def test_wg_conf(state):
+    text = render.render_wg_conf(state, "PRIV", "PSK")
+    assert "PrivateKey = PRIV" in text
+    assert "PresharedKey = PSK" in text
+    assert "AllowedIPs = 10.254.0.1/32" in text
+    assert "PersistentKeepalive = 25" in text
+    assert "Endpoint" not in text
+
+
+def test_nft_only_sender_on_the_tunnel(state):
+    text = render.render_nft(state)
+    assert 'iifname "wg0" ip saddr 10.254.0.1 tcp dport { 22, 8091 } accept' in text
+    assert 'oifname "wg0" ip daddr 10.254.0.1 tcp dport 445 accept' in text
+    assert text.count("policy drop") == 3
+    assert 'oifname != "wg0" accept' in text
+
+
+def test_ssh_files(state):
+    cfg = render.render_sshd_config(state)
+    assert "ListenAddress 10.254.0.2" in cfg
+    for line in (
+        "PasswordAuthentication no",
+        "KbdInteractiveAuthentication no",
+        "PermitRootLogin no",
+        "AllowUsers rbs-remote",
+    ):
+        assert line in cfg.splitlines()
+    assert render.render_authorized_keys(state) == (
+        'command="sudo -n /usr/local/bin/backupctl tui --remote",restrict,pty '
+        f"{state.remote_screen_key}\n"
+    )
+    assert render.render_sudoers() == (
+        "rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/backupctl tui --remote\n"
+    )
+
+
+def test_bc_config(state):
+    text = render.render_bc_config(state, "Europe/Berlin")
+    for line in (
+        "  container: true",
+        '  timezone: "Europe/Berlin"',
+        '  time: "02:00"',
+        "    source: /mnt/sources/sender",
+        '  listen: "10.254.0.2"',
+        "  port: 8091",
+    ):
+        assert line in text.splitlines()
+    assert "web:\n  enabled: false" in text
+    assert "enabled: false\n    to: configured-during-install" in text
+
+
+def test_no_state_no_code(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("RBS_PAIRING_CODE", raising=False)
+    assert start.start(tmp_path) == 2
+    assert "This Keeper is not paired yet." in capsys.readouterr().out
+
+
+def test_code_set(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RBS_PAIRING_CODE", "RBS1-x")
+    assert start.start(tmp_path) == 2
+    assert "Pairing is not built yet" in capsys.readouterr().out

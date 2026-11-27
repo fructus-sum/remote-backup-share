@@ -1,0 +1,34 @@
+# The Keeper image. Build it with scripts/build-keeper.sh (it fetches the pinned Backup
+# Controller wheel into vendor/ first).
+FROM python:3.13.9-slim-trixie
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      wireguard-tools wireguard-go cifs-utils openssh-server openssh-client sudo nftables \
+      tini iproute2 rsync procps ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# The three accounts Backup Controller needs, plus the one the remote screen signs in as.
+RUN groupadd --system backup-readers \
+ && useradd --system --no-create-home --shell /usr/sbin/nologin backup-controller \
+ && useradd --system --no-create-home --shell /usr/sbin/nologin backup-web \
+ && usermod -aG backup-readers backup-controller \
+ && usermod -aG backup-readers backup-web \
+ && useradd --create-home --shell /bin/bash rbs-remote \
+ && usermod -p '*' rbs-remote \
+ && mkdir -p /run/sshd
+
+# Backup Controller, from the wheel built by scripts/fetch-bc.sh, with the encryption extra.
+COPY vendor/backup_controller-*.whl /tmp/bc/
+RUN pip install --no-cache-dir /tmp/bc/backup_controller-*.whl "cryptography>=42,<47" \
+ && rm -rf /tmp/bc
+
+COPY pyproject.toml README.md /src/
+COPY src /src/src
+RUN pip install --no-cache-dir /src && rm -rf /src
+
+ENV PYTHONUNBUFFERED=1
+VOLUME ["/etc/backup-controller", "/var/lib/backup-controller", "/var/log/backup-controller", \
+        "/backups", "/var/lib/rbs"]
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["tini", "--", "rbs-keeper"]

@@ -20,3 +20,6 @@ __pycache__/
 
 # Local test output
 .test-out/
+
+# Built BackupController wheel (see scripts/fetch-bc.sh)
+vendor/

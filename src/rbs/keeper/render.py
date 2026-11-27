@@ -1,0 +1,184 @@
+"""Pure functions that turn the saved state (and a few settings) into file contents.
+
+Nothing here touches the disk or runs a program, so each one is easy to test.
+"""
+
+from __future__ import annotations
+
+import json
+
+from rbs.state import KeeperState, StateError
+
+WG_INTERFACE = "wg0"
+NAMES_PORT = 8091
+SOURCE_DIR = "/mnt/sources/sender"
+SMB_CREDENTIALS = "/var/lib/rbs/smb.credentials"
+BACKUPCTL = "/usr/local/bin/backupctl"
+REMOTE_USER = "rbs-remote"
+SSH_DIR = "/var/lib/rbs/ssh"
+SSH_HOST_KEY = f"{SSH_DIR}/ssh_host_ed25519_key"
+SSHD_CONFIG = "/etc/ssh/rbs_sshd_config"
+AUTHORIZED_KEYS = "/etc/ssh/rbs_authorized_keys"
+SUDOERS_FILE = "/etc/sudoers.d/rbs-remote"
+
+
+def parse_limit(value: str | None) -> str:
+    """The argument for `backupctl storage set-limit`: `<N>GB`, or `none` when empty."""
+    text = (value or "").strip()
+    if not text:
+        return "none"
+    if not text.isascii() or not text.isdigit() or int(text) < 1:
+        raise StateError(
+            "KEEPER_LIMIT_GB must be a whole number of gigabytes, such as 500, "
+            "or empty for no limit."
+        )
+    return f"{int(text)}GB"
+
+
+def render_bc_config(state: KeeperState, timezone: str = "UTC") -> str:
+    """Backup Controller's settings for a first start. JSON strings are valid YAML."""
+    q = json.dumps
+    return f"""\
+version: 1
+host:
+  role: frequent-host
+  display_name: Keeper
+  timezone: {q(timezone)}
+  container: true
+destination:
+  root: /backups
+  expected_filesystem_id: configured-during-install
+storage:
+  warning_free_percent: 20
+  critical_free_percent: 10
+  minimum_free: 1GB
+schedule:
+  type: daily
+  time: "02:00"
+  shutdown_after_backup: false
+maintenance:
+  package_updates:
+    enabled: false
+    day_of_month: 5
+    time: "04:00"
+reports:
+  monthly:
+    enabled: true
+    day_of_month: 1
+    time: "08:00"
+notifications:
+  email:
+    enabled: false
+    to: configured-during-install
+    smtp_credentials_file: /etc/backup-controller/smtp.credentials
+web:
+  enabled: false
+names_endpoint:
+  enabled: true
+  listen: {q(state.keeper_addr)}
+  port: {NAMES_PORT}
+safety_defaults:
+  snapshot:
+    modified: {{percent: 20, minimum_files: 100}}
+    deleted: {{percent: 10, minimum_files: 50}}
+    combined: {{percent: 20, minimum_files: 150}}
+    affected_bytes_percent: 25
+  mirror:
+    modified: {{percent: 10, minimum_files: 100}}
+    deleted: {{percent: 5, minimum_files: 50}}
+    combined: {{percent: 10, minimum_files: 100}}
+    affected_bytes_percent: 10
+  new_files_warning: {{percent: 20, minimum_files: 1000, bytes_percent: 20}}
+jobs:
+  sender:
+    enabled: true
+    display_name: Sender
+    source: {SOURCE_DIR}
+    destination: sender
+    mode: snapshot
+    retention: {{daily: 3, weekly: 1, monthly: 0}}
+"""
+
+
+def render_fstab(state: KeeperState) -> str:
+    return (
+        f"//{state.sender_addr}/{state.share} {SOURCE_DIR} cifs "
+        f"ro,vers=3.1.1,credentials={SMB_CREDENTIALS},"
+        "uid=backup-controller,gid=backup-controller,noperm 0 0\n"
+    )
+
+
+def render_wg_conf(state: KeeperState, private_key: str, preshared_key: str) -> str:
+    """For `wg setconf`. The endpoint is set separately so a name that does not resolve yet
+    cannot stop the tunnel from coming up."""
+    return (
+        "[Interface]\n"
+        f"PrivateKey = {private_key}\n"
+        "\n[Peer]\n"
+        f"PublicKey = {state.sender_pub}\n"
+        f"PresharedKey = {preshared_key}\n"
+        f"AllowedIPs = {state.sender_addr}/32\n"
+        "PersistentKeepalive = 25\n"
+    )
+
+
+def render_nft(state: KeeperState) -> str:
+    s = state.sender_addr
+    w = WG_INTERFACE
+    return f"""\
+table inet rbs
+delete table inet rbs
+table inet rbs {{
+  chain input {{
+    type filter hook input priority 0; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    iifname "{w}" ip saddr {s} tcp dport {{ 22, {NAMES_PORT} }} accept
+  }}
+  chain forward {{
+    type filter hook forward priority 0; policy drop;
+  }}
+  chain output {{
+    type filter hook output priority 0; policy drop;
+    oifname "lo" accept
+    ct state established,related accept
+    oifname != "{w}" accept
+    oifname "{w}" ip daddr {s} tcp dport 445 accept
+  }}
+}}
+"""
+
+
+def render_sshd_config(state: KeeperState) -> str:
+    return f"""\
+ListenAddress {state.keeper_addr}
+Port 22
+HostKey {SSH_HOST_KEY}
+AuthorizedKeysFile {AUTHORIZED_KEYS}
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers {REMOTE_USER}
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+UsePAM no
+X11Forwarding no
+AllowTcpForwarding no
+PermitTunnel no
+PrintMotd no
+StrictModes yes
+LogLevel ERROR
+PidFile /run/rbs-sshd.pid
+"""
+
+
+def forced_command() -> str:
+    return f"sudo -n {BACKUPCTL} tui --remote"
+
+
+def render_authorized_keys(state: KeeperState) -> str:
+    return f'command="{forced_command()}",restrict,pty {state.remote_screen_key}\n'
+
+
+def render_sudoers() -> str:
+    return f"{REMOTE_USER} ALL=(root) NOPASSWD: {BACKUPCTL} tui --remote\n"
