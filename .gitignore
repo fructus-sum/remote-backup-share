@@ -1,0 +1,22 @@
+# Local notes and tool folders - never commit
+.dev-notes/
+
+# Editor settings
+.vscode/
+.idea/
+
+# Secrets and local env files
+*.credentials
+.env
+.env.*
+*.key
+*.pem
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Local test output
+.test-out/
