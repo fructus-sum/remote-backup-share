@@ -1,0 +1,58 @@
+"""Small helpers shared by the Keeper and the Sender: run a program, make the WireGuard
+interface (kernel module or the built-in fallback), make WireGuard keys."""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from rbs.state import StateError
+
+WG_SOCKET = Path("/var/run/wireguard/wg0.sock")
+
+
+def run(cmd: list[str], *, input_text: str | None = None, check: bool = True) -> int:
+    proc = subprocess.run(cmd, input=input_text, text=True, check=False)
+    if check and proc.returncode != 0:
+        raise StateError(f"A start-up step failed ({cmd[0]}, exit {proc.returncode}).")
+    return proc.returncode
+
+
+def wg_interface_create(userspace: bool, log: Callable[[str], None], runner: Callable = run) -> str:
+    """Create `wg0` with the kernel module when the host has it, otherwise with `wireguard-go`
+    (needs /dev/net/tun). Returns "kernel" or "userspace"."""
+    if (
+        not userspace
+        and runner(["ip", "link", "add", "wg0", "type", "wireguard"], check=False) == 0
+    ):
+        return "kernel"
+    log("Using the built-in WireGuard (the host has no WireGuard module, or it was asked for).")
+    runner(["wireguard-go", "wg0"])
+    for _ in range(50):
+        if WG_SOCKET.exists():
+            break
+        time.sleep(0.1)
+    return "userspace"
+
+
+def _wg_text(args: list[str], input_text: str | None = None) -> str:
+    proc = subprocess.run(
+        ["wg", *args], input=input_text, text=True, capture_output=True, check=False
+    )
+    if proc.returncode != 0:
+        raise StateError("Could not make a WireGuard key.")
+    return proc.stdout.strip()
+
+
+def wg_genkey() -> str:
+    return _wg_text(["genkey"])
+
+
+def wg_genpsk() -> str:
+    return _wg_text(["genpsk"])
+
+
+def wg_pubkey(private_key: str) -> str:
+    return _wg_text(["pubkey"], private_key + "\n")

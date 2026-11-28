@@ -1,0 +1,120 @@
+"""Pure functions that turn the saved Keepers into file contents (WireGuard, Samba, firewall)."""
+
+from __future__ import annotations
+
+from rbs.sender.store import Keeper, Network
+
+WG_INTERFACE = "wg0"
+ENC_DIR = "/enc"
+DATA_DIR = "/data"
+READER = "rbs-reader"  # every share reads the view as this one account
+SMB_PORT = 445
+REMOTE_SCREEN_PORT = 22
+NAMES_PORT = 8091
+
+
+def render_wg_conf(private_key: str, net: Network, keepers: list[Keeper]) -> str:
+    """For `wg setconf` and `wg syncconf`. Keepers dial in, so peers have no endpoint."""
+    out = f"[Interface]\nPrivateKey = {private_key}\nListenPort = {net.port}\n"
+    for k in keepers:
+        out += (
+            "\n[Peer]\n"
+            f"PublicKey = {k.public_key}\n"
+            f"PresharedKey = {k.preshared_key}\n"
+            f"AllowedIPs = {k.addr}/32\n"
+        )
+    return out
+
+
+def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
+    """SMB3 only, on the tunnel address only, one read-only share per Keeper.
+
+    The ACL, extended-attribute and DOS-attribute features are off: the files are served
+    as they are, and Backup Controller's rsync reads only names, sizes, dates and contents."""
+    out = f"""\
+[global]
+  server role = standalone server
+  workgroup = WORKGROUP
+  server string = Sender
+  interfaces = {net.sender_cidr}
+  bind interfaces only = yes
+  server min protocol = SMB3
+  smb ports = {SMB_PORT}
+  disable netbios = yes
+  map to guest = never
+  restrict anonymous = 2
+  security = user
+  passdb backend = tdbsam
+  load printers = no
+  printing = bsd
+  printcap name = /dev/null
+  disable spoolss = yes
+  usershare allow guests = no
+  logging = file
+  log file = /dev/stderr
+  max log size = 0
+  log level = 1
+  follow symlinks = no
+  wide links = no
+  unix extensions = no
+  ea support = no
+  store dos attributes = no
+  map archive = no
+  map hidden = no
+  map system = no
+  map readonly = no
+  nt acl support = no
+  inherit acls = no
+  vfs objects =
+"""
+    for k in keepers:
+        out += f"""
+[{k.share}]
+  path = {ENC_DIR}
+  read only = yes
+  guest ok = no
+  browseable = no
+  valid users = {k.smb_user}
+  force user = {READER}
+  hosts allow = {k.addr}
+  hosts deny = ALL
+"""
+    return out
+
+
+def render_nft(net: Network, keepers: list[Keeper]) -> str:
+    """Nothing is forwarded. From the tunnel only a paired Keeper's own address may reach
+    SMB; towards the tunnel only the remote screen and the names service may be reached.
+    From other interfaces only the WireGuard port is open."""
+    w = WG_INTERFACE
+    addrs = ", ".join(k.addr for k in keepers)
+    smb_rule = f'iifname "{w}" ip saddr {{ {addrs} }} tcp dport {SMB_PORT} accept' if addrs else ""
+    out_rule = (
+        f'oifname "{w}" ip daddr {{ {addrs} }} tcp dport '
+        f"{{ {REMOTE_SCREEN_PORT}, {NAMES_PORT} }} accept"
+        if addrs
+        else ""
+    )
+    return f"""\
+table inet rbs
+delete table inet rbs
+table inet rbs {{
+  chain input {{
+    type filter hook input priority 0; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    iifname != "{w}" udp dport {net.port} accept
+    {smb_rule}
+  }}
+  chain forward {{
+    type filter hook forward priority 0; policy drop;
+  }}
+  chain output {{
+    type filter hook output priority 0; policy drop;
+    oifname "lo" accept
+    ct state established,related accept
+    oifname != "{w}" accept
+    {out_rule}
+  }}
+}}
+"""

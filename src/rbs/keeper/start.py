@@ -14,6 +14,7 @@ from pathlib import Path
 
 from rbs import state as st
 from rbs.keeper import render
+from rbs.proc import run, wg_interface_create
 
 NOT_PAIRED = (
     "This Keeper is not paired yet. Add the pairing code from your friend's Sender "
@@ -27,13 +28,6 @@ NAMES_KEY = Path("/etc/backup-controller/names-endpoint.key")
 
 def log(message: str) -> None:
     print(f"keeper: {message}", flush=True)
-
-
-def run(cmd: list[str], *, input_text: str | None = None, check: bool = True) -> int:
-    proc = subprocess.run(cmd, input=input_text, text=True, check=False)
-    if check and proc.returncode != 0:
-        raise st.StateError(f"A start-up step failed ({cmd[0]}, exit {proc.returncode}).")
-    return proc.returncode
 
 
 def prepare_folders() -> None:
@@ -67,19 +61,7 @@ def wireguard_up(
     state: st.KeeperState, directory: Path, userspace: bool, runner: Callable = run
 ) -> str:
     """Bring up wg0. Returns "kernel" or "userspace"."""
-    mode = "userspace"
-    if (
-        not userspace
-        and runner(["ip", "link", "add", "wg0", "type", "wireguard"], check=False) == 0
-    ):
-        mode = "kernel"
-    if mode == "userspace":
-        log("Using the built-in WireGuard (the host has no WireGuard module, or it was asked for).")
-        runner(["wireguard-go", "wg0"])
-        for _ in range(50):
-            if Path("/var/run/wireguard/wg0.sock").exists():
-                break
-            time.sleep(0.1)
+    mode = wg_interface_create(userspace, log, runner)
     conf = render.render_wg_conf(
         state, st.load_private_key(directory), st.load_preshared_key(directory)
     )

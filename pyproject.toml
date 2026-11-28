@@ -15,6 +15,7 @@ dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 rbs-keeper = "rbs.keeper.__main__:main"
+rbs-sender = "rbs.sender.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rbs"]
