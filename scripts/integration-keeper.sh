@@ -29,8 +29,19 @@ PASSES=0
 FAILS=0
 
 cleanup() {
-  docker rm -f "$KEEPER" "$SENDER" >/dev/null 2>&1
-  docker ps -aq --filter "name=$ID-" | xargs -r docker rm -f >/dev/null 2>&1
+  # Unmount the share and remove the Keeper while the stand-in still answers; a share
+  # whose server has gone makes the Keeper slow or impossible to remove.
+  docker exec "$KEEPER" umount -l /mnt/sources/sender >/dev/null 2>&1
+  docker rm -f "$KEEPER" >/dev/null 2>&1
+  docker rm -f "$SENDER" >/dev/null 2>&1
+  local left
+  for _ in $(seq 90); do
+    left=$(docker ps -aq --filter "name=$ID-")
+    [ -z "$left" ] && break
+    echo "$left" | xargs -r docker rm -f >/dev/null 2>&1
+    sleep 1
+  done
+  [ -n "$(docker ps -aq --filter "name=$ID-")" ] && echo "WARNING: test containers named $ID-* are still there; remove them with: docker rm -f \$(docker ps -aq --filter name=$ID-)"
   for v in "${VOLS[@]}"; do docker volume rm -f "$ID-$v" >/dev/null 2>&1; done
   docker volume rm -f "$ID-rbs0" >/dev/null 2>&1
   docker network rm "$NET" >/dev/null 2>&1
