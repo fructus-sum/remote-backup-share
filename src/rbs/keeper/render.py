@@ -130,9 +130,17 @@ def render_wg_conf(state: KeeperState, private_key: str, preshared_key: str) -> 
     )
 
 
-def render_nft(state: KeeperState) -> str:
+def render_nft(state: KeeperState, pairing: bool = False) -> str:
+    """The Keeper's firewall. While pairing, every connection to the Sender is let out, so the
+    Sender's own firewall is what the pairing tests probe (the Keeper's own rules would hide a
+    mistake there)."""
     s = state.sender_addr
     w = WG_INTERFACE
+    to_sender = (
+        f'oifname "{w}" ip daddr {s} tcp dport 445 accept'
+        if not pairing
+        else f'oifname "{w}" ip daddr {s} accept'
+    )
     return f"""\
 table inet rbs
 delete table inet rbs
@@ -151,7 +159,7 @@ table inet rbs {{
     oifname "lo" accept
     ct state established,related accept
     oifname != "{w}" accept
-    oifname "{w}" ip daddr {s} tcp dport 445 accept
+    {to_sender}
   }}
 }}
 """

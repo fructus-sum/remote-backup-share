@@ -28,7 +28,7 @@ from pathlib import Path
 from rbs import proc
 from rbs import state as st
 from rbs.proc import run
-from rbs.sender import render, store
+from rbs.sender import pairing, render, store
 
 CONF_NAME = "gocryptfs.conf"
 PASS_NAME = "gocryptfs.pass"
@@ -307,14 +307,16 @@ def watch_endpoints(directory: Path, stop: threading.Event) -> None:
 
 
 def write_wg_conf(directory: Path, net: store.Network, keepers: list[store.Keeper]) -> None:
+    waiting, _ = pairing.live_entries(directory, time.time())
     conf = render.render_wg_conf(
-        store.sender_private_key(directory), net, keepers, load_endpoints(directory)
+        store.sender_private_key(directory), net, keepers, load_endpoints(directory), waiting
     )
     st.write_atomic(WG_CONF, conf)
 
 
 def tunnel_exists() -> bool:
-    return run(["ip", "link", "show", "wg0"], check=False) == 0
+    result = subprocess.run(["ip", "link", "show", "wg0"], capture_output=True, check=False)
+    return result.returncode == 0
 
 
 def samba_users() -> list[str]:
@@ -350,7 +352,8 @@ def apply_keepers(directory: Path, net: store.Network, *, reload_samba: bool) ->
         known = {k.share for k in keepers}
         for share in store_removed_shares(known):
             run(["smbcontrol", "smbd", "close-share", share], check=False)
-    run(["nft", "-f", "-"], input_text=render.render_nft(net, keepers))
+    _, pairing_addrs = pairing.live_entries(directory, time.time())
+    run(["nft", "-f", "-"], input_text=render.render_nft(net, keepers, pairing_addrs))
 
 
 _APPLIED = Path("/run/rbs/shares")
@@ -374,6 +377,48 @@ def reload(directory: Path, net: store.Network) -> bool:
     return True
 
 
+# --- pairing ----------------------------------------------------------------------------------
+
+
+def pairing_context(directory: Path, net: store.Network) -> pairing.Context:
+    def apply() -> None:
+        reload(directory, net)
+
+    return pairing.Context(
+        directory=directory,
+        net=net,
+        endpoint=store.parse_endpoint(os.environ.get("SENDER_ENDPOINT")),
+        reload=apply,
+        tests=lambda keeper: pairing.sender_tests(directory, keeper),
+    )
+
+
+def watch_pairing(directory: Path, net: store.Network, stop: threading.Event) -> None:
+    """Runs on its own thread: every 10 minutes removes codes that ran out and takes back
+    Keepers whose pairing never finished."""
+    while not stop.wait(pairing.CHECK_EVERY_SECONDS):
+        try:
+            with store.locked(directory):
+                if pairing.expire(directory, time.time()):
+                    reload(directory, net)
+        except (OSError, st.StateError, subprocess.SubprocessError) as exc:
+            log(f"Could not clean up the pairing codes: {exc}")
+
+
+def start_pairing(directory: Path, net: store.Network, stop: threading.Event) -> None:
+    """The pairing service listens on the tunnel address only. Without SENDER_ENDPOINT no
+    code can be made, so it is not started."""
+    try:
+        ctx = pairing_context(directory, net)
+        server = pairing.make_server(ctx, net.sender_addr)
+    except (st.StateError, OSError) as exc:
+        log(f"The pairing service is not started: {exc}")
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=watch_pairing, args=(directory, net, stop), daemon=True).start()
+    log(f"The pairing service is ready on port {render.PAIRING_PORT}.")
+
+
 # --- start ------------------------------------------------------------------------------------
 
 
@@ -385,6 +430,8 @@ def start() -> int:
         log("Made the encrypted view's password and settings (first start).")
     if init_wireguard_key(directory):
         log("Made the Sender's WireGuard key (first start).")
+    with store.locked(directory):
+        pairing.expire(directory, time.time())
     view = mount_view(directory)
     log("The encrypted view of /data is open (read-only).")
     mode = wireguard_up(directory, net, os.environ.get("RBS_WG_USERSPACE") == "1")
@@ -396,6 +443,7 @@ def start() -> int:
     stop = threading.Event()
     threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
+    start_pairing(directory, net, stop)
     return supervise(view, smbd, stop=stop)
 
 
@@ -428,6 +476,31 @@ def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
             raise
     print(f"Added {keeper.name!r}: id {keeper.id}, tunnel address {keeper.addr}.")
     print(f"Its settings are in {out}. {_APPLY[running]}")
+    return 0
+
+
+def keeper_invite(name: str) -> int:
+    net, directory = settings()
+    endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
+    with store.locked(directory):
+        text, entry = pairing.invite(name, directory, net, endpoint)
+        sys.stdout.flush()
+        saved = os.dup(1)
+        os.dup2(2, 1)  # only the code itself may reach standard output
+        try:
+            running = reload(directory, net)
+        except BaseException:
+            store.delete_waiting(entry.id, directory)
+            raise
+        finally:
+            os.dup2(saved, 1)
+            os.close(saved)
+    print(text)
+    print(
+        f"Code for {name!r} (tunnel address {entry.addr}). It works once and runs out in "
+        f"24 hours. {_APPLY[running]}",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -471,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("name")
     add.add_argument("--out", type=Path, required=True)
     add.add_argument("--remote-screen-key", required=True)
+    inv = keeper.add_parser("invite")
+    inv.add_argument("name")
     rm = keeper.add_parser("remove")
     rm.add_argument("id")
     keeper.add_parser("list")
@@ -486,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
             return health()
         if args.action == "add":
             return keeper_add(args.name, args.out, args.remote_screen_key)
+        if args.action == "invite":
+            return keeper_invite(args.name)
         if args.action == "remove":
             return keeper_remove(args.id)
         return keeper_list()

@@ -1,0 +1,93 @@
+from rbs import pairing_code as pc
+from rbs.keeper import pairing, render
+
+
+def test_a_used_code_is_remembered_by_its_hash_only(tmp_path):
+    code = "RBS1-abcdef"
+    assert not pairing.is_used(tmp_path, code)
+    pairing.record_used(tmp_path, code)
+    assert pairing.is_used(tmp_path, code) and pairing.is_used(tmp_path, f" {code}\n")
+    assert not pairing.is_used(tmp_path, "RBS1-other")
+    assert code not in (tmp_path / pairing.USED_FILE).read_text()
+
+
+def test_used_code_is_refused_before_anything_else(tmp_path, capsys):
+    pairing.record_used(tmp_path, "RBS1-whatever")
+    assert pairing.run(tmp_path, "RBS1-whatever") == 2
+    assert "already been used" in capsys.readouterr().out
+
+
+def test_bad_code_is_refused_with_plain_words(tmp_path, capsys):
+    assert pairing.run(tmp_path, "RBS1-AAAA") == 2
+    out = capsys.readouterr().out
+    assert "damaged" in out or "not right" in out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_older_pairing_is_copied_and_can_be_put_back(tmp_path):
+    names = tmp_path / "names.key"
+    names.write_text("old-names-key")
+    (tmp_path / "keeper.json").write_text("OLD")
+    (tmp_path / "smb.credentials").write_text("OLDCRED")
+    (tmp_path / "wg").mkdir()
+    (tmp_path / "wg" / "private.key").write_text("OLDKEY")
+    pairing.backup_previous(tmp_path, names)
+    # A new attempt writes over everything, then fails.
+    (tmp_path / "keeper.json").write_text("NEW")
+    (tmp_path / "wg" / "private.key").write_text("NEWKEY")
+    names.write_text("new-names-key")
+    pairing.restore_previous(tmp_path, names)
+    assert (tmp_path / "keeper.json").read_text() == "OLD"
+    assert (tmp_path / "wg" / "private.key").read_text() == "OLDKEY"
+    assert (tmp_path / "smb.credentials").read_text() == "OLDCRED"
+    assert names.read_text() == "old-names-key"
+
+
+def test_clear_state_removes_only_the_pairing(tmp_path):
+    for name in ("keeper.json", "smb.credentials", "mount-mode", pairing.USED_FILE):
+        (tmp_path / name).write_text("x")
+    (tmp_path / "wg").mkdir()
+    (tmp_path / "ssh").mkdir()
+    pairing.clear_state(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["pairing-used", "ssh"]
+
+
+def test_names_listen_follows_the_new_address():
+    text = (
+        "web:\n  enabled: false\nnames_endpoint:\n  enabled: true\n"
+        '  listen: "10.254.0.2"\n  port: 8091\nsafety: 1\n'
+    )
+    new = pairing.set_names_listen(text, "10.254.0.7")
+    assert 'listen: "10.254.0.7"' in new and "10.254.0.2" not in new and "port: 8091" in new
+    import pytest
+
+    from rbs.state import StateError
+
+    with pytest.raises(StateError):
+        pairing.set_names_listen("web:\n  enabled: false\n", "10.254.0.7")
+
+
+def test_only_a_read_only_share_passes():
+    line = "//10.254.0.1/k-ab /mnt/sources/sender cifs {},vers=3.1.1 0 0\n"
+    assert pairing.share_is_read_only(line.format("ro"))
+    assert not pairing.share_is_read_only(line.format("rw"))
+    assert not pairing.share_is_read_only("")
+
+
+def test_pairing_firewall_lets_everything_out_to_the_sender(state):
+    normal = render.render_nft(state)
+    during = render.render_nft(state, pairing=True)
+    assert "tcp dport 445 accept" in normal and "7480" not in normal
+    assert "tcp dport 445" not in during and f"ip daddr {state.sender_addr} accept" in during
+    assert during.count("policy drop") == normal.count("policy drop") == 3
+
+
+def test_expired_code_message_is_plain(tmp_path, capsys):
+    import time
+
+    from conftest import key
+
+    code = pc.Code("h.example.org:51820", key(1), key(2), key(3), "10.254.0.2", "10.254.0.1",
+                   "t" * 32, 100)  # fmt: skip
+    assert pairing.run(tmp_path, pc.encode(code), now=lambda: time.time()) == 2
+    assert "run out" in capsys.readouterr().out

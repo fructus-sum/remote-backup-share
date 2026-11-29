@@ -5,6 +5,8 @@ Layout:
     gocryptfs.conf, gocryptfs.pass   the encrypted view's settings and password (outside the view)
     wg/private.key, wg/public.key    the Sender's own WireGuard key
     keepers.json                     the list below
+    pairing/<id>.json                waiting one-time pairing codes (see `Waiting`)
+    screen/<id>.key                  the private half of a Keeper's remote-screen key
     .lock                            held while the list is changed
 
 `keepers.json` (format 1): `{"format": 1, "keepers": [ ... ]}`, one object per Keeper:
@@ -22,6 +24,7 @@ Layout:
     names_key          its names-service key (filled in by pairing)
     created            ISO date and time (UTC)
     state              "active"
+    posix              true when its share mount keeps links as links (said by the Keeper)
 
 The bundle written by `keeper add` is a tar file with the same layout as the Keeper's
 `/var/lib/rbs` (see `rbs.state`); unpack it there with `tar -xf bundle.tar -C /var/lib/rbs`.
@@ -74,6 +77,26 @@ class Keeper:
     posix: bool = False
 
 
+@dataclass
+class Waiting:
+    """A one-time pairing code that has been made and not used yet (`pairing/<id>.json`).
+
+    Only a hash of the token is kept. `state` is "waiting" (the one-time WireGuard peer is
+    live) or "started" (the Keeper has its permanent entry and is running its tests; it must
+    finish before `started_until` or the entry is rolled back). Times are seconds since 1970."""
+
+    id: str
+    name: str
+    token_hash: str
+    bootstrap_pub: str
+    bootstrap_psk: str
+    addr: str
+    expires: float
+    state: str = "waiting"
+    keeper_id: str = ""
+    started_until: float = 0.0
+
+
 @dataclass(frozen=True)
 class Network:
     """The tunnel's address plan: the Sender is the first address, Keepers follow."""
@@ -117,6 +140,37 @@ def parse_endpoint(value: str | None) -> str:
     if not 0 < int(port) < 65536:
         raise st.StateError("SENDER_ENDPOINT must end in a port number.")
     return text
+
+
+PAIRING_DIR = "pairing"
+SCREEN_DIR = "screen"
+_ENTRY_ID = re.compile(r"^[0-9a-f]{8}$")
+
+
+def load_waiting(directory: Path = DEFAULT_DIR) -> list[Waiting]:
+    out = []
+    for path in sorted((directory / PAIRING_DIR).glob("*.json")):
+        try:
+            entry = Waiting(**json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError) as exc:
+            raise st.StateError("A saved pairing entry is damaged.") from exc
+        if not _ENTRY_ID.match(entry.id) or path.stem != entry.id:
+            raise st.StateError("A saved pairing entry is damaged.")
+        out.append(entry)
+    return out
+
+
+def save_waiting(entry: Waiting, directory: Path = DEFAULT_DIR) -> None:
+    st.write_atomic(directory / PAIRING_DIR / f"{entry.id}.json", json.dumps(asdict(entry)) + "\n")
+
+
+def delete_waiting(entry_id: str, directory: Path = DEFAULT_DIR) -> None:
+    if _ENTRY_ID.match(entry_id):
+        (directory / PAIRING_DIR / f"{entry_id}.json").unlink(missing_ok=True)
+
+
+def screen_key_path(keeper_id: str, directory: Path = DEFAULT_DIR) -> Path:
+    return directory / SCREEN_DIR / f"{keeper_id}.key"
 
 
 def next_address(net: Network, used: list[str]) -> str:
@@ -208,9 +262,18 @@ def add_keeper(
     genpsk: Callable[[], str] = proc.wg_genpsk,
     password: Callable[[], str] = lambda: secrets.token_urlsafe(24),
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    public_key: str | None = None,
+    addr: str | None = None,
+    ssh_host_key: str = "",
+    names_key: str = "",
 ) -> tuple[Keeper, str, str]:
     """Add a Keeper to the list. Returns it, with its WireGuard private key and the SMB
-    password for the bundle. The caller must hold `locked()`. Nothing is saved on an error."""
+    password for the bundle. The caller must hold `locked()`. Nothing is saved on an error.
+
+    Pairing passes the Keeper's own `public_key` (its private key stays on the Keeper, so the
+    returned private key is empty), the tunnel `addr` reserved for it by its code, and the SSH
+    host key and names-service key it sent. Addresses reserved for waiting pairing codes are
+    never handed out to anyone else."""
     if not _NAME.match(name):
         raise st.StateError("The Keeper's name must be 1 to 64 characters on one line.")
     keepers = load(directory)
@@ -218,18 +281,28 @@ def add_keeper(
         raise st.StateError(f"A Keeper called {name!r} already exists.")
     sender_pub = sender_public_key(directory)
     kid = new_id([k.id for k in keepers])
-    private = genkey()
+    private = ""
+    if public_key is None:
+        private = genkey()
+        public_key = pubkey(private)
+    if addr is None:
+        reserved = [w.addr for w in load_waiting(directory)]
+        addr = next_address(net, [k.addr for k in keepers] + reserved)
+    elif addr in {k.addr for k in keepers}:
+        raise st.StateError("That tunnel address is already in use.")
     smb_password = password()
     keeper = Keeper(
         id=kid,
         name=name,
-        addr=next_address(net, [k.addr for k in keepers]),
-        public_key=pubkey(private),
+        addr=addr,
+        public_key=public_key,
         preshared_key=genpsk(),
         smb_user=f"k-{kid}",
         smb_password=smb_password,
         share=f"k-{kid}",
         remote_screen_key=remote_screen_key,
+        ssh_host_key=ssh_host_key,
+        names_key=names_key,
         created=now().strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     keeper_state(keeper, sender_pub, net, endpoint).validate()
@@ -242,6 +315,9 @@ def remove_keeper(ref: str, directory: Path) -> Keeper:
     keepers = load(directory)
     gone = find(keepers, ref)
     save([k for k in keepers if k.id != gone.id], directory)
+    # Its remote-screen key goes too; its pinned SSH host key and names-service key lived in
+    # the entry just removed.
+    screen_key_path(gone.id, directory).unlink(missing_ok=True)
     return gone
 
 

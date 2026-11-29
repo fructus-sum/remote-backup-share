@@ -194,6 +194,9 @@ fi
 echo "== A. kernel WireGuard, KEEPER_LIMIT_GB=20"
 start_keeper -e KEEPER_LIMIT_GB=20 -e TZ=Europe/Berlin
 if wait_for 90 keeper_ready; then pass "A. the Keeper starts"; else fail "A. the Keeper starts"; docker logs "$KEEPER" 2>&1 | tail -15 | sed 's/^/      | /'; fi
+# Backups are on hold until the owner confirms the email address; the owner's step is simulated.
+[[ "$(kx backupctl status 2>&1)" == *"Waiting for the owner to confirm the email address"* ]] && pass "A2. backups are on hold until the email address is confirmed" || fail "A2. backups are on hold until the email address is confirmed"
+printf 'yes\n' | kx backupctl resume --all >/dev/null 2>&1
 if keeper_has "tunnel is up (kernel)"; then pass "2a. wg0 up with kernel WireGuard"; else fail "2a. wg0 up with kernel WireGuard"; fi
 if wait_for 30 handshake; then pass "2a. handshake with the stand-in (kernel)"; else fail "2a. handshake with the stand-in (kernel)"; fi
 

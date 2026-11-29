@@ -1,0 +1,124 @@
+"""The one-time pairing code, shared by the Sender (makes it) and the Keeper (reads it).
+
+Format: `RBS1-` followed by base64url (no padding) of the JSON text of the fields below plus a
+6-byte checksum (the start of a SHA-256 of that JSON text). The first four letters say the
+version. One line, no spaces.
+
+Fields (all text, except `expires`, which is seconds since 1970 in UTC):
+
+    endpoint        the Sender's public name and port, e.g. "home.example.org:51820"
+    sender_pub      the Sender's WireGuard public key
+    bootstrap_key   the one-time WireGuard private key for this Keeper
+    bootstrap_psk   the one-time preshared key
+    keeper_addr     the Keeper's tunnel address (reserved for it)
+    sender_addr     the Sender's tunnel address
+    token           a random secret that proves the caller holds this code
+    expires         when the code stops working (24 hours after it was made)
+
+The code holds one-time secrets: treat it like a password. It works once.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import ipaddress
+import json
+import re
+from dataclasses import asdict, dataclass
+
+PREFIX = "RBS1-"
+LIFETIME_SECONDS = 24 * 3600
+_CHECK_BYTES = 6
+_HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_TOKEN = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
+MAX_LENGTH = 2000
+
+BAD = "This pairing code is not right. Copy the whole line again, with nothing added."
+DAMAGED = "This pairing code is damaged (a part is missing or was changed). Make a new one."
+OLD_VERSION = "This pairing code is from a different version. Make a new one on the Sender."
+EXPIRED = "This pairing code has run out (they last 24 hours). Make a new one on the Sender."
+
+
+class CodeError(Exception):
+    """The code cannot be used. The message is plain language."""
+
+
+@dataclass(frozen=True)
+class Code:
+    endpoint: str
+    sender_pub: str
+    bootstrap_key: str
+    bootstrap_psk: str
+    keeper_addr: str
+    sender_addr: str
+    token: str
+    expires: int
+
+
+def key_ok(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return len(base64.b64decode(value, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _check(raw: bytes) -> bytes:
+    return hashlib.sha256(raw).digest()[:_CHECK_BYTES]
+
+
+def encode(code: Code) -> str:
+    raw = json.dumps(asdict(code), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return PREFIX + base64.urlsafe_b64encode(raw + _check(raw)).decode("ascii").rstrip("=")
+
+
+def decode(text: str, now: float) -> Code:
+    """Read and check a code. Raises CodeError (plain message) when it cannot be used."""
+    text = "".join((text or "").split())
+    if not text.startswith("RBS") or len(text) > MAX_LENGTH:
+        raise CodeError(BAD)
+    if not text.startswith(PREFIX):
+        raise CodeError(OLD_VERSION)
+    body = text[len(PREFIX) :]
+    try:
+        blob = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+    except (binascii.Error, ValueError) as exc:
+        raise CodeError(BAD) from exc
+    raw, check = blob[:-_CHECK_BYTES], blob[-_CHECK_BYTES:]
+    if len(blob) <= _CHECK_BYTES or not hmac.compare_digest(_check(raw), check):
+        raise CodeError(DAMAGED)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        code = Code(**data)
+    except (ValueError, TypeError) as exc:
+        raise CodeError(DAMAGED) from exc
+    _validate(code)
+    if now >= code.expires:
+        raise CodeError(EXPIRED)
+    return code
+
+
+def _validate(code: Code) -> None:
+    host, sep, port = code.endpoint.rpartition(":") if isinstance(code.endpoint, str) else ("",) * 3
+    ok = bool(sep) and bool(_HOST.match(host)) and port.isdigit() and 0 < int(port) < 65536
+    ok = ok and all(key_ok(v) for v in (code.sender_pub, code.bootstrap_key, code.bootstrap_psk))
+    ok = ok and isinstance(code.token, str) and bool(_TOKEN.match(code.token))
+    ok = ok and isinstance(code.expires, int) and not isinstance(code.expires, bool)
+    for addr in (code.keeper_addr, code.sender_addr):
+        try:
+            if not isinstance(addr, str):
+                raise ValueError(addr)
+            ipaddress.IPv4Address(addr)
+        except ValueError:
+            ok = False
+    ok = ok and code.keeper_addr != code.sender_addr
+    if not ok:
+        raise CodeError(DAMAGED)

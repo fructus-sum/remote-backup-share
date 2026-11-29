@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from rbs.sender.store import Keeper, Network
+from rbs.sender.store import Keeper, Network, Waiting
 
 WG_INTERFACE = "wg0"
 ENC_DIR = "/enc"
@@ -11,16 +11,24 @@ READER = "rbs-reader"  # every share reads the view as this one account
 SMB_PORT = 445
 REMOTE_SCREEN_PORT = 22
 NAMES_PORT = 8091
+PAIRING_PORT = 7480
 
 
 def render_wg_conf(
-    private_key: str, net: Network, keepers: list[Keeper], endpoints: dict[str, str] | None = None
+    private_key: str,
+    net: Network,
+    keepers: list[Keeper],
+    endpoints: dict[str, str] | None = None,
+    waiting: list[Waiting] | None = None,
 ) -> str:
     """For `wg setconf` and `wg syncconf`. Keepers dial in, so a new Keeper has no endpoint.
 
     `endpoints` maps a Keeper's public key to the address it was last seen at. After a restart
     the Sender uses it to reach out at once (the keepalive starts a handshake), so a Keeper
-    does not sit on a dead session for about 20 seconds waiting to notice the restart."""
+    does not sit on a dead session for about 20 seconds waiting to notice the restart.
+
+    `waiting` are the pairing codes not used yet: each gets a one-time peer on the address
+    reserved for it (its own key and preshared key, never an endpoint)."""
     out = f"[Interface]\nPrivateKey = {private_key}\nListenPort = {net.port}\n"
     for k in keepers:
         out += (
@@ -32,6 +40,13 @@ def render_wg_conf(
         seen = (endpoints or {}).get(k.public_key)
         if seen:
             out += f"Endpoint = {seen}\nPersistentKeepalive = 25\n"
+    for w in waiting or []:
+        out += (
+            "\n[Peer]\n"
+            f"PublicKey = {w.bootstrap_pub}\n"
+            f"PresharedKey = {w.bootstrap_psk}\n"
+            f"AllowedIPs = {w.addr}/32\n"
+        )
     return out
 
 
@@ -97,10 +112,13 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
     return out
 
 
-def render_nft(net: Network, keepers: list[Keeper]) -> str:
+def render_nft(net: Network, keepers: list[Keeper], pairing_addrs: list[str] | None = None) -> str:
     """Nothing is forwarded. From the tunnel only a paired Keeper's own address may reach
     SMB; towards the tunnel only the remote screen and the names service may be reached.
-    From other interfaces only the WireGuard port is open."""
+    From other interfaces only the WireGuard port is open.
+
+    `pairing_addrs` are the addresses of Keepers in the middle of pairing: only they may reach
+    the pairing port, and only until their pairing ends."""
     w = WG_INTERFACE
     addrs = ", ".join(k.addr for k in keepers)
     smb_rule = f'iifname "{w}" ip saddr {{ {addrs} }} tcp dport {SMB_PORT} accept' if addrs else ""
@@ -109,6 +127,10 @@ def render_nft(net: Network, keepers: list[Keeper]) -> str:
         f"{{ {REMOTE_SCREEN_PORT}, {NAMES_PORT} }} accept"
         if addrs
         else ""
+    )
+    pair = ", ".join(pairing_addrs or [])
+    pair_rule = (
+        f'iifname "{w}" ip saddr {{ {pair} }} tcp dport {PAIRING_PORT} accept' if pair else ""
     )
     return f"""\
 table inet rbs
@@ -120,6 +142,7 @@ table inet rbs {{
     ct state established,related accept
     iifname != "{w}" udp dport {net.port} accept
     {smb_rule}
+    {pair_rule}
   }}
   chain forward {{
     type filter hook forward priority 0; policy drop;

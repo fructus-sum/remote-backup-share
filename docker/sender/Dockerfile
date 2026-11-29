@@ -16,7 +16,7 @@ RUN tar -xzf /tmp/gocryptfs.tar.gz -C /usr/local/bin gocryptfs gocryptfs-xray \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      samba wireguard-tools wireguard-go nftables fuse3 tini iproute2 procps \
+      samba wireguard-tools wireguard-go nftables fuse3 tini iproute2 procps openssh-client \
  && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml README.md /src/

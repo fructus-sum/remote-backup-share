@@ -94,6 +94,29 @@ start_keeper() { # name (A|B|C) [extra docker run options]
     -v "$c-rbs:/var/lib/rbs" "$KIMG" >/dev/null
 }
 keeper_ready() { docker logs "$1" 2>&1 | grep -q "Starting the backup program"; }
+# A new Keeper's backups are on hold until the owner has confirmed its email address (see the
+# pairing test); the owner's step is simulated by clearing the hold.
+unhold() {
+  printf "yes\n" | docker exec -i "$1" backupctl resume --all >/dev/null 2>&1
+  # Clearing the hold lets the scheduler catch up on a missed cycle; let that finish first.
+  sleep 10
+  wait_for 120 sh -c "! docker exec $1 pgrep -x rsync"
+}
+pair_keeper() { # name (A|B|C) [extra docker run options]: invite, then pair a Keeper to its end
+  local n="$1" c; shift
+  c="$ID-k$(echo "$n" | tr A-Z a-z)"
+  local code
+  code="$(sx rbs-sender keeper invite "$n" 2>/dev/null)" || return 1
+  docker run -d --name "$c" --network "$NET" "${LIMITS[@]}" "${KOPTS[@]}" "$@" -e "RBS_PAIRING_CODE=$code" \
+    -v "$c-cfg:/etc/backup-controller" -v "$c-state:/var/lib/backup-controller" \
+    -v "$c-log:/var/log/backup-controller" -v "$c-backups:/backups" \
+    -v "$c-rbs:/var/lib/rbs" "$KIMG" >/dev/null
+  local rc
+  rc="$(timeout 240 docker wait "$c")"
+  [ "$rc" = 0 ] || docker logs "$c" 2>&1 | tail -12 | sed 's/^/      | /'
+  docker rm -f "$c" >/dev/null 2>&1
+  return "$rc"
+}
 kx() { local c="$1"; shift; docker exec -i "$c" "$@"; }
 report_field() { sed -n "s|^ *$1 *: *\(.*\)|\1|p" "$2" | head -1; }
 newest_snapshot() { kx "$1" sh -c 'ls -1d /backups/sender/snapshots/* | sort | tail -1'; }
@@ -151,8 +174,6 @@ for v in data app; do docker volume create "$ID-$v" >/dev/null; done
 tool -v "$ID-data:/data" -v "$REPO/docker/test/make_tree.py:/make_tree.py:ro" --entrypoint python "$SIMG" /make_tree.py /data \
   || { echo "could not make the test tree"; exit 1; }
 tool -v "$ID-data:/data:ro" --entrypoint sh "$SIMG" -c 'echo "test tree: $(find /data -type f | wc -l) files, $(du -sm /data | cut -f1) MB"' | sed 's/^/      /'
-# The remote-screen key the Sender will hand out (the real exchange is pairing's job).
-tool --entrypoint sh "$KIMG" -c 'ssh-keygen -q -t ed25519 -N "" -f /tmp/k && cut -d" " -f1,2 /tmp/k.pub' >"$WORK/screen.pub"
 
 # --- 1. the Sender starts ---------------------------------------------------------------------
 
@@ -174,15 +195,9 @@ SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPA
 
 # --- 2. add two Keepers -----------------------------------------------------------------------
 
-echo "== 2. add Keepers"
-SCREEN="$(cat "$WORK/screen.pub")"
+echo "== 2. pair Keepers (one-time codes)"
 for n in A B; do
-  out="$(sx rbs-sender keeper add "$n" --out "/tmp/$n.tar" --remote-screen-key "$SCREEN" 2>&1)"; rc=$?
-  [ "$rc" = 0 ] && pass "2$n. keeper add $n" || { fail "2$n. keeper add $n"; note "$out"; }
-  docker cp "$SENDER:/tmp/$n.tar" "$WORK/$n.tar"
-  c="$ID-k$(echo "$n" | tr A-Z a-z)"
-  for v in cfg state log backups rbs; do docker volume create "$c-$v" >/dev/null; done
-  tool -v "$c-rbs:/var/lib/rbs" -v "$WORK:/w:ro" --entrypoint tar "$KIMG" -xf "/w/$n.tar" -C /var/lib/rbs || fail "2$n. the bundle unpacks"
+  pair_keeper "$n" && pass "2$n. Keeper $n pairs from its code" || fail "2$n. Keeper $n pairs from its code"
 done
 sx rbs-sender keeper list | sed 's/^/      /'
 [ "$(sx rbs-sender keeper list | wc -l)" = 2 ] && pass "2c. keeper list shows both" || fail "2c. keeper list shows both"
@@ -195,6 +210,7 @@ sx sh -c 'testparm -s 2>/dev/null | grep -c "^\[k-"' | grep -q '^2$' && pass "2f
 echo "== 3. Keeper A"
 start_keeper A
 if wait_for 90 keeper_ready "$KA"; then pass "3a. Keeper A starts"; else fail "3a. Keeper A starts"; docker logs "$KA" 2>&1 | tail -15 | sed 's/^/      | /'; fi
+unhold "$KA"
 wait_for 30 handshake "$KA" && pass "3b. the handshake works" || fail "3b. the handshake works"
 kx "$KA" sh -c "grep -E ' /mnt/sources/sender cifs ro[ ,]' /proc/mounts" >/dev/null 2>&1 && pass "3c. the share is mounted read-only" || fail "3c. the share is mounted read-only"
 if kx "$KA" sh -c 'echo x > /mnt/sources/sender/new.txt' 2>/dev/null; then fail "3d. a write is refused"; else pass "3d. a write is refused"; fi
@@ -253,6 +269,7 @@ note "run exit $rc: $ch"
 echo "== 7. isolation"
 start_keeper B
 if wait_for 90 keeper_ready "$KB"; then pass "7a. Keeper B starts"; else fail "7a. Keeper B starts"; docker logs "$KB" 2>&1 | tail -15 | sed 's/^/      | /'; fi
+unhold "$KB"
 wait_for 30 handshake "$KB" && pass "7b. B's handshake works" || fail "7b. B's handshake works"
 kx "$KB" sh -c "grep -E ' /mnt/sources/sender cifs ro[ ,]' /proc/mounts" >/dev/null 2>&1 && pass "7c. B's own share is mounted read-only" || fail "7c. B's own share is mounted read-only"
 APW="$(kx "$KA" sh -c 'cat /var/lib/rbs/smb.credentials')"
@@ -391,7 +408,7 @@ echo "== 14. symbolic links"
 # 4 links are left out, and the Sender says so.
 kx "$KA" sh -c 'cat /var/lib/rbs/mount-mode' | grep -qx no-posix && pass "14a. the Keeper records that it mounted without links (mount-mode no-posix)" || fail "14a. the Keeper records mount-mode no-posix"
 [ "$(kx "$KA" sh -c 'find /mnt/sources/sender -type l | wc -l')" = 0 ] && [ "$(kx "$KA" sh -c "find '$(newest_snapshot "$KA")' -type l | wc -l")" = 0 ] && pass "14b. without POSIX links the share and the snapshot hold no links, and the files do" || fail "14b. fallback: no links in share and snapshot"
-docker logs "$SENDER" 2>&1 | grep -q "4 links are not backed up" && pass "14c. the Sender's log says: 4 links are not backed up" || fail "14c. the Sender's log says: 4 links are not backed up"
+[[ "$(docker logs "$SENDER" 2>&1)" == *"4 links are not backed up"* ]] && pass "14c. the Sender's log says: 4 links are not backed up" || fail "14c. the Sender's log says: 4 links are not backed up"
 sx rbs-sender health 2>&1 | grep -q '"links_not_backed_up": 4' && pass "14d. the health output shows links_not_backed_up: 4" || fail "14d. the health output shows links_not_backed_up: 4"
 mark_all() { # true|false: what the Keepers have said about links
   sx python -c "
@@ -409,17 +426,14 @@ mark_all true | grep -q 'count 0' && sx rbs-sender health | grep -q '"links_not_
 mark_all false >/dev/null
 
 # Keeper C opts in to the POSIX links: a first backup (no earlier snapshot to link to).
-out="$(sx rbs-sender keeper add C --out /tmp/C.tar --remote-screen-key "$SCREEN" 2>&1)"; rc=$?
-[ "$rc" = 0 ] || { fail "14f. keeper add C"; note "$out"; }
-docker cp "$SENDER:/tmp/C.tar" "$WORK/C.tar"
-for v in cfg state log backups rbs; do docker volume create "$KC-$v" >/dev/null; done
-tool -v "$KC-rbs:/var/lib/rbs" -v "$WORK:/w:ro" --entrypoint tar "$KIMG" -xf /w/C.tar -C /var/lib/rbs
+pair_keeper C -e RBS_LINKS_POSIX=1 || fail "14f. Keeper C pairs"
+sx python -c 'import json;print([k["posix"] for k in json.load(open("/appdata/keepers.json"))["keepers"] if k["name"]=="C"][0])' | grep -qx True && pass "14f2. pairing told the Sender that C keeps links" || fail "14f2. pairing told the Sender that C keeps links"
 start_keeper C -e RBS_LINKS_POSIX=1
-wait_for 90 keeper_ready "$KC" && wait_for 30 handshake "$KC" && pass "14f. Keeper C starts with POSIX links asked for" || { fail "14f. Keeper C starts"; docker logs "$KC" 2>&1 | tail -8 | sed 's/^/      | /'; }
+wait_for 90 keeper_ready "$KC" && unhold "$KC" && wait_for 30 handshake "$KC" && pass "14f. Keeper C starts with POSIX links asked for" || { fail "14f. Keeper C starts"; docker logs "$KC" 2>&1 | tail -8 | sed 's/^/      | /'; }
 kx "$KC" sh -c 'cat /var/lib/rbs/mount-mode' | grep -qx posix && pass "14g. C records mount-mode posix" || fail "14g. C records mount-mode posix"
 [ "$(kx "$KC" sh -c 'find /mnt/sources/sender -type l | wc -l')" = 4 ] && pass "14h. C's share shows the 4 links as links" || fail "14h. C's share shows the 4 links as links"
-kx "$KC" backupctl run sender >"$WORK/c1.log" 2>&1; rc=$?
-[ "$rc" = 0 ] && pass "14i. C's first backup works" || { fail "14i. C's first backup works"; tail -6 "$WORK/c1.log" | sed 's/^/      | /'; }
+# Clearing the hold (see unhold) already ran C's first backup, as the scheduler's catch-up.
+[ "$(kx "$KC" sh -c 'ls /backups/sender/snapshots | wc -l')" -ge 1 ] && pass "14i. C's first backup works" || fail "14i. C's first backup works"
 snap="$(newest_snapshot "$KC")"
 [ "$(kx "$KC" sh -c "find '$snap' -type l | wc -l")" = 4 ] && pass "14j. C's snapshot holds the 4 links as links" || fail "14j. C's snapshot holds the 4 links as links"
 out="$(decrypt_check "$KC" config links 2>&1)"; rc=$?

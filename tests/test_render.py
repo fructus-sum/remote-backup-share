@@ -89,7 +89,8 @@ def test_no_state_no_code(tmp_path, monkeypatch, capsys):
     assert "This Keeper is not paired yet." in capsys.readouterr().out
 
 
-def test_code_set(tmp_path, monkeypatch, capsys):
+def test_code_set_but_not_a_code(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("RBS_PAIRING_CODE", "RBS1-x")
     assert start.start(tmp_path) == 2
-    assert "Pairing is not built yet" in capsys.readouterr().out
+    assert "not right" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []

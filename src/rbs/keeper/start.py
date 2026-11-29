@@ -20,7 +20,7 @@ NOT_PAIRED = (
     "This Keeper is not paired yet. Add the pairing code from your friend's Sender "
     "to the container settings and start it again."
 )
-PAIRING_NOT_BUILT = "Pairing is not built yet."
+EMAIL_FREEZE_REASON = "Waiting for the owner to confirm the email address"
 ENDPOINT_REFRESH_SECONDS = 300
 BC_CONFIG = Path("/etc/backup-controller/config.yaml")
 NAMES_KEY = Path("/etc/backup-controller/names-endpoint.key")
@@ -57,24 +57,38 @@ def prepare_folders() -> None:
     Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
 
 
-def wireguard_up(
-    state: st.KeeperState, directory: Path, userspace: bool, runner: Callable = run
-) -> str:
-    """Bring up wg0. Returns "kernel" or "userspace"."""
-    mode = wg_interface_create(userspace, log, runner)
-    conf = render.render_wg_conf(
-        state, st.load_private_key(directory), st.load_preshared_key(directory)
-    )
+def wireguard_configure(
+    state: st.KeeperState, private_key: str, preshared_key: str, runner: Callable = run
+) -> None:
+    """Load the keys into wg0 (replacing all peers) and point the peer at the Sender."""
+    conf = render.render_wg_conf(state, private_key, preshared_key)
     path = Path("/run/rbs/wg0.conf")
     st.write_atomic(path, conf)
     try:
         runner(["wg", "setconf", "wg0", str(path)])
     finally:
         path.unlink(missing_ok=True)
+    set_endpoint(state, runner)
+
+
+def wireguard_up(
+    state: st.KeeperState,
+    directory: Path,
+    userspace: bool,
+    runner: Callable = run,
+    keys: tuple[str, str] | None = None,
+) -> str:
+    """Bring up wg0. Returns "kernel" or "userspace". `keys` (private, preshared) are used
+    when given (pairing's one-time keys), otherwise the saved ones."""
+    mode = wg_interface_create(userspace, log, runner)
+    private, preshared = keys or (
+        st.load_private_key(directory),
+        st.load_preshared_key(directory),
+    )
+    wireguard_configure(state, private, preshared, runner)
     runner(["ip", "addr", "add", f"{state.keeper_addr}/32", "dev", "wg0"])
     runner(["ip", "link", "set", "wg0", "up"])
     runner(["ip", "route", "add", f"{state.sender_addr}/32", "dev", "wg0"])
-    set_endpoint(state, runner)
     return mode
 
 
@@ -107,8 +121,8 @@ def keep_endpoint_fresh(directory: Path) -> None:
             pass
 
 
-def apply_firewall(state: st.KeeperState, runner: Callable = run) -> None:
-    runner(["nft", "-f", "-"], input_text=render.render_nft(state))
+def apply_firewall(state: st.KeeperState, runner: Callable = run, pairing: bool = False) -> None:
+    runner(["nft", "-f", "-"], input_text=render.render_nft(state, pairing))
 
 
 MOUNT_MODE = "mount-mode"
@@ -121,7 +135,13 @@ POSIX_ENV = "RBS_LINKS_POSIX"
 
 
 def mount_share(
-    state: st.KeeperState, directory: Path, runner: Callable = run, *, posix: bool | None = None
+    state: st.KeeperState,
+    directory: Path,
+    runner: Callable = run,
+    *,
+    posix: bool | None = None,
+    attempts: int = 3,
+    delay: float = 5,
 ) -> bool:
     """Mount the Sender's share. With `posix` (see POSIX_ENV) try the SMB3 POSIX extensions
     first, so links stay links.
@@ -132,7 +152,7 @@ def mount_share(
     if posix is None:
         posix = os.environ.get(POSIX_ENV) == "1"
     modes = [True, False] if posix else [False]
-    for attempt in range(3):
+    for attempt in range(attempts):
         for with_posix in modes:
             FSTAB.write_text(render.render_fstab(state, posix=with_posix), encoding="utf-8")
             if runner(["mount", render.SOURCE_DIR], check=False) == 0:
@@ -145,8 +165,8 @@ def mount_share(
                     log("The Sender's share is mounted (read-only). Links are not backed up.")
                 return True
         FSTAB.write_text(render.render_fstab(state, posix=posix), encoding="utf-8")
-        if attempt < 2:
-            time.sleep(5)
+        if attempt < attempts - 1:
+            time.sleep(delay)
     log(
         "Could not open the Sender's share yet. The backup will report it and try again "
         "at its next run; nothing is deleted."
@@ -163,11 +183,18 @@ def write_first_config(state: st.KeeperState) -> None:
     log("Wrote the first backup settings.")
 
 
-def start_sshd(state: st.KeeperState) -> None:
+def ensure_host_key() -> str:
+    """Make the SSH host key once. Returns its public half as one line (`ssh-ed25519 AAAA...`)."""
     ssh_dir = Path(render.SSH_DIR)
     ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not Path(render.SSH_HOST_KEY).exists():
-        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", render.SSH_HOST_KEY])
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", render.SSH_HOST_KEY])
+    pub = Path(render.SSH_HOST_KEY + ".pub").read_text(encoding="utf-8")
+    return " ".join(pub.split()[:2])
+
+
+def start_sshd(state: st.KeeperState) -> None:
+    ensure_host_key()
     st.write_atomic(Path(render.SSHD_CONFIG), render.render_sshd_config(state), 0o644)
     st.write_atomic(Path(render.AUTHORIZED_KEYS), render.render_authorized_keys(state), 0o644)
     st.write_atomic(Path(render.SUDOERS_FILE), render.render_sudoers(), 0o440)
@@ -175,11 +202,49 @@ def start_sshd(state: st.KeeperState) -> None:
     run(["/usr/sbin/sshd", "-e", "-f", render.SSHD_CONFIG])
 
 
+def email_confirmed() -> bool:
+    """True when Backup Controller's email address is set up and confirmed. Any doubt counts
+    as not confirmed."""
+    try:
+        from backup_controller.cli import settings_change
+        from backup_controller.config.loader import load_config
+
+        return bool(settings_change.address_confirmed(load_config(None)))
+    except Exception:
+        return False
+
+
+def has_global_freeze() -> bool:
+    try:
+        from backup_controller.core.freeze import global_freeze
+
+        return global_freeze() is not None
+    except Exception:
+        return False
+
+
+def hold_until_email_confirmed(
+    confirmed: Callable[[], bool] = email_confirmed,
+    frozen: Callable[[], bool] = has_global_freeze,
+    runner: Callable = run,
+) -> bool:
+    """Until the owner has confirmed the email address, no backup may run: a Keeper without a
+    confirmed address could have its first address set by a hacked Sender. The freeze is
+    cleared from the Keeper's own screen once the address is confirmed. Returns True when it
+    placed a freeze."""
+    if confirmed() or frozen():
+        return False
+    runner(["backupctl", "freeze", "--reason", EMAIL_FREEZE_REASON])
+    log(f"Backups are on hold: {EMAIL_FREEZE_REASON}.")
+    return True
+
+
 def start(directory: Path) -> int:
     code = os.environ.get("RBS_PAIRING_CODE", "").strip()
     if code:
-        print(PAIRING_NOT_BUILT)
-        return 2
+        from rbs.keeper import pairing
+
+        return pairing.run(directory, code)
     if not st.has_state(directory):
         print(NOT_PAIRED)
         return 2
@@ -196,6 +261,7 @@ def start(directory: Path) -> int:
     if not NAMES_KEY.exists():
         run(["backupctl", "names-endpoint", "new-key"])
     run(["backupctl", "storage", "set-limit", limit])
+    hold_until_email_confirmed()
     start_sshd(state)
     subprocess.Popen(
         [sys.executable, "-m", "rbs.keeper", "keep-endpoint"],
