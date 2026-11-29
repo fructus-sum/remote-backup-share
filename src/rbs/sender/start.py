@@ -586,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("start")
     sub.add_parser("reload")
     sub.add_parser("health")
+    sub.add_parser("restore")
     keeper = sub.add_parser("keeper").add_subparsers(dest="action", required=True)
     add = keeper.add_parser("add")
     add.add_argument("name")
@@ -597,6 +598,11 @@ def main(argv: list[str] | None = None) -> int:
     rm.add_argument("id")
     keeper.add_parser("list")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.cmd == "restore":
+        # Needs no Sender state, network or services: it only opens one copied backup folder.
+        from rbs.sender import restore
+
+        return restore.restore()
     try:
         if args.cmd in (None, "start"):
             return start()

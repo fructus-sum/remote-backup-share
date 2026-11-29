@@ -29,6 +29,30 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   folder (nested folders, 200 small files, a 50 MB file, unusual names), backs it up through the
   encrypted view, decrypts the copy and compares it, renames folders, and checks the firewall,
   removal and a restart. It needs about 1 GB of free disk and removes everything when it ends.
+- Test getting files back (`rbs-sender restore`): `scripts/integration-restore.sh`. One Sender with
+  awkward file names, one Keeper, one backup; then each kit form, the refusals, and the restore
+  guide's Linux options on a copy of one dated folder (about 10 minutes, needs about 500 MB).
+
+## Getting files back
+
+`rbs-sender restore` is for the owner whose NAS is gone. It needs only Docker, one dated backup
+folder copied from a Keeper, and the recovery kit. It starts no Sender service and needs no
+network:
+
+```
+docker run --rm -it --device /dev/fuse --cap-add SYS_ADMIN \
+  -v /path/to/locked/2026-11-27_020000:/locked:ro \
+  -v /path/to/kit:/kit:ro \
+  -v /path/to/restored:/restored \
+  <sender image> restore
+```
+
+`/kit` holds the `recovery-kit.txt` saved from the web page, or `gocryptfs.conf` with
+`password.txt`, or `masterkey.txt` alone (checked in that order; if the password does not work
+the master key is tried). `/restored` must be empty. The locked folder is opened read-only, the
+files are copied out with their names, dates and permissions, and the copy is checked by hash.
+It exits 0 only when everything came back and was checked; 1 otherwise (for example when some
+names could not be unlocked).
 
 The Sender needs `NET_ADMIN`, `SYS_ADMIN`, `/dev/fuse` and `/dev/net/tun`, and on hosts that use
 AppArmor also `--security-opt apparmor=unconfined` (Docker's default profile blocks the FUSE
