@@ -26,6 +26,11 @@ def test_fstab_line(state):
     )
 
 
+def test_fstab_line_with_posix(state):
+    line = render.render_fstab(state, posix=True)
+    assert " ro,posix,vers=3.1.1," in line
+
+
 def test_wg_conf(state):
     text = render.render_wg_conf(state, "PRIV", "PSK")
     assert "PrivateKey = PRIV" in text

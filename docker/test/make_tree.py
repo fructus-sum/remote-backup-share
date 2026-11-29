@@ -26,3 +26,12 @@ put("photos/Ünïcødé-файл-日本語.txt", b"unicode name\n")
 put("photos/" + "long-name-" * 22 + ".txt", b"a name over 200 characters\n")
 put("docs/CANARY-name-7f3a1c.txt", b"CANARY-CONTENT-9c1d5e-never-visible-to-the-keeper\n")
 os.makedirs(os.path.join(root, "empty-folder"), exist_ok=True)
+# Symlinks: they must be backed up as links (never followed). The absolute one points at a
+# secret that exists only on the Sender, outside /data.
+for target, name in [
+    ("file-001.txt", "projects/team/deep/rel-link"),  # relative, to a file
+    ("/appdata/gocryptfs.pass", "docs/abs-link"),  # absolute, outside /data
+    ("../photos/2024", "docs/dir-link"),  # to a folder
+    ("no-such-target", "docs/broken-link"),  # broken
+]:
+    os.symlink(target, os.path.join(root, name))

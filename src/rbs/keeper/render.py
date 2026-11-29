@@ -100,10 +100,18 @@ jobs:
 """
 
 
-def render_fstab(state: KeeperState) -> str:
+def render_fstab(state: KeeperState, posix: bool = False) -> str:
+    """The share's mount line (BC's own re-mount uses it too).
+
+    Not `hard`: on a host with the built-in WireGuard, a hard mount can leave processes stuck
+    for good when the container is stopped while the Sender is out of reach.
+
+    `posix`: the SMB3 POSIX extensions, so a symbolic link reaches the Keeper as a link (the
+    Sender never follows one). Off by default; see POSIX_ENV in keeper/start.py."""
+    options = "ro," + ("posix," if posix else "")
     return (
         f"//{state.sender_addr}/{state.share} {SOURCE_DIR} cifs "
-        f"ro,vers=3.1.1,credentials={SMB_CREDENTIALS},"
+        f"{options}vers=3.1.1,credentials={SMB_CREDENTIALS},"
         "uid=backup-controller,gid=backup-controller,noperm 0 0\n"
     )
 

@@ -29,6 +29,15 @@ AppArmor also `--security-opt apparmor=unconfined` (Docker's default profile blo
 mount). Settings: `SENDER_ENDPOINT` (needed to add a Keeper), `SENDER_WG_PORT`, `SENDER_SUBNET`,
 `TZ`; volumes `/data` (read-only) and `/appdata`.
 
+Run it with a restart policy (`--restart unless-stopped`): if the encrypted view or the file share
+stops, the Sender stops its other part and exits with an error, so Docker starts it again.
+`docker stop` stops both cleanly. `docker exec sender rbs-sender health` prints one line of JSON
+(`view`, and `links_not_backed_up`).
+
+Symbolic links in `/data` are backed up as links (the SMB3 POSIX extensions). The Sender never
+follows a link. A Keeper whose computer cannot do this still backs up everything else; its links
+are counted, logged ("N links are not backed up") and shown as `links_not_backed_up`.
+
 Until pairing exists, a Keeper is added inside the running Sender and its saved settings are
 written as a tar file in the layout of the Keeper's `/var/lib/rbs`:
 

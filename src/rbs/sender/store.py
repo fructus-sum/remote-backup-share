@@ -69,6 +69,9 @@ class Keeper:
     names_key: str = ""
     created: str = ""
     state: str = "active"
+    # True only when the Keeper's start-up has recorded `mount-mode: posix` (it keeps links as
+    # links). Until a Keeper says so, the Sender reports the links as not backed up.
+    posix: bool = False
 
 
 @dataclass(frozen=True)

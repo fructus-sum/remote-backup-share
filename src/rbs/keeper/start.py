@@ -111,12 +111,40 @@ def apply_firewall(state: st.KeeperState, runner: Callable = run) -> None:
     runner(["nft", "-f", "-"], input_text=render.render_nft(state))
 
 
-def mount_share(state: st.KeeperState) -> bool:
-    Path("/etc/fstab").write_text(render.render_fstab(state), encoding="utf-8")
+MOUNT_MODE = "mount-mode"
+FSTAB = Path("/etc/fstab")
+# SMB3 POSIX links are off unless RBS_LINKS_POSIX=1. Linux 6.12's cifs client with the POSIX
+# extensions shows file modes that flip between the real mode and 0755 once a file has been
+# read. Backup Controller's snapshots then cannot hard-link unchanged files, so every run
+# after the first fails its check. Turn the default on only after a newer kernel is tested.
+POSIX_ENV = "RBS_LINKS_POSIX"
+
+
+def mount_share(
+    state: st.KeeperState, directory: Path, runner: Callable = run, *, posix: bool | None = None
+) -> bool:
+    """Mount the Sender's share. With `posix` (see POSIX_ENV) try the SMB3 POSIX extensions
+    first, so links stay links.
+
+    Without them, links are not in the backup. The line in /etc/fstab always matches what is
+    mounted (Backup Controller's own re-mount reads it), and `mount-mode` in the saved state
+    says `posix` or `no-posix`, so the Sender can tell which Keepers lack links."""
+    if posix is None:
+        posix = os.environ.get(POSIX_ENV) == "1"
+    modes = [True, False] if posix else [False]
     for attempt in range(3):
-        if run(["mount", render.SOURCE_DIR], check=False) == 0:
-            log("The Sender's share is mounted (read-only).")
-            return True
+        for with_posix in modes:
+            FSTAB.write_text(render.render_fstab(state, posix=with_posix), encoding="utf-8")
+            if runner(["mount", render.SOURCE_DIR], check=False) == 0:
+                st.write_atomic(
+                    directory / MOUNT_MODE, ("posix" if with_posix else "no-posix") + "\n"
+                )
+                if with_posix:
+                    log("The Sender's share is mounted (read-only), links included.")
+                else:
+                    log("The Sender's share is mounted (read-only). Links are not backed up.")
+                return True
+        FSTAB.write_text(render.render_fstab(state, posix=posix), encoding="utf-8")
         if attempt < 2:
             time.sleep(5)
     log(
@@ -163,7 +191,7 @@ def start(directory: Path) -> int:
     apply_firewall(state)
     if not wait_for_handshake():
         log("The Sender has not answered yet. Check that its address and port can be reached.")
-    mount_share(state)
+    mount_share(state, directory)
     write_first_config(state)
     if not NAMES_KEY.exists():
         run(["backupctl", "names-endpoint", "new-key"])

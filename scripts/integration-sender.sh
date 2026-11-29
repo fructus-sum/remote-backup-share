@@ -10,6 +10,7 @@ NET="$ID-net"
 SENDER="$ID-sender"
 KA="$ID-ka"
 KB="$ID-kb"
+KC="$ID-kc"
 SIMG=rbs-sender:dev
 KIMG=rbs-keeper:dev
 mkdir -p "$REPO/.test-out"
@@ -34,8 +35,8 @@ FAILS=0
 cleanup() {
   # Safe order: unmount on the Keepers first, then remove the Keepers, then the Sender; a
   # share whose server has gone makes a Keeper slow or impossible to remove.
-  for k in "$KA" "$KB"; do docker exec "$k" umount -l /mnt/sources/sender >/dev/null 2>&1; done
-  docker rm -f "$KA" "$KB" >/dev/null 2>&1
+  for k in "$KA" "$KB" "$KC"; do docker exec "$k" umount -l /mnt/sources/sender >/dev/null 2>&1; done
+  docker rm -f "$KA" "$KB" "$KC" >/dev/null 2>&1
   docker rm -f "$SENDER" >/dev/null 2>&1
   local left
   for _ in $(seq 90); do
@@ -79,14 +80,15 @@ handshake() { # container: has it completed a WireGuard handshake?
   [ -n "$t" ] && [ "$t" != 0 ]
 }
 start_sender() {
-  docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" \
+  docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin \
     -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 }
 sender_ready() { docker logs "$SENDER" 2>&1 | grep -q "Starting the file share" && connects "$SENDER" 10.254.0.1 445; }
-start_keeper() { # name (A|B)
+start_keeper() { # name (A|B|C) [extra docker run options]
   local c="$ID-k$(echo "$1" | tr A-Z a-z)"
-  docker run -d --name "$c" --network "$NET" "${LIMITS[@]}" "${KOPTS[@]}" \
+  shift
+  docker run -d --name "$c" --network "$NET" "${LIMITS[@]}" "${KOPTS[@]}" "$@" \
     -v "$c-cfg:/etc/backup-controller" -v "$c-state:/var/lib/backup-controller" \
     -v "$c-log:/var/log/backup-controller" -v "$c-backups:/backups" \
     -v "$c-rbs:/var/lib/rbs" "$KIMG" >/dev/null
@@ -98,6 +100,8 @@ newest_snapshot() { kx "$1" sh -c 'ls -1d /backups/sender/snapshots/* | sort | t
 
 # Unlock a snapshot folder of Keeper volume $1 (forward mode) and compare it with /data.
 # $2 = "config" (the saved settings and password) or "masterkey" (the master key alone).
+# $3 = "nolinks" (default; the Keeper mounted without POSIX links, so links are left out of
+# the comparison) or "links" (the 4 test links must be there, as links, with the same target).
 decrypt_check() {
   tool "${FOPTS[@]}" -v "$1-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$ID-data:/data:ro" \
     --entrypoint sh "$SIMG" -c '
@@ -111,11 +115,22 @@ else
   gocryptfs -ro -nosyslog -aessiv -masterkey="$mk" "$snap" /plain
 fi
 rc=0
-diff -r /data /plain >/tmp/diff.out 2>&1 || rc=$?
-echo "snapshot: $(basename "$snap"), files: $(find /plain -type f | wc -l)"
+if [ "$2" = links ]; then
+  # Links are compared as links (their target text), never followed.
+  diff -r --no-dereference /data /plain >/tmp/diff.out 2>&1 || rc=$?
+  (cd /data && find . -type l -printf "%p -> %l\n" | sort) >/tmp/links.data
+  (cd /plain && find . -type l -printf "%p -> %l\n" | sort) >/tmp/links.plain
+  cmp /tmp/links.data /tmp/links.plain >>/tmp/diff.out 2>&1 || rc=$?
+  [ "$(wc -l < /tmp/links.plain)" = 4 ] || { echo "expected 4 links, found $(wc -l < /tmp/links.plain)" >>/tmp/diff.out; rc=1; }
+else
+  skip=$(find /data -type l -printf "-x %f ")
+  diff -r --no-dereference $skip /data /plain >/tmp/diff.out 2>&1 || rc=$?
+  [ "$(find /plain -type l | wc -l)" = 0 ] || { echo "unexpected links" >>/tmp/diff.out; rc=1; }
+fi
+echo "snapshot: $(basename "$snap"), files: $(find /plain -type f | wc -l), links: $(find /plain -type l | wc -l)"
 head -5 /tmp/diff.out
 fusermount3 -u /plain
-exit $rc' sh "$2"
+exit $rc' sh "$2" "${3:-nolinks}"
 }
 
 # --- set-up -----------------------------------------------------------------------------------
@@ -285,8 +300,6 @@ if wait_for 60 sender_ready; then pass "9a. the Sender starts again"; else fail 
 sx sh -c 'wg show wg0 peers | wc -l' | grep -q '^2$' && pass "9d. both peers are back" || fail "9d. both peers are back"
 wait_for 90 handshake "$KA" && wait_for 90 handshake "$KB" && pass "9e. both Keepers reconnect" || fail "9e. both Keepers reconnect"
 wait_for 60 kx "$KA" sh -c 'ls /mnt/sources/sender | grep -q .' && wait_for 60 kx "$KB" sh -c 'ls /mnt/sources/sender | grep -q .' && pass "9f. both shares read again" || fail "9f. both shares read again"
-errs="$(kx "$KA" sh -c 'find /mnt/sources/sender -type f -exec cat {} + 2>&1 >/dev/null | head -3' | tr '\n' ' ')"
-note "reading every file on A's share right after the restart: ${errs:-no errors}"
 kx "$KA" backupctl run sender >"$WORK/a4.log" 2>&1; rc=$?
 ch="$(report_field 'new/changed/deleted' "$WORK/a4.log")"; note "run after restart: exit $rc, $ch"
 if [ "$ch" = "0 / 0 / 0" ] && [ "$rc" = 0 ]; then pass "9g. a new snapshot after the restart sends nothing"; else fail "9g. a new snapshot after the restart sends nothing"; tail -12 "$WORK/a4.log" | sed 's/^/      | /'
@@ -297,6 +310,145 @@ if [ "$ch" = "0 / 0 / 0" ] && [ "$rc" = 0 ]; then pass "9g. a new snapshot after
   fi
   docker logs "$SENDER" 2>&1 | tail -8 | sed 's/^/      | sender: /'
 fi
+
+# --- 11. the Sender restarts, five times ------------------------------------------------------
+
+echo "== 11. five Sender restarts in a row; the next backup works at once each time"
+bad=0
+for i in 1 2 3 4 5; do
+  docker stop "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
+  start_sender
+  wait_for 60 sender_ready || { note "restart $i: the Sender did not start"; bad=$((bad + 1)); continue; }
+  kx "$KA" backupctl run sender >"$WORK/r$i.log" 2>&1; rc=$?   # straight away, no waiting
+  if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/r$i.log"; then note "restart $i: backup worked first time"; else bad=$((bad + 1)); note "restart $i: exit $rc: $(grep -E 'reason|failed' "$WORK/r$i.log" | head -2 | tr -s ' ' | tr '\n' ' ')"; fi
+done
+[ "$bad" = 0 ] && pass "11a. after each of 5 Sender restarts the next backup works first time" || fail "11a. after each of 5 Sender restarts the next backup works first time ($bad failed)"
+
+# --- 12. the Sender down for two minutes during a run -----------------------------------------
+
+echo "== 12. the Sender down for 2 minutes during a Keeper run"
+tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'head -c 300000000 /dev/urandom > /data/photos/outage-test.bin' || fail "12a. test file made"
+note "waiting 70 s so the Keeper's share sees the new file"
+sleep 70
+before="$(kx "$KA" sh -c 'ls /backups/sender/snapshots | wc -l')"
+before_files="$(kx "$KA" sh -c 'find /backups/sender/snapshots -type f | wc -l')"
+kx "$KA" backupctl run sender >"$WORK/o1.log" 2>&1 &
+runpid=$!
+wait_for 60 kx "$KA" pgrep -x rsync
+sleep 2
+docker stop -t 5 "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
+note "rsync was running: $(kx "$KA" pgrep -x rsync | wc -l) process(es); the Sender is down for 120 s"
+sleep 120
+start_sender
+wait "$runpid"; rc=$?
+reason="$(sed -n 's/^ *reason *: *//p' "$WORK/o1.log" | head -1)"
+if [ "$rc" = 0 ]; then note "the run waited for the Sender and finished"; else note "the run failed cleanly (exit $rc): $reason"; fi
+after_files="$(kx "$KA" sh -c 'find /backups/sender/snapshots -type f | wc -l')"
+# Either way nothing may have been deleted: the earlier snapshots are all still there, and the files in them.
+[ "$(kx "$KA" sh -c 'ls /backups/sender/snapshots | wc -l')" -ge "$before" ] && [ "$after_files" -ge "$before_files" ] && pass "12a. nothing was deleted by the run (snapshots $before -> $(kx "$KA" sh -c 'ls /backups/sender/snapshots | wc -l'), files $before_files -> $after_files)" || fail "12a. nothing was deleted by the run"
+if [ "$rc" = 0 ] || { [ -n "$reason" ] && ! grep -q Traceback "$WORK/o1.log"; }; then pass "12b. the run finished or failed with a clear reason"; else fail "12b. the run finished or failed with a clear reason"; tail -8 "$WORK/o1.log" | sed 's/^/      | /'; fi
+wait_for 60 sender_ready; wait_for 90 handshake "$KA"
+kx "$KA" backupctl run sender >"$WORK/o2.log" 2>&1; rc=$?
+if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/o2.log"; then pass "12c. the next run succeeds"; else fail "12c. the next run succeeds"; tail -8 "$WORK/o2.log" | sed 's/^/      | /'; fi
+
+# --- 13. the Sender stops if gocryptfs or smbd stops ------------------------------------------
+
+echo "== 13. the Sender exits if a part stops"
+ready_count() { docker logs "$SENDER" 2>&1 | grep -c "Starting the file share"; }
+exit_code() { docker inspect -f '{{.State.ExitCode}}' "$SENDER"; }
+# gocryptfs killed hard, no restart policy: the container must exit with an error.
+docker update --restart no "$SENDER" >/dev/null
+sx pkill -9 -x gocryptfs
+wait_for 40 sh -c "[ \"\$(docker inspect -f '{{.State.Running}}' $SENDER)\" = false ]" && [ "$(exit_code)" != 0 ] && pass "13a. gocryptfs killed: the container exits with an error (exit $(exit_code))" || fail "13a. gocryptfs killed: the container exits with an error"
+docker logs "$SENDER" 2>&1 | tail -3 | sed 's/^/      | /'
+docker update --restart unless-stopped "$SENDER" >/dev/null
+docker start "$SENDER" >/dev/null
+wait_for 60 sender_ready
+n0="$(ready_count)"
+# smbd killed hard, with the restart policy: the container comes back by itself.
+sx pkill -9 -x smbd
+wait_for 60 sh -c "[ \$(docker logs $SENDER 2>&1 | grep -c 'Starting the file share') -gt $n0 ]" && pass "13b. smbd killed: the container restarts by itself (restart count $(docker inspect -f '{{.RestartCount}}' "$SENDER"))" || fail "13b. smbd killed: the container restarts by itself"
+wait_for 60 sender_ready; wait_for 90 handshake "$KA"
+# gocryptfs stopped (SIGTERM), with the restart policy.
+n0="$(ready_count)"
+sx pkill -x gocryptfs
+wait_for 60 sh -c "[ \$(docker logs $SENDER 2>&1 | grep -c 'Starting the file share') -gt $n0 ]" && pass "13c. gocryptfs stopped: the container restarts by itself" || fail "13c. gocryptfs stopped: the container restarts by itself"
+wait_for 60 sender_ready; wait_for 90 handshake "$KA"
+kx "$KA" backupctl run sender >"$WORK/e1.log" 2>&1; rc=$?
+if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/e1.log"; then pass "13d. the Keeper backs up fine after the restarts"; else fail "13d. the Keeper backs up fine after the restarts"; tail -6 "$WORK/e1.log" | sed 's/^/      | /'; fi
+# docker stop: clean, within 30 s, with the view unmounted and exit code 0.
+t0=$(date +%s)
+docker stop "$SENDER" >/dev/null 2>&1
+secs=$(( $(date +%s) - t0 ))
+if [ "$secs" -lt 30 ] && [ "$(exit_code)" = 0 ] && docker logs "$SENDER" 2>&1 | tail -3 | grep -q "Stopping"; then pass "13e. docker stop is clean ($secs s, exit 0)"; else fail "13e. docker stop is clean ($secs s, exit $(exit_code))"; docker logs "$SENDER" 2>&1 | tail -4 | sed 's/^/      | /'; fi
+docker start "$SENDER" >/dev/null
+wait_for 60 sender_ready; wait_for 90 handshake "$KA"
+
+# --- 14. links -------------------------------------------------------------------------------
+
+echo "== 14. symbolic links"
+# The default Keeper mount has no POSIX links (see POSIX_ENV in the Keeper's start.py): the
+# 4 links are left out, and the Sender says so.
+kx "$KA" sh -c 'cat /var/lib/rbs/mount-mode' | grep -qx no-posix && pass "14a. the Keeper records that it mounted without links (mount-mode no-posix)" || fail "14a. the Keeper records mount-mode no-posix"
+[ "$(kx "$KA" sh -c 'find /mnt/sources/sender -type l | wc -l')" = 0 ] && [ "$(kx "$KA" sh -c "find '$(newest_snapshot "$KA")' -type l | wc -l")" = 0 ] && pass "14b. without POSIX links the share and the snapshot hold no links, and the files do" || fail "14b. fallback: no links in share and snapshot"
+docker logs "$SENDER" 2>&1 | grep -q "4 links are not backed up" && pass "14c. the Sender's log says: 4 links are not backed up" || fail "14c. the Sender's log says: 4 links are not backed up"
+sx rbs-sender health 2>&1 | grep -q '"links_not_backed_up": 4' && pass "14d. the health output shows links_not_backed_up: 4" || fail "14d. the health output shows links_not_backed_up: 4"
+mark_all() { # true|false: what the Keepers have said about links
+  sx python -c "
+import json, sys
+from pathlib import Path
+from rbs.sender import start
+p = '/appdata/keepers.json'
+d = json.load(open(p))
+for k in d['keepers']:
+    k['posix'] = sys.argv[1] == 'true'
+json.dump(d, open(p, 'w'))
+print('count', start.check_links(Path('/appdata')))" "$1" 2>&1
+}
+mark_all true | grep -q 'count 0' && sx rbs-sender health | grep -q '"links_not_backed_up": 0' && pass "14e. 0 links not backed up when every Keeper keeps links" || fail "14e. 0 links not backed up when every Keeper keeps links"
+mark_all false >/dev/null
+
+# Keeper C opts in to the POSIX links: a first backup (no earlier snapshot to link to).
+out="$(sx rbs-sender keeper add C --out /tmp/C.tar --remote-screen-key "$SCREEN" 2>&1)"; rc=$?
+[ "$rc" = 0 ] || { fail "14f. keeper add C"; note "$out"; }
+docker cp "$SENDER:/tmp/C.tar" "$WORK/C.tar"
+for v in cfg state log backups rbs; do docker volume create "$KC-$v" >/dev/null; done
+tool -v "$KC-rbs:/var/lib/rbs" -v "$WORK:/w:ro" --entrypoint tar "$KIMG" -xf /w/C.tar -C /var/lib/rbs
+start_keeper C -e RBS_LINKS_POSIX=1
+wait_for 90 keeper_ready "$KC" && wait_for 30 handshake "$KC" && pass "14f. Keeper C starts with POSIX links asked for" || { fail "14f. Keeper C starts"; docker logs "$KC" 2>&1 | tail -8 | sed 's/^/      | /'; }
+kx "$KC" sh -c 'cat /var/lib/rbs/mount-mode' | grep -qx posix && pass "14g. C records mount-mode posix" || fail "14g. C records mount-mode posix"
+[ "$(kx "$KC" sh -c 'find /mnt/sources/sender -type l | wc -l')" = 4 ] && pass "14h. C's share shows the 4 links as links" || fail "14h. C's share shows the 4 links as links"
+kx "$KC" backupctl run sender >"$WORK/c1.log" 2>&1; rc=$?
+[ "$rc" = 0 ] && pass "14i. C's first backup works" || { fail "14i. C's first backup works"; tail -6 "$WORK/c1.log" | sed 's/^/      | /'; }
+snap="$(newest_snapshot "$KC")"
+[ "$(kx "$KC" sh -c "find '$snap' -type l | wc -l")" = 4 ] && pass "14j. C's snapshot holds the 4 links as links" || fail "14j. C's snapshot holds the 4 links as links"
+out="$(decrypt_check "$KC" config links 2>&1)"; rc=$?
+[ "$rc" = 0 ] && pass "14k. C's snapshot decrypts: identical to /data, links included (same targets)" || { fail "14k. C's snapshot decrypts: identical to /data, links included"; echo "$out" | tail -8 | sed 's/^/      | /'; }
+note "$(echo "$out" | head -1)"
+SECRET="$(sx cat /appdata/gocryptfs.pass)"
+leak=0
+for l in $(kx "$KC" sh -c "find '$snap' /mnt/sources/sender -type l"); do
+  out="$(kx "$KC" sh -c "cat '$l' 2>&1; ls -R '$l/' 2>&1" | tr -d '\n')"
+  case "$out" in *"$SECRET"*|*"gocryptfs"*) leak=1;; esac
+done
+[ "$leak" = 0 ] && pass "14l. reading through the links shows nothing from the Sender's own files" || fail "14l. reading through the links shows nothing from the Sender's own files"
+# The server itself must refuse to follow a link, even for a Keeper that asks it to directly.
+if kx "$KC" sh -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends smbclient >/dev/null 2>&1'; then
+  CCR="$(kx "$KC" cat /var/lib/rbs/smb.credentials)"; CU="$(printf '%s\n' "$CCR" | sed -n 's/^username=//p')"; CP="$(printf '%s\n' "$CCR" | sed -n 's/^password=//p')"
+  ok=1; n=0
+  for l in $(kx "$KC" sh -c "cd /mnt/sources/sender && find . -type l" | sed 's|^\./||'); do
+    n=$((n + 1))
+    out="$(kx "$KC" smbclient "//10.254.0.1/$CU" -U "$CU%$CP" -m SMB3_11 -c "get $l /tmp/got; ls $l/*; cd $l" 2>&1)"
+    [ "$(printf '%s\n' "$out" | grep -c STOPPED_ON_SYMLINK)" = 3 ] || { ok=0; note "link $l: $out"; }
+    kx "$KC" test ! -e /tmp/got || ok=0
+  done
+  [ "$ok" = 1 ] && [ "$n" = 4 ] && pass "14m. the Sender refuses to follow any of the $n links (get, list, enter: STOPPED_ON_SYMLINK)" || fail "14m. the Sender refuses to follow the links"
+else
+  note "14m. skipped: smbclient could not be installed on Keeper C"
+fi
+kx "$KC" umount -l /mnt/sources/sender >/dev/null 2>&1
+docker rm -f "$KC" >/dev/null 2>&1
+sx rbs-sender keeper remove C >/dev/null 2>&1 && pass "14n. keeper remove C" || fail "14n. keeper remove C"
 
 # --- 8. remove A ------------------------------------------------------------------------------
 

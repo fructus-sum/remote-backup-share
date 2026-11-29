@@ -3,9 +3,10 @@
 Start-up order: set-up (first time only), encrypted view, WireGuard, then the Samba, user and
 firewall settings from `keepers.json`, then Samba in the foreground under tini.
 
-Why no supervisor: tini is the container's first process, and Samba becomes the main
-process. The encrypted view is a separate child; if it ever stops, shares fail with an error
-(nothing is served unencrypted) and the container's health check below reports it.
+Both the encrypted view (gocryptfs) and Samba are children of the start process, which runs
+under tini. If either one stops, the other is stopped cleanly and the container exits with an
+error, so the Docker restart policy brings the whole Sender back. A stop request (SIGTERM from
+`docker stop`) stops both cleanly.
 """
 
 from __future__ import annotations
@@ -14,9 +15,12 @@ import base64
 import json
 import os
 import pwd
+import re
 import secrets
+import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -155,6 +159,98 @@ def view_is_healthy() -> bool:
     return os.path.ismount(render.ENC_DIR) and os.access(render.ENC_DIR, os.R_OK)
 
 
+# --- links ------------------------------------------------------------------------------------
+
+LINKS_FILE = Path("/run/rbs/links.json")
+LINKS_EVERY_SECONDS = 3600
+
+
+def count_links(root: str = render.DATA_DIR) -> int:
+    """How many symbolic links are under `root` (links are counted, never followed)."""
+    total = 0
+    pending = [root]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        total += 1
+                    elif entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+        except OSError:
+            continue
+    return total
+
+
+def links_not_backed_up(total: int, keepers: list[store.Keeper]) -> int:
+    """The links count only when some Keeper cannot receive links as links."""
+    return total if any(not k.posix for k in keepers) else 0
+
+
+def check_links(directory: Path, root: str = render.DATA_DIR) -> int:
+    """Count the links, say so in the log when some are not backed up, and save the answer
+    for the health command. Returns the number not backed up."""
+    missed = links_not_backed_up(count_links(root), store.load(directory))
+    st.write_atomic(LINKS_FILE, json.dumps({"links_not_backed_up": missed}) + "\n", 0o644)
+    if missed:
+        log(f"{missed} links are not backed up")
+    return missed
+
+
+def watch_links(directory: Path, stop: threading.Event) -> None:
+    """Runs on its own thread: counts the links now and then every hour."""
+    while True:
+        try:
+            check_links(directory)
+        except (OSError, st.StateError) as exc:
+            log(f"Could not count the links: {exc}")
+        if stop.wait(LINKS_EVERY_SECONDS):
+            return
+
+
+def stop_child(child: subprocess.Popen, wait: float) -> None:
+    """SIGTERM, then SIGKILL if it has not ended after `wait` seconds."""
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(wait)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def supervise(
+    view: subprocess.Popen,
+    smbd: subprocess.Popen,
+    *,
+    stop: threading.Event | None = None,
+    unmount: Callable = run,
+) -> int:
+    """Wait until the encrypted view or Samba ends, or a stop is asked for, then stop both.
+
+    Samba stops first, so nothing is reading the view; then the view is unmounted. Returns 0
+    after a requested stop and 1 when a child ended on its own (so Docker restarts it)."""
+    stop = stop or threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    while not stop.wait(0.5):
+        if view.poll() is not None:
+            log("The encrypted view stopped. Stopping the file share; Docker will start it again.")
+            break
+        if smbd.poll() is not None:
+            log("The file share stopped. Closing the encrypted view; Docker will start it again.")
+            break
+    requested = stop.is_set()
+    if requested:
+        log("Stopping.")
+    stop_child(smbd, 10)
+    unmount(["fusermount3", "-u", render.ENC_DIR], check=False)
+    stop_child(view, 10)
+    if os.path.ismount(render.ENC_DIR):
+        unmount(["fusermount3", "-u", "-z", render.ENC_DIR], check=False)
+    return 0 if requested else 1
+
+
 # --- applying the saved Keepers ---------------------------------------------------------------
 
 
@@ -169,8 +265,51 @@ def wireguard_up(directory: Path, net: store.Network, userspace: bool) -> str:
     return mode
 
 
+ENDPOINTS_NAME = "endpoints.json"
+ENDPOINTS_EVERY_SECONDS = 30
+_ENDPOINT = re.compile(r"^[0-9a-fA-F:.\[\]]+:\d{1,5}$")
+
+
+def load_endpoints(directory: Path) -> dict[str, str]:
+    try:
+        raw = json.loads((directory / ENDPOINTS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, str) and _ENDPOINT.match(v)}
+
+
+def remember_endpoints(directory: Path, runner: Callable = subprocess.run) -> bool:
+    """Save where each Keeper was last seen (from `wg show`). True when the file changed."""
+    out = runner(
+        ["wg", "show", "wg0", "endpoints"], capture_output=True, text=True, check=False
+    ).stdout
+    known = load_endpoints(directory)
+    seen = dict(known)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and _ENDPOINT.match(parts[1]):
+            seen[parts[0]] = parts[1]
+    if seen == known:
+        return False
+    st.write_atomic(directory / ENDPOINTS_NAME, json.dumps(seen) + "\n")
+    return True
+
+
+def watch_endpoints(directory: Path, stop: threading.Event) -> None:
+    """Runs on its own thread: keeps the Keepers' last addresses saved."""
+    while not stop.wait(ENDPOINTS_EVERY_SECONDS):
+        try:
+            remember_endpoints(directory)
+        except (OSError, st.StateError) as exc:
+            log(f"Could not save the Keepers' addresses: {exc}")
+
+
 def write_wg_conf(directory: Path, net: store.Network, keepers: list[store.Keeper]) -> None:
-    conf = render.render_wg_conf(store.sender_private_key(directory), net, keepers)
+    conf = render.render_wg_conf(
+        store.sender_private_key(directory), net, keepers, load_endpoints(directory)
+    )
     st.write_atomic(WG_CONF, conf)
 
 
@@ -246,15 +385,18 @@ def start() -> int:
         log("Made the encrypted view's password and settings (first start).")
     if init_wireguard_key(directory):
         log("Made the Sender's WireGuard key (first start).")
-    mount_view(directory)
+    view = mount_view(directory)
     log("The encrypted view of /data is open (read-only).")
     mode = wireguard_up(directory, net, os.environ.get("RBS_WG_USERSPACE") == "1")
     log(f"The private tunnel is up ({mode}).")
     apply_keepers(directory, net, reload_samba=False)
     store_removed_shares({k.share for k in store.load(directory)})
     log("Starting the file share.")
-    os.execvp("smbd", ["smbd", "--foreground", "--no-process-group", "--debug-stdout"])
-    return 1  # not reached
+    smbd = subprocess.Popen(["smbd", "--foreground", "--no-process-group", "--debug-stdout"])
+    stop = threading.Event()
+    threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
+    threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
+    return supervise(view, smbd, stop=stop)
 
 
 # --- Keeper commands --------------------------------------------------------------------------
@@ -306,7 +448,14 @@ def keeper_list() -> int:
 
 
 def health() -> int:
-    return 0 if view_is_healthy() else 1
+    """Exit 0 when the view is open. Prints one JSON line (the web UI will read it)."""
+    ok = view_is_healthy()
+    try:
+        missed = json.loads(LINKS_FILE.read_text(encoding="utf-8"))["links_not_backed_up"]
+    except (OSError, ValueError, KeyError):
+        missed = 0
+    print(json.dumps({"view": "ok" if ok else "down", "links_not_backed_up": missed}))
+    return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:

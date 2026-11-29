@@ -13,8 +13,14 @@ REMOTE_SCREEN_PORT = 22
 NAMES_PORT = 8091
 
 
-def render_wg_conf(private_key: str, net: Network, keepers: list[Keeper]) -> str:
-    """For `wg setconf` and `wg syncconf`. Keepers dial in, so peers have no endpoint."""
+def render_wg_conf(
+    private_key: str, net: Network, keepers: list[Keeper], endpoints: dict[str, str] | None = None
+) -> str:
+    """For `wg setconf` and `wg syncconf`. Keepers dial in, so a new Keeper has no endpoint.
+
+    `endpoints` maps a Keeper's public key to the address it was last seen at. After a restart
+    the Sender uses it to reach out at once (the keepalive starts a handshake), so a Keeper
+    does not sit on a dead session for about 20 seconds waiting to notice the restart."""
     out = f"[Interface]\nPrivateKey = {private_key}\nListenPort = {net.port}\n"
     for k in keepers:
         out += (
@@ -23,6 +29,9 @@ def render_wg_conf(private_key: str, net: Network, keepers: list[Keeper]) -> str
             f"PresharedKey = {k.preshared_key}\n"
             f"AllowedIPs = {k.addr}/32\n"
         )
+        seen = (endpoints or {}).get(k.public_key)
+        if seen:
+            out += f"Endpoint = {seen}\nPersistentKeepalive = 25\n"
     return out
 
 
@@ -30,7 +39,12 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
     """SMB3 only, on the tunnel address only, one read-only share per Keeper.
 
     The ACL, extended-attribute and DOS-attribute features are off: the files are served
-    as they are, and Backup Controller's rsync reads only names, sizes, dates and contents."""
+    as they are, and Backup Controller's rsync reads only names, sizes, dates and contents.
+
+    Links: the Sender never follows one (`follow symlinks = no`, `wide links = no`), so a link
+    can never lead a Keeper outside the view. With the SMB3 POSIX extensions a Keeper whose
+    kernel supports them gets the link itself (its target is encrypted too) and decides what
+    to do with it on its own side; without them the link is hidden."""
     out = f"""\
 [global]
   server role = standalone server
@@ -57,6 +71,7 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
   follow symlinks = no
   wide links = no
   unix extensions = no
+  smb3 unix extensions = yes
   ea support = no
   store dos attributes = no
   map archive = no

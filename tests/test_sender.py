@@ -273,3 +273,105 @@ def test_samba_users_are_made_and_extra_ones_removed(app, monkeypatch):
     assert ["smbpasswd", "-x", a.smb_user] not in cmds
     assert ["useradd", "--no-create-home", "--shell", "/usr/sbin/nologin", a.smb_user] in cmds
     assert (["smbpasswd", "-a", "-s", a.smb_user], f"{a.smb_password}\n{a.smb_password}\n") in calls
+
+
+class FakeChild:
+    """A stand-in for a running program: ends on its own at `dies_at` polls, or when stopped."""
+
+    def __init__(self, dies_at=None):
+        self.polls = 0
+        self.dies_at = dies_at
+        self.stopped = False
+        self.killed = False
+
+    def poll(self):
+        self.polls += 1
+        if self.stopped or (self.dies_at is not None and self.polls >= self.dies_at):
+            return 1
+        return None
+
+    def terminate(self):
+        self.stopped = True
+
+    def kill(self):
+        self.killed = True
+        self.stopped = True
+
+    def wait(self, timeout=None):
+        return 1
+
+
+def test_supervise_stops_samba_and_the_view_when_the_view_dies():
+    view, smbd, calls = FakeChild(dies_at=2), FakeChild(), []
+    code = start.supervise(view, smbd, unmount=lambda cmd, check=True: calls.append(cmd))
+    assert code == 1
+    assert smbd.stopped
+    assert ["fusermount3", "-u", "/enc"] in calls
+
+
+def test_supervise_stops_the_view_when_samba_dies():
+    view, smbd = FakeChild(), FakeChild(dies_at=2)
+    code = start.supervise(view, smbd, unmount=lambda cmd, check=True: 0)
+    assert code == 1
+    assert view.stopped
+
+
+def test_supervise_exits_cleanly_when_asked_to_stop():
+    import threading
+
+    view, smbd, stop = FakeChild(), FakeChild(), threading.Event()
+    stop.set()
+    code = start.supervise(view, smbd, stop=stop, unmount=lambda cmd, check=True: 0)
+    assert code == 0
+    assert view.stopped and smbd.stopped
+
+
+def test_links_are_counted_and_never_followed(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f").write_text("x")
+    (tmp_path / "a" / "rel").symlink_to("f")
+    (tmp_path / "abs").symlink_to("/etc/hostname")
+    (tmp_path / "dirlink").symlink_to("a")  # would double-count a/rel if it were followed
+    (tmp_path / "broken").symlink_to("nothing")
+    assert start.count_links(str(tmp_path)) == 4
+
+
+def test_links_are_reported_only_when_a_keeper_cannot_keep_them(app, tmp_path, monkeypatch):
+    make(app, "A")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "l").symlink_to("x")
+    monkeypatch.setattr(start, "LINKS_FILE", tmp_path / "links.json")
+    assert start.check_links(app, str(tmp_path / "data")) == 1  # a new Keeper has not said yet
+    keepers = store.load(app)
+    keepers[0].posix = True
+    store.save(keepers, app)
+    assert start.check_links(app, str(tmp_path / "data")) == 0
+    keepers[0].posix = False
+    store.save(keepers, app)
+    assert start.check_links(app, str(tmp_path / "data")) == 1
+    assert json.loads((tmp_path / "links.json").read_text()) == {"links_not_backed_up": 1}
+
+
+def test_health_prints_the_links_value(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(start, "LINKS_FILE", tmp_path / "links.json")
+    monkeypatch.setattr(start, "view_is_healthy", lambda: True)
+    (tmp_path / "links.json").write_text('{"links_not_backed_up": 3}')
+    assert start.health() == 0
+    assert json.loads(capsys.readouterr().out) == {"view": "ok", "links_not_backed_up": 3}
+
+
+def test_wg_conf_reaches_out_to_keepers_seen_before(app):
+    a, _, _ = make(app, "A")
+    conf = render.render_wg_conf(key(9), NET, [a], {a.public_key: "192.0.2.7:40000"})
+    assert "Endpoint = 192.0.2.7:40000" in conf
+    assert "PersistentKeepalive = 25" in conf
+
+
+def test_endpoints_are_saved_only_when_valid_and_changed(tmp_path):
+    class Run:
+        stdout = "KEY1\t10.0.0.5:4000\nKEY2\t(none)\nKEY3\tbad value\n"
+
+    runner = lambda *a, **k: Run()  # noqa: E731
+    assert start.remember_endpoints(tmp_path, runner)
+    assert start.load_endpoints(tmp_path) == {"KEY1": "10.0.0.5:4000"}
+    assert not start.remember_endpoints(tmp_path, runner)
