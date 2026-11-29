@@ -262,7 +262,10 @@ tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'cd /data/photos/2024 && f=$
 kx "$KA" backupctl run sender >"$WORK/a3.log" 2>&1; rc=$?
 ch="$(report_field 'new/changed/deleted' "$WORK/a3.log")"
 note "run exit $rc: $ch"
-[ "$ch" = "0 / 0 / 0" ] && pass "6b. nothing is copied for the moved file" || { fail "6b. nothing is copied for the moved file"; tail -8 "$WORK/a3.log" | sed 's/^/      | /'; }
+# The folder's own 16-byte name file (gocryptfs.diriv) carries the folder's change date, and moving
+# the file changed that date; nothing else may be copied.
+tr="$(report_field 'transferred' "$WORK/a3.log")"
+if [ "$ch" = "0 / 0 / 0" ] || { [ "$ch" = "0 / 1 / 0" ] && [ "$tr" = "16 B" ]; }; then pass "6b. nothing but the folder's 16-byte name file is copied for the moved file"; else fail "6b. nothing but the folder's name file is copied for the moved file"; tail -8 "$WORK/a3.log" | sed 's/^/      | /'; fi
 
 # --- 7. isolation -----------------------------------------------------------------------------
 

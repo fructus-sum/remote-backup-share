@@ -252,7 +252,6 @@ for _ in 1 2 3 4; do
   kx A backupctl incidents 2>&1 | grep -q " open " && break
   wait_for 120 sh -c "! docker exec $(kname A) pgrep -x rsync"
   kx A backupctl container run-now >"$WORK/r2.log" 2>&1
-  sleep 40  # a run soon after another can fail its hard-link check; a later one does not
 done
 if kx A backupctl incidents 2>&1 | grep -q " open "; then pass "11a. a real safety stop was raised on the Keeper"; else fail "11a. a real safety stop was raised"; head -8 "$WORK/r2.log" | sed 's/^/      | /'; kx A sh -c 'tail -n 4 /var/log/backup-controller/events-current.jsonl | cut -c1-250' | sed 's/^/      | /'; fi
 if page_has_soon 90 "See the files"; then pass "11b. the row says a safety stop needs you, with See the files"; else fail "11b. the row has See the files"; fi

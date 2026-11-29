@@ -22,8 +22,14 @@ def test_fstab_line(state):
     assert render.render_fstab(state) == (
         "//10.254.0.1/k-ab12 /mnt/sources/sender cifs ro,vers=3.1.1,"
         "credentials=/var/lib/rbs/smb.credentials,"
-        "uid=backup-controller,gid=backup-controller,noperm 0 0\n"
+        "uid=backup-controller,gid=backup-controller,noperm,nohandlecache 0 0\n"
     )
+
+
+def test_fstab_line_is_soft_and_does_not_cache_listings(state):
+    options = render.render_fstab(state).split()[3].split(",")
+    assert "nohandlecache" in options
+    assert "hard" not in options
 
 
 def test_fstab_line_with_posix(state):

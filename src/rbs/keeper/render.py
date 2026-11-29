@@ -107,12 +107,18 @@ def render_fstab(state: KeeperState, posix: bool = False) -> str:
     for good when the container is stopped while the Sender is out of reach.
 
     `posix`: the SMB3 POSIX extensions, so a symbolic link reaches the Keeper as a link (the
-    Sender never follows one). Off by default; see POSIX_ENV in keeper/start.py."""
+    Sender never follows one). Off by default; see POSIX_ENV in keeper/start.py.
+
+    `nohandlecache`: without it the Linux client keeps a folder's listing, with every file's
+    size and date, for up to a minute and the Sender cannot tell it that a file has changed
+    (the files change underneath the encrypted view, not through Samba). Backup Controller's
+    scan then sees an old size or date while rsync sees the new one, copies the file instead of
+    linking it, and the run fails its link check."""
     options = "ro," + ("posix," if posix else "")
     return (
         f"//{state.sender_addr}/{state.share} {SOURCE_DIR} cifs "
         f"{options}vers=3.1.1,credentials={SMB_CREDENTIALS},"
-        "uid=backup-controller,gid=backup-controller,noperm 0 0\n"
+        "uid=backup-controller,gid=backup-controller,noperm,nohandlecache 0 0\n"
     )
 
 

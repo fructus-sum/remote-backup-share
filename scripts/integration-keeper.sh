@@ -277,6 +277,25 @@ else
 fi
 note "link count of the marker file in the kept snapshot: ${links:-?}"
 
+# Runs back to back, one after the other with no pause: first on unchanged data, then with one
+# file changed before each run. Every run must succeed, see exactly the change that was made
+# (a mount that keeps old folder listings shows none, or fails the hard-link check) and link the rest.
+echo "== 8c. back-to-back runs"
+last_event() { kx sh -c 'grep -E "snapshot_failed|backup_complete" /var/log/backup-controller/events-current.jsonl | tail -1'; }
+bad=0
+for r in 1 2 3 4 5 6; do
+  want=1
+  if [ "$r" -le 2 ]; then want=0; else sx sh -c "echo 'changed $r' > /enc/docs/a.txt; touch -d @$((1700000000 + r * 100)) /enc/docs/a.txt"; fi
+  kx backupctl container run-now >"$WORK/b2b.log" 2>&1
+  ev="$(last_event)"
+  case "$ev" in
+    *'"result":"success"'*"\"changed\":$want,"*) : ;;
+    *) bad=$((bad + 1)); note "run $r (wanted $want changed): $ev" ;;
+  esac
+  case "$ev" in *'"hardlinked":0'*) bad=$((bad + 1)); note "run $r linked nothing: $ev" ;; esac
+done
+[ "$bad" = 0 ] && pass "8c. six runs back to back (2 unchanged, 4 with a change) all succeed, see the change and hard-link the rest" || fail "8c. six runs back to back"
+
 echo "== 11. idle memory"
 sleep 15
 note "idle: $(docker stats --no-stream --format '{{.MemUsage}} (cpu {{.CPUPerc}})' "$KEEPER")"
