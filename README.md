@@ -19,8 +19,9 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   everything when it ends.
 - Test pairing (real Sender, real Keepers, one-time codes, forced failures and roll-backs):
   `scripts/integration-pairing.sh`. `scripts/integration-sender.sh` pairs its Keepers the same way.
-- Test the Sender's web page (password, lock-out, Add, Cancel, Remove, the Keeper list):
-  `scripts/integration-web.sh` (about 12 minutes; one Sender and one Keeper). The three
+- Test the Sender's web page (password, lock-out, Add, Cancel, Remove, the Keeper list, the
+  recovery kit, the email step, the remote screen, safety-stop names, the silent notice):
+  `scripts/integration-web.sh` (about 20 minutes; one Sender and up to two Keepers). The three
   integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
 - Build the Sender image (gocryptfs 2.7.0, pinned by checksum, as `rbs-sender:dev`; amd64 only for
   now): `scripts/build-sender.sh`
@@ -56,6 +57,26 @@ the tunnel, so a Keeper cannot open it.
   checked in the background every minute. Codes that are waiting are listed with a Cancel button.
 - **Add a Keeper** makes a pairing code (shown once, with a Copy button) and **Remove** asks first,
   then does what `rbs-sender keeper remove` does.
+- **Remote screen:** each Keeper has a "Remote screen" button. It opens the Keeper's own backup
+  screen in the browser (a terminal that runs `ssh` to the Keeper with that Keeper's key and pinned
+  host key; the Keeper's forced command allows nothing but that screen). It needs your login, and
+  closes after 30 minutes without typing, on log-out, or when the Keeper stops answering. One
+  screen per Keeper at a time. Nothing typed or shown is logged. The terminal is xterm.js 6.0.0 with
+  its fit add-on (MIT licence), copied into `third_party/xterm/` and checked against `SHA256SUMS`
+  when the Sender starts.
+- **Safety stops:** a Keeper row with a waiting safety stop has "See the files": the file names,
+  decrypted by the running encrypted view (`gocryptfs -ctlsock`, in `/run/rbs`). Names that cannot be
+  read show as "(a file name that could not be read)".
+- **Recovery kit** (asks for the web password again): the settings file, the password and the master
+  key, to download or print. It never changes, so one save is enough. "I've saved it somewhere safe"
+  stores the date in `/appdata/web/kit.json`. Until then the home page shows a notice, and "Set up
+  email" is not offered (the Keeper itself is not locked by this).
+- **Email step:** a Keeper that waits for email gets "Set up email": numbered steps and the remote
+  screen. In the screen: More > Settings > Email > Set up email; then Confirm this address and type in
+  the code from the mailbox; then Backups > Resume all frozen jobs (type `yes`).
+- **Silent Keeper:** a Keeper that has not answered for more than 2 days gets a notice on the home
+  page and a line in the log once a day. Nothing is emailed. Time while the Sender itself was
+  stopped is not counted. (`/appdata/web/seen.json` keeps the times.)
 
 Symbolic links in `/data` are backed up as links (the SMB3 POSIX extensions). The Sender never
 follows a link. A Keeper whose computer cannot do this still backs up everything else; its links

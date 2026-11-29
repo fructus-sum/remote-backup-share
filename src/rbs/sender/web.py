@@ -2,28 +2,40 @@
 
 Plain HTTP on the home network (the guides say never to forward the port). Every page is drawn
 from Python strings with every value escaped; the only script is the Copy button on the
-pairing-code page (allowed by a per-reply nonce). Every POST needs the session, the session's
-form token and, when the browser sends one, an `Origin` / `Referer` that matches `Host`.
+pairing-code page and the recovery kit page (allowed by a per-reply nonce), and the terminal on
+the remote-screen pages (xterm.js, served by the Sender itself). Every POST needs the session, the
+session's form token and, when the browser sends one, an `Origin` / `Referer` that matches `Host`.
 
-Part 2 will add, on the home page and its own pages: the remote screen, safety-stop names, the
-recovery kit, the email step and the "Keeper silent" alert. The places are marked PART 2.
+Other pages: the remote screen (`/screen/<id>`, with its WebSocket at `/screen/<id>/ws`), the
+safety-stop file names (`/stops/<id>`), the recovery kit (`/kit`) and the email step
+(`/email/<id>`).
 """
 
 from __future__ import annotations
 
 import html
+import os
 import re
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from rbs import state as st
-from rbs.sender import pairing, render, store, web_auth, web_status
+from rbs.sender import (
+    pairing,
+    render,
+    store,
+    web_auth,
+    web_kit,
+    web_screen,
+    web_status,
+    web_stops,
+)
 
 MAX_BODY = 4096
 PORT = render.WEB_PORT
@@ -38,7 +50,12 @@ TOO_SHORT = (
     "10 characters and restart the container."
 )
 ENV_NOTICE = "Remove the password from the container settings and restart. It has been saved."
-DONE = {"removed": "The Keeper was removed.", "cancelled": "The code was cancelled."}
+DONE = {
+    "removed": "The Keeper was removed.",
+    "cancelled": "The code was cancelled.",
+    "kit": "Thank you. Your recovery kit is marked as saved.",
+}
+NO_SCREEN = "The remote screen is not available in this copy of the Sender."
 
 CSS = """
 *{box-sizing:border-box}
@@ -49,6 +66,7 @@ h1{font-size:1.4rem;margin:.5rem 0 1rem}h2{font-size:1.1rem;margin:1.5rem 0 .5re
 margin:.5rem 0;display:flex;gap:1rem;align-items:center;justify-content:space-between;
 flex-wrap:wrap}
 .card>div{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
+.card>.actions{flex:0 0 auto;display:flex;gap:.5rem;flex-wrap:wrap}
 .small{font-size:.85rem;color:#556}
 .ok{border-left:.4rem solid #2e9e4f}.busy{border-left:.4rem solid #2f6fd0}
 .warn{border-left:.4rem solid #d9951a}.bad{border-left:.4rem solid #c8372d}
@@ -67,6 +85,9 @@ textarea{font-family:monospace;font-size:.8rem;height:10rem}
 label{display:block;margin:.5rem 0 .25rem}form{margin:0}
 header{display:flex;justify-content:space-between;align-items:center;gap:1rem}
 ol li{margin:.4rem 0}
+pre{background:#fff;border:1px solid #d5d9e0;border-radius:.4rem;padding:.6rem;
+white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+@media print{header form,.noprint{display:none}body{background:#fff}}
 """
 
 
@@ -124,13 +145,23 @@ def error_page(message: str, csrf: str | None = None) -> str:
     )
 
 
-def keeper_card(k: store.Keeper, row: web_status.Row | None) -> str:
+def keeper_card(k: store.Keeper, row: web_status.Row | None, kit_saved: bool = True) -> str:
     row = row or web_status.Row("Checking this Keeper...", "", "wait")
     detail = f'<div class="small">{esc(row.detail)}</div>' if row.detail else ""
+    buttons = f'<a class="btn" href="/screen/{esc(k.id)}">Remote screen</a>'
+    if row.stops > 0:
+        buttons = f'<a class="btn primary" href="/stops/{esc(k.id)}">See the files</a>' + buttons
+    if row.email_step:
+        if kit_saved:
+            buttons = f'<a class="btn primary" href="/email/{esc(k.id)}">Set up email</a>' + buttons
+        else:
+            detail += (
+                '<div class="small">Save your recovery kit first. Then you can set up email.</div>'
+            )
+    buttons += f'<a class="btn" href="/remove/{esc(k.id)}">Remove</a>'
     return (
         f'<div class="card {esc(row.level)}"><div><strong>{esc(k.name)}</strong>'
-        f"<div>{esc(row.text)}</div>{detail}</div>"
-        f'<a class="btn" href="/remove/{esc(k.id)}">Remove</a></div>'
+        f'<div>{esc(row.text)}</div>{detail}</div><div class="actions">{buttons}</div></div>'
     )
 
 
@@ -159,6 +190,8 @@ def home_page(
     notices: list[str],
     done: str = "",
     links: int = 0,
+    kit_saved: bool = True,
+    silent: list[str] | None = None,
 ) -> str:
     body = ""
     if done in DONE:
@@ -169,11 +202,12 @@ def home_page(
             f"{'are' if links != 1 else 'is'} not being backed up, because a Keeper cannot "
             "copy links the way they are.</div>"
         )
-    # PART 2: the "Keeper silent" alert and the email step notices go here.
+    for text in silent or []:
+        body += f'<div class="notice error">{esc(text)}</div>'
     body += "<h2>Your Keepers</h2>"
     pairing_ids = {w.keeper_id for w in waiting if w.keeper_id}
     shown = [k for k in keepers if k.id not in pairing_ids]
-    body += "".join(keeper_card(k, rows.get(k.id)) for k in shown)
+    body += "".join(keeper_card(k, rows.get(k.id), kit_saved) for k in shown)
     body += "".join(waiting_card(w, csrf) for w in waiting)
     if not shown and not waiting:
         body += "<p>You have no Keepers yet. Add one to start backing up.</p>"
@@ -181,7 +215,7 @@ def home_page(
         when = f"Last checked {web_status.clock(checked)}." if checked else "Checking now..."
         body += f'<p class="small">{esc(when)} This page updates itself every minute.</p>'
     body += '<p><a class="btn primary" href="/add">Add a Keeper</a></p>'
-    # PART 2: the remote screen, safety-stop names and the recovery kit go here.
+    body += '<p><a class="btn" href="/kit">Recovery kit</a></p>'
     return layout(
         "Your Keepers",
         body,
@@ -242,6 +276,158 @@ def remove_page(k: store.Keeper, csrf: str, notices: list[str]) -> str:
     return layout("Remove this Keeper?", body, csrf=csrf, notices=notices)
 
 
+def screen_page(
+    k: store.Keeper, csrf: str, notices: list[str], ticket: str, available: bool
+) -> str:
+    if not available:
+        body = f'<div class="notice error">{esc(NO_SCREEN)}</div>'
+    else:
+        body = (
+            f"<p>This is the screen of the backup program on <strong>{esc(k.name)}</strong>. "
+            "Use the keyboard. It closes by itself after 30 minutes without typing.</p>"
+            + web_screen.screen_block(k.id, ticket)
+        )
+    body += '<p><a class="btn" href="/">Back to your Keepers</a></p>'
+    return layout(f"Remote screen: {k.name}", body, csrf=csrf, notices=notices)
+
+
+def stops_page(
+    k: store.Keeper,
+    stops: list[web_stops.Stop] | None,
+    csrf: str,
+    notices: list[str],
+) -> str:
+    if stops is None:
+        body = (
+            '<div class="notice error">The Sender could not read the list of files from this '
+            "Keeper. Try again in a moment.</div>"
+        )
+    elif not stops:
+        body = "<p>This Keeper has no safety stops waiting.</p>"
+    else:
+        body = (
+            "<p>The backup program stopped, because many of your files changed or went missing "
+            "at once. These are the files it is about. If you made these changes yourself, "
+            "approve the stop. If you did not, keep it and look into it first.</p>"
+            "<p><strong>Open the remote screen to look at it and approve or keep the "
+            "stop.</strong></p>"
+        )
+        for stop in stops:
+            words = {"modified": "changed", "deleted": "deleted", "new": "new"}
+            facts = ", ".join(
+                f"{int(v)} {words[key]}" for key, v in stop.counts.items() if key in words
+            )
+            when = web_status.parse_time(stop.created)
+            title = f"Stopped {web_status.clock(when)}" if when else "A safety stop"
+            body += f'<h2>{esc(title)}</h2><div class="small">{esc(facts)}</div>'
+            body += "<ul>" + "".join(f"<li>{esc(n)}</li>" for n in stop.names) + "</ul>"
+            if stop.more:
+                body += f'<p class="small">and {stop.more} more</p>'
+    body += (
+        f'<p><a class="btn primary" href="/screen/{esc(k.id)}">Open the remote screen</a> '
+        '<a class="btn" href="/">Back to your Keepers</a></p>'
+    )
+    return layout(f"Files in the safety stop: {k.name}", body, csrf=csrf, notices=notices)
+
+
+def kit_ask_page(csrf: str, notices: list[str], message: str = "", *, can_try: bool = True) -> str:
+    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+    body += (
+        "<p>The recovery kit opens your backups if this NAS is ever lost. Anyone who has it can "
+        "read your backed-up files, so keep it private.</p>"
+    )
+    if can_try:
+        body += (
+            '<form method="post" action="/kit"><label for="p">Type your web page password '
+            "again to see it</label>"
+            '<input id="p" type="password" name="password" autocomplete="current-password" '
+            'maxlength="500" autofocus>'
+            f'<input type="hidden" name="token" value="{esc(csrf)}">'
+            '<p><button class="primary">Show the recovery kit</button> '
+            '<a class="btn" href="/">Back</a></p></form>'
+        )
+    else:
+        body += '<p><a class="btn" href="/">Back</a></p>'
+    return layout("Recovery kit", body, csrf=csrf, notices=notices)
+
+
+def kit_page(kit: web_kit.Kit, saved: str, csrf: str, notices: list[str], nonce: str) -> str:
+    body = (
+        "<p>This is everything needed to open your backups, even if this NAS is lost. Save it "
+        "somewhere safe that is not on this NAS, for example a password manager or a printed "
+        "copy in a drawer.</p>"
+        "<p><strong>It never changes, so you only need to save it once.</strong> Anyone who has "
+        "it can read your backed-up files.</p>"
+        f'<pre id="kit">{esc(web_kit.kit_text(kit))}</pre>'
+        '<p class="noprint"><button id="download" class="primary" type="button">'
+        'Download as a text file</button> <button id="print" type="button">Print</button></p>'
+        "<h2>If this NAS is lost</h2><ol>"
+        "<li>Ask your friend for the dated backup folder you need.</li>"
+        "<li>Follow the restore guide, using the kit above.</li></ol>"
+    )
+    if saved:
+        body += f'<div class="notice good">You marked the kit as saved on {esc(saved)}.</div>'
+    body += (
+        '<form class="noprint" method="post" action="/kit/saved">'
+        f'<input type="hidden" name="token" value="{esc(csrf)}">'
+        '<p><button class="primary">I\'ve saved it somewhere safe</button> '
+        '<a class="btn" href="/">Back</a></p></form>'
+        f'<script nonce="{esc(nonce)}">'
+        "document.getElementById('print').addEventListener('click',function(){window.print()});"
+        "document.getElementById('download').addEventListener('click',function(){"
+        "var b=new Blob([document.getElementById('kit').textContent],{type:'text/plain'});"
+        "var a=document.createElement('a');a.href=URL.createObjectURL(b);"
+        f"a.download='{web_kit.FILE_NAME}';document.body.appendChild(a);a.click();a.remove();"
+        "});</script>"
+    )
+    return layout("Recovery kit", body, csrf=csrf, notices=notices)
+
+
+def email_page(
+    k: store.Keeper,
+    row: web_status.Row | None,
+    kit_saved: bool,
+    csrf: str,
+    notices: list[str],
+    ticket: str,
+    available: bool,
+) -> str:
+    if not kit_saved:
+        body = (
+            '<div class="notice error">Save your recovery kit first. Without it your backups '
+            "can't be opened if this NAS is lost.</div>"
+            '<p><a class="btn primary" href="/kit">Open the recovery kit</a> '
+            '<a class="btn" href="/">Back</a></p>'
+        )
+        return layout(f"Set up email: {k.name}", body, csrf=csrf, notices=notices)
+    if row is not None and not row.email_step and row.text != "Checking this Keeper...":
+        body = '<div class="notice good">The email step is finished for this Keeper.</div>'
+        body += '<p><a class="btn primary" href="/">Back to your Keepers</a></p>'
+        return layout(f"Set up email: {k.name}", body, csrf=csrf, notices=notices)
+    body = (
+        f"<p>Until <strong>{esc(k.name)}</strong> has a confirmed email address, no backup "
+        "runs. The Keeper sends its alerts to this address. Use the remote screen below, with "
+        "the keyboard.</p><ol>"
+        "<li>Press <strong>m</strong> (More), then choose <strong>Settings</strong>, then "
+        "<strong>Email</strong>. Choose <strong>Set up email</strong> and enter the mailbox "
+        "details for this Keeper's alerts.</li>"
+        "<li>Still under Email, choose <strong>Confirm this address</strong>, and type in the "
+        "code that is sent to that mailbox.</li>"
+        '<li>Then clear the pause ("Waiting for the owner to confirm the email address"): '
+        "go back to the first screen, press <strong>b</strong> (Backups), choose "
+        "<strong>Resume all frozen jobs</strong>, and confirm. If it asks you to type "
+        "<code>yes</code>, type it.</li></ol>"
+        '<p class="small">When this is done, the Keeper shows its normal wording on the main '
+        "page (it can take a minute).</p>"
+    )
+    if available:
+        body += web_screen.screen_block(k.id, ticket)
+    else:
+        body += f'<div class="notice error">{esc(NO_SCREEN)}</div>'
+    body += '<p><a class="btn" href="/">Back to your Keepers</a></p>'
+    return layout(f"Set up email: {k.name}", body, csrf=csrf, notices=notices)
+
+
 # --- the server -------------------------------------------------------------------------------
 
 
@@ -256,9 +442,40 @@ class Context:
     links: Callable[[], int] = lambda: 0
     env_password: str = "none"  # what start-up did with SENDER_PASSWORD (see apply_env_password)
     now: Callable[[], float] = time.time
+    # The terminal files (checked at start; {} switches the remote screen off).
+    assets: dict[str, tuple[bytes, str]] | None = None
+    tickets: web_screen.Tickets | None = None
+    screens: web_screen.Screens = field(default_factory=web_screen.Screens)
+    screen_idle: float = web_screen.IDLE_SECONDS
+    screen_runner: Callable = web_screen.bridge
+    stops: Callable[[store.Keeper], list[web_stops.Stop]] = web_stops.fetch
+    kit: Callable[[Path, float], web_kit.Kit] = web_kit.build
+
+    def __post_init__(self) -> None:
+        if self.assets is None:
+            self.assets = web_screen.load_assets(
+                Path(os.environ.get("RBS_XTERM_DIR", str(web_screen.XTERM_DIR)))
+            )
+        if self.tickets is None:
+            self.tickets = web_screen.Tickets(now=self.now)
 
     def notices(self) -> list[str]:
         return [ENV_NOTICE] if self.env_password in ("saved", "unchanged") else []
+
+    def home_notices(self) -> list[str]:
+        """The notices of the home page: the settings notice, then the kit notice."""
+        out = self.notices()
+        if not web_kit.saved_date(self.directory):
+            out.append(web_kit.NOTICE)
+        return out
+
+    def silent(self) -> list[str]:
+        gone = self.monitor.silent_keepers()
+        return [
+            web_status.silent_text(k.name, gone[k.id])
+            for k in store.load(self.directory)
+            if k.id in gone
+        ]
 
     def problems(self) -> list[str]:
         return [TOO_SHORT] if self.env_password == "too_short" else []
@@ -279,16 +496,32 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
 
         # --- replies ---
 
-        def _send(self, status: int, page: str, cookie: str = "", location: str = "") -> None:
+        def _send(
+            self,
+            status: int,
+            page: str,
+            cookie: str = "",
+            location: str = "",
+            *,
+            terminal: bool = False,
+        ) -> None:
             data = page.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            if terminal:  # the pages with the terminal: our own files and our own WebSocket
+                policy = (
+                    "default-src 'none'; style-src 'self' 'unsafe-inline'; "
+                    f"script-src 'self' 'nonce-{self.nonce}'; connect-src 'self'; "
+                )
+            else:
+                policy = (
+                    "default-src 'none'; style-src 'unsafe-inline'; "
+                    f"script-src 'nonce-{self.nonce}'; "
+                )
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'none'; style-src 'unsafe-inline'; "
-                f"script-src 'nonce-{self.nonce}'; form-action 'self'; frame-ancestors 'none'; "
-                "base-uri 'none'",
+                policy + "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             )
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -382,7 +615,10 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             else:
                 form = {}
             token = self._token()
+            if method == "GET" and re.fullmatch(r"/screen/[0-9a-f]{6}/ws", path):
+                return self._screen_socket(path, split.query, token)
             session = ctx.auth.session(token)
+            self.session = session
             if session is None:
                 if method == "POST":
                     return self._send(403, error_page("Please log in again."))
@@ -421,15 +657,43 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._login_page(status=200)
             self._send(401, login_page("That password is not right.", ctx.problems()))
 
+        def _keeper(self, keeper_id: str) -> store.Keeper | None:
+            return next((k for k in store.load(ctx.directory) if k.id == keeper_id), None)
+
+        def _static(self, name: str) -> None:
+            if name == "screen.js":
+                data, kind = web_screen.SCRIPT.encode("utf-8"), "text/javascript; charset=utf-8"
+            elif ctx.assets and name in ctx.assets:
+                data, kind = ctx.assets[name]
+            else:
+                return self._send(404, error_page("There is nothing here."))
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _get(self, path: str, query: str, csrf: str) -> None:
             if path == "/":
                 done = parse_qs(query).get("done", [""])[0]
                 rows, checked = ctx.monitor.snapshot()
                 page = home_page(
                     store.load(ctx.directory), store.load_waiting(ctx.directory), rows, checked,
-                    csrf, ctx.notices(), done, ctx.links(),
+                    csrf, ctx.home_notices(), done, ctx.links(),
+                    kit_saved=bool(web_kit.saved_date(ctx.directory)), silent=ctx.silent(),
                 )  # fmt: skip
                 return self._send(200, page)
+            match = re.fullmatch(r"/static/([a-z.-]{1,30})", path)
+            if match:
+                return self._static(match[1])
+            match = re.fullmatch(r"/(screen|stops|email)/([0-9a-f]{6})", path)
+            if match:
+                return self._keeper_page(match[1], match[2], csrf)
+            if path == "/kit":
+                return self._send(200, kit_ask_page(csrf, ctx.notices()))
             if path == "/add":
                 return self._send(200, add_page(csrf, ctx.notices()))
             match = re.fullmatch(r"/remove/([0-9a-f]{6})", path)
@@ -440,7 +704,88 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, remove_page(keeper, csrf, ctx.notices()))
             self._send(404, error_page("There is nothing here.", csrf))
 
+        def _keeper_page(self, kind: str, keeper_id: str, csrf: str) -> None:
+            keeper = self._keeper(keeper_id)
+            if keeper is None:
+                return self._send(404, error_page("That Keeper is not here any more.", csrf))
+            available = bool(ctx.assets)
+            if kind == "stops":
+                try:
+                    stops = ctx.stops(keeper)
+                except (OSError, web_stops.Unreadable):
+                    stops = None
+                return self._send(200, stops_page(keeper, stops, csrf, ctx.notices()))
+            ticket = ctx.tickets.issue(self.session.sha, keeper.id) if available else ""
+            if kind == "screen":
+                page = screen_page(keeper, csrf, ctx.notices(), ticket, available)
+            else:
+                row = ctx.monitor.snapshot()[0].get(keeper.id)
+                saved = bool(web_kit.saved_date(ctx.directory))
+                page = email_page(keeper, row, saved, csrf, ctx.notices(), ticket, available)
+            self._send(200, page, terminal=True)
+
+        def _refuse(self, status: int, message: str) -> None:
+            self._send(status, error_page(message))
+
+        def _screen_socket(self, path: str, query: str, token: str) -> None:
+            """Open a remote screen: a WebSocket, for a live session, from this page only."""
+            if web_screen.upgrade_error(dict(self.headers.items()), "GET"):
+                return self._refuse(400, "That request was not understood.")
+            origin, host = self.headers.get("Origin"), self.headers.get("Host", "")
+            if not origin or not host or urlsplit(origin).netloc != host:
+                return self._refuse(403, "That request did not come from this page.")
+            session = ctx.auth.session(token)
+            if session is None:
+                return self._refuse(401, "Please log in again.")
+            keeper = self._keeper(path.split("/")[2])
+            if keeper is None:
+                return self._refuse(404, "That Keeper is not here any more.")
+            ticket = parse_qs(query).get("t", [""])[0]
+            if not ctx.assets or not ctx.tickets.use(ticket, session.sha, keeper.id):
+                return self._refuse(403, "That request was not allowed. Open the page again.")
+            self.close_connection = True
+            sock = self.connection
+            sock.sendall(web_screen.handshake_reply(self.headers["Sec-WebSocket-Key"]))
+            if not ctx.screens.take(keeper.id):
+                web_screen._closing(sock, "in_use")
+                return
+            try:
+                web_screen.run(
+                    sock,
+                    ctx.directory,
+                    keeper,
+                    alive=lambda: ctx.auth.session(token, touch=False) is not None,
+                    touch=lambda: ctx.auth.session(token),
+                    idle_seconds=ctx.screen_idle,
+                    runner=ctx.screen_runner,
+                )
+            finally:
+                ctx.screens.release(keeper.id)
+
+        def _kit(self, form: dict[str, str], csrf: str) -> None:
+            password = form.get("password", "")
+            if len(password) > 500:
+                return self._send(400, error_page("That request was not understood.", csrf))
+            result = ctx.auth.attempt(password, new_session=False)
+            if result.kind == "locked":
+                page = kit_ask_page(csrf, ctx.notices(), lock_message(result.until), can_try=False)
+                return self._send(429, page)
+            if result.kind != "ok":
+                page = kit_ask_page(csrf, ctx.notices(), "That password is not right.")
+                return self._send(401, page)
+            try:
+                kit = ctx.kit(ctx.directory, ctx.now())
+            except st.StateError as exc:
+                return self._send(500, error_page(str(exc), csrf))
+            page = kit_page(kit, web_kit.saved_date(ctx.directory), csrf, ctx.notices(), self.nonce)
+            self._send(200, page)
+
         def _post(self, path: str, form: dict[str, str], token: str, csrf: str) -> None:
+            if path == "/kit":
+                return self._kit(form, csrf)
+            if path == "/kit/saved":
+                web_kit.mark_saved(ctx.directory, ctx.now())
+                return self._send(303, "", location="/?done=kit")
             if path == "/logout":
                 ctx.auth.end(token)
                 return self._send(303, "", cookie=self._cookie("", end=True), location="/")

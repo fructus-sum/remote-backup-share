@@ -29,7 +29,7 @@ from pathlib import Path
 from rbs import proc
 from rbs import state as st
 from rbs.proc import run
-from rbs.sender import pairing, render, store, web, web_auth, web_status
+from rbs.sender import pairing, render, store, web, web_auth, web_status, web_stops
 
 CONF_NAME = "gocryptfs.conf"
 PASS_NAME = "gocryptfs.pass"
@@ -138,11 +138,13 @@ def ensure_reader() -> tuple[int, int]:
 def mount_view(directory: Path) -> subprocess.Popen:
     uid, gid = ensure_reader()
     Path(render.ENC_DIR).mkdir(exist_ok=True)
+    web_stops.SOCKET.unlink(missing_ok=True)  # one left by an earlier run of the container
     child = subprocess.Popen(
         [
             "gocryptfs", "-reverse", "-ro", "-fg", "-nosyslog", "-allow_other",
             "-force_owner", f"{uid}:{gid}", "-config", str(directory / CONF_NAME),
-            "-passfile", str(directory / PASS_NAME), render.DATA_DIR, render.ENC_DIR,
+            "-passfile", str(directory / PASS_NAME), "-ctlsock", str(web_stops.SOCKET),
+            render.DATA_DIR, render.ENC_DIR,
         ],
         start_new_session=True,
     )  # fmt: skip
@@ -437,7 +439,8 @@ def start_web(directory: Path, net: store.Network, stop: threading.Event) -> Non
             )
         elif outcome == "saved":
             log("The web page password was saved.")
-        monitor = web_status.Monitor(directory)
+        silent = float(os.environ.get("RBS_TEST_SILENT_SECONDS") or web_status.SILENT_SECONDS)
+        monitor = web_status.Monitor(directory, silent_seconds=silent, log=log)
 
         def endpoint() -> str:
             return store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))

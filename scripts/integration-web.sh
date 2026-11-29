@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Integration test for the Sender web page: password, lock-out, sessions, Add / Cancel / Remove,
-# the Keeper list, and the page's port. A real Sender and one real Keeper, throw-away containers
+# the Keeper list, the page's port, the recovery kit, the email step, the remote screen in the
+# browser (over a WebSocket), safety-stop file names and the "Keeper silent" notice. A real Sender and one real Keeper, throw-away containers
 # on one Docker network, nothing published; all removed on exit.
-# The lock-out is shortened with the test-only setting RBS_TEST_LOCKOUT_SECONDS.
+# The lock-out is shortened with the test-only setting RBS_TEST_LOCKOUT_SECONDS, and the silent
+# limit with RBS_TEST_SILENT_SECONDS. Typing the mailbox details into the remote screen's email
+# form is NOT automated (it needs a real mailbox form); that step is checked by hand. The test
+# sets the mailbox up with BC's own mail catcher and API, as BC's container test does.
 # usage: scripts/integration-web.sh   (builds the images first if they are missing)
 set -uo pipefail
 
@@ -11,6 +15,7 @@ ID="rbswit$$"
 source "$REPO/scripts/integration-lib.sh"
 
 LOCK=60                 # seconds the lock-out lasts in this test
+SILENT=90               # seconds without an answer before a Keeper counts as silent (test only)
 PW1="first test password"
 PW2="second test password"
 JAR="$WORK/jar"
@@ -20,7 +25,7 @@ JAR="$WORK/jar"
 start_sender() { # [docker env options...]: (re)start the Sender on the same volumes
   docker stop -t 30 "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
-    -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e RBS_TEST_LOCKOUT_SECONDS=$LOCK "$@" \
+    -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e RBS_TEST_LOCKOUT_SECONDS=$LOCK -e RBS_TEST_SILENT_SECONDS=$SILENT "$@" \
     -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
   wait_for 90 sender_ready_web
   SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
@@ -33,6 +38,14 @@ web() { # METHOD PATH [args...]: sets W_STATUS, W_BODY, W_TIME, W_COOKIE (uses t
   W_TIME="$(printf '%s\n' "$out" | sed -n 's/^TIME //p' | head -1)"
   W_COOKIE="$(printf '%s\n' "$out" | sed -n 's/^COOKIE //p' | head -1)"
   W_BODY="$out"
+}
+ws() { # KEEPER_ID [client options] [steps]: the remote screen over a WebSocket
+  docker exec "$ID-web" python /t/web_client.py "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" WS "$@" 2>&1
+}
+poll_gone() { # seconds text: poll the home page until it no longer shows the text
+  local n="$1" text="$2"
+  for _ in $(seq "$n"); do web GET /; has "$text" || return 0; sleep 2; done
+  return 1
 }
 has() { [[ "$W_BODY" == *"$1"* ]]; }
 login() { web POST /login "password=$1"; }
@@ -151,6 +164,175 @@ kx A nft delete table inet rbs >/dev/null 2>&1
 if connects "$(kname A)" 10.254.0.1 8080; then fail "8b. with the Keeper's own firewall off, the Sender still blocks 8080"; else pass "8b. with the Keeper's own firewall off, the Sender still blocks 8080"; fi
 sx sh -c 'ss -ltn | grep ":8080"' | grep -q '0.0.0.0:8080' && pass "8c. the page listens on the container's network (and is reached from the Docker network)" || fail "8c. the page's listener"
 
+# --- 9. recovery kit ---------------------------------------------------------------------------
+
+echo "== 9. recovery kit"
+AID="$(field Alpha id)"
+web GET /kit
+[ "$W_STATUS" = 200 ] && has "Type your web page password again" && ! has "MASTER KEY" && pass "9a. the kit page asks for the password and shows no kit" || fail "9a. the kit page asks for the password"
+web POST /kit "password=wrong" --token-from /kit
+[ "$W_STATUS" = 401 ] && ! has "MASTER KEY" && has "not right" && pass "9b. a wrong password is refused and shows no kit" || fail "9b. a wrong password is refused"
+[ "$(sx python -c 'import json;print(json.load(open("/appdata/web/lockout.json"))["fails"])')" = 1 ] && pass "9c. the wrong try counts towards the lock-out" || fail "9c. the wrong try counts towards the lock-out"
+web POST /kit "password=$PW1" --token-from /kit
+[ "$W_STATUS" = 200 ] && has "MASTER KEY" && has "It never changes" && pass "9d. the right password shows the kit" || fail "9d. the right password shows the kit"
+printf '%s' "$W_BODY" | python3 -c '
+import html, re, sys
+text = html.unescape(re.search(r"<pre id=\"kit\">(.*?)</pre>", sys.stdin.read(), re.S)[1])
+out = sys.argv[1]
+parts = re.split(r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs.conf\))\n", text, flags=re.M)
+open(out + "/kit.txt", "w").write(text)
+for name, body in zip(parts[1::2], parts[2::2]):
+    fn = {"PASSWORD": "password.txt", "MASTER KEY": "masterkey.txt"}.get(name, "gocryptfs.conf")
+    open(out + "/" + fn, "w").write(body.strip() + "\n")' "$(mkdir -p "$WORK/kit" && echo "$WORK/kit")"
+MK="$(sx sh -c 'gocryptfs-xray -dumpmasterkey /appdata/gocryptfs.conf < /appdata/gocryptfs.pass')"
+[ "$(tr -d '\n-' < "$WORK/kit/masterkey.txt")" = "$MK" ] && [ "$(cat "$WORK/kit/password.txt")" = "$(sx cat /appdata/gocryptfs.pass)" ] && pass "9e. the kit holds the real master key and password" || fail "9e. the kit holds the real master key and password"
+docker logs "$SENDER" 2>&1 | grep -q -e "$MK" -e "$(cat "$WORK/kit/password.txt")" && fail "9f. the kit is not in the log" || pass "9f. the kit is not in the log"
+web GET /
+has "Save your recovery kit. Without it your backups can" && has "Save your recovery kit first" && ! has 'href="/email/' && pass "9g. before the kit is saved: a top notice, and no Set up email" || fail "9g. the notice and the email gating"
+web GET "/email/$AID"
+has "Save your recovery kit first" && ! has 'id="term"' && pass "9h. the email page itself waits for the kit" || fail "9h. the email page waits for the kit"
+web POST /kit/saved --token-from /kit
+[ "$W_STATUS" = 303 ] && sx sh -c 'test "$(stat -c %a /appdata/web/kit.json)" = 600 && grep -q saved /appdata/web/kit.json' && pass "9i. 'I've saved it' stores the date (root-only)" || fail "9i. saving stores the date"
+web GET /
+! has "Save your recovery kit. Without it" && pass "9j. the notice is gone after saving" || fail "9j. the notice is gone after saving"
+
+# --- 10. the email step ------------------------------------------------------------------------
+
+echo "== 10. the email step"
+page_has_soon 40 'href="/email/' && pass "10a. after the kit is saved, the row offers Set up email" || fail "10a. the row offers Set up email"
+web GET "/email/$AID"
+has "Confirm this address" && has "Resume all frozen jobs" && has "Waiting for the owner to confirm the email address" && has 'id="term"' && pass "10b. the email page has the numbered steps and the remote screen" || fail "10b. the email page"
+# The mailbox is set up with BC's mail catcher and Python API, as BC's own container test does.
+git -C "$HOME/code/BackupController" show v0.5.0:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
+docker cp "$WORK/mailsink.py" "$(kname A):/tmp/mailsink.py"
+kx A sh -c '
+mkdir -p /marks/mail
+printf "host = 127.0.0.1\nport = 2525\nsecurity = none\nfrom_addr = backup@example.org\n" > /etc/backup-controller/smtp.credentials
+chown backup-controller:backup-controller /etc/backup-controller/smtp.credentials; chmod 600 /etc/backup-controller/smtp.credentials
+python3 - <<PY
+p = "/etc/backup-controller/config.yaml"
+s = open(p).read()
+a = "    enabled: false\n    to: configured-during-install"
+assert a in s
+open(p, "w").write(s.replace(a, "    enabled: true\n    to: owner@example.org"))
+PY
+(python3 /tmp/mailsink.py >/tmp/sink.log 2>&1 &)
+sleep 1'
+out="$(ws "$AID" "expect:Backup Controller" "send:m" "expect:Recent activity" "send:jjjj" "sleep:1" "send:\r" "expect:Choose a job to change" "send:jjj" "sleep:1" "send:\r" "expect:Confirm this address" close)"
+[ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 4 ] && pass "10e. in the remote screen, More > Settings > Email > Confirm this address exists" || { fail "10e. More > Settings > Email > Confirm this address"; printf '%s\n' "$out" | grep -E '^(EXPECT|WSSTATUS)'; }
+kx A python3 - >"$WORK/confirm.out" 2>&1 <<'PY'
+import email, glob, re
+from backup_controller.cli import settings_change as sc
+from backup_controller.config.loader import load_config
+from backup_controller.core import remote_email_note
+from backup_controller.core.web_manifest import write_manifest
+S = "/etc/backup-controller/config.yaml"
+remote_email_note.record(); write_manifest(load_config(S))
+print("SEND", type(sc.send_confirm_code(S, remote=True)).__name__)
+f = sorted(glob.glob("/marks/mail/*.eml")); msg = email.message_from_bytes(open(f[-1], "rb").read())
+m = re.search(r"enter this code: (\d{4}) (\d{4})", msg.get_payload(decode=True).decode())
+print("CONFIRM", type(sc.confirm_address(S, m[1] + m[2])).__name__)
+PY
+grep -q "^CONFIRM Saved" "$WORK/confirm.out" && pass "10c. the address is confirmed (code from BC's mail catcher)" || { fail "10c. the address is confirmed"; cat "$WORK/confirm.out" | tail -5; }
+if page_has_soon 90 "Waiting for you to finish the email step."; then pass "10d. confirmed but still paused: the row says to finish the email step"; else fail "10d. the row says to finish the email step"; fi
+out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Resume all frozen jobs" "send:jjjjjjj" "sleep:1" "send:\r" "expect:Clear every freeze" "sleep:1" "send:y" "expect:type 'yes'" "send:yes\r" "expect:cleared" "sleep:2" "send:\r" "sleep:2" close)"
+if [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 5 ] && ! kx A backupctl status 2>&1 | grep -q FROZEN; then pass "10f. Backups > Resume all frozen jobs in the remote screen clears the pause"; else fail "10f. the remote screen clears the pause"; printf '%s\n' "$out" | grep -E '^EXPECT'; fi
+wait_for 180 sh -c "! docker exec $(kname A) pgrep -x rsync"
+if poll_gone 60 "finish the email step" && ! has 'href="/email/'; then pass "10g. the row goes back to the normal wording"; else fail "10g. the row goes back to the normal wording"; fi
+note "not automated (checked by hand): typing the mailbox details into More > Settings > Email > Set up email"
+
+# --- 11. safety stop with real file names -----------------------------------------------------
+
+echo "== 11. safety-stop file names"
+tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/many && for i in $(seq -w 1 200); do f="/data/many/stopfile-$i-ünï.txt"; echo "original $i" > "$f"; touch -d @1700000000 "$f"; done'
+wait_for 180 sh -c "! docker exec $(kname A) pgrep -x rsync"
+kx A backupctl container run-now >"$WORK/r1.log" 2>&1
+tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'cd /data/many && for i in $(seq -w 1 130); do echo "changed $i" > "stopfile-$i-ünï.txt"; touch -d @1700100000 "stopfile-$i-ünï.txt"; done; rm -f stopfile-19[0-2]-*'
+for _ in 1 2 3 4; do
+  kx A backupctl incidents 2>&1 | grep -q " open " && break
+  wait_for 120 sh -c "! docker exec $(kname A) pgrep -x rsync"
+  kx A backupctl container run-now >"$WORK/r2.log" 2>&1
+  sleep 40  # a run soon after another can fail its hard-link check; a later one does not
+done
+if kx A backupctl incidents 2>&1 | grep -q " open "; then pass "11a. a real safety stop was raised on the Keeper"; else fail "11a. a real safety stop was raised"; head -8 "$WORK/r2.log" | sed 's/^/      | /'; kx A sh -c 'tail -n 4 /var/log/backup-controller/events-current.jsonl | cut -c1-250' | sed 's/^/      | /'; fi
+if page_has_soon 90 "See the files"; then pass "11b. the row says a safety stop needs you, with See the files"; else fail "11b. the row has See the files"; fi
+web GET "/stops/$AID"
+n="$(printf '%s\n' "$W_BODY" | grep -o '<li>many/stopfile-[0-9]*-ünï.txt</li>' | wc -l)"
+[ "$W_STATUS" = 200 ] && [ "$n" -ge 100 ] && has "Open the remote screen to look at it and approve or keep the stop." && pass "11c. the page shows the real, decrypted file names ($n of them)" || fail "11c. the page shows the decrypted names ($n)"
+printf '%s\n' "$W_BODY" | grep -q '<li>[A-Za-z0-9_-]\{20,\}' && fail "11d. no encrypted name is shown" || pass "11d. no encrypted name is shown"
+# A stand-in names service with bad paths: a Keeper entry on the Sender's own tunnel address.
+docker cp "$REPO/docker/test/standin_names.py" "$SENDER:/tmp/standin_names.py"
+sx python - <<'PY'
+import json
+f = "/appdata/keepers.json"
+d = json.load(open(f))
+k = dict(d["keepers"][0])
+k.update(id="ab12cd", name="Stand-in", addr="10.254.0.1", public_key="standin", names_key="standinkey" * 4)
+d["keepers"].append(k)
+json.dump(d, open(f, "w"))
+PY
+docker exec -d "$SENDER" python /tmp/standin_names.py 10.254.0.1
+sleep 2
+web GET /stops/ab12cd
+if [ "$W_STATUS" = 200 ] && has "(a file name that could not be read)" && ! has "Something went wrong" && ! has "etc/passwd" && ! has "<script>alert"; then pass "11e. bad paths from a Keeper show the plain fallback, not an error"; else fail "11e. bad paths show the plain fallback ($W_STATUS)"; fi
+sx sh -c 'kill $(cat /tmp/standin.pid)'
+sx python - <<'PY'
+import json
+f = "/appdata/keepers.json"
+d = json.load(open(f))
+d["keepers"] = [k for k in d["keepers"] if k["id"] != "ab12cd"]
+json.dump(d, open(f, "w"))
+PY
+[ "$(keeper_count)" = 1 ] && pass "11f. the stand-in is removed again" || fail "11f. the stand-in is removed again"
+# The kit opens a copy of the Keeper's backup (the restore guide's Linux steps).
+decrypt_kit() { # config|masterkey
+  tool "${SOPTS[@]}" -v "$ID-kA-backups:/backups:ro" -v "$WORK/kit:/kit:ro" -v "$ID-data:/data:ro" --entrypoint sh "$SIMG" -c '
+set -e
+snap=$(ls -1d /backups/sender/snapshots/* | sort | tail -1)
+mkdir /plain
+if [ "$1" = config ]; then
+  gocryptfs -ro -nosyslog -config /kit/gocryptfs.conf -passfile /kit/password.txt "$snap" /plain
+else
+  gocryptfs -ro -nosyslog -aessiv -masterkey="$(cat /kit/masterkey.txt)" "$snap" /plain
+fi
+diff -r /data/docs /plain/docs
+test -f "/plain/many/stopfile-199-ünï.txt"
+fusermount3 -u /plain' sh "$1"
+}
+out="$(decrypt_kit config 2>&1)"; [ $? = 0 ] && pass "11g. the kit (settings file and password) opens a copy of the Keeper's backup" || { fail "11g. the kit opens a copy of the backup"; echo "$out" | tail -5; }
+out="$(decrypt_kit masterkey 2>&1)"; [ $? = 0 ] && pass "11h. the kit's master key alone opens it too" || { fail "11h. the master key opens the backup"; echo "$out" | tail -5; }
+
+# --- 12. the remote screen in the browser -----------------------------------------------------
+
+echo "== 12. the remote screen"
+out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Start the scheduled backup now" close)"
+[ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 2 ] && grep -q '^WSSTATUS 101' <<<"$out" && pass "12a. the screen opens for Alpha, shows BC's screen, takes a key, closes" || { fail "12a. the screen opens"; printf '%s\n' "$out" | tail -5; }
+out="$(ws "$AID" --no-cookie)"; grep -q '^WSSTATUS 401' <<<"$out" && pass "12b. without a session the upgrade is refused" || fail "12b. without a session the upgrade is refused"
+out="$(ws "$AID" --origin http://evil.example)"; grep -q '^WSSTATUS 403' <<<"$out" && pass "12c. with a foreign Origin the upgrade is refused" || fail "12c. with a foreign Origin the upgrade is refused"
+out="$(ws "$AID" close)"; T="$(printf '%s\n' "$out" | sed -n 's/^TICKET //p')"
+out="$(ws "$AID" --ticket "$T")"; grep -q '^WSSTATUS 403' <<<"$out" && pass "12d. a used ticket is refused" || fail "12d. a used ticket is refused"
+sleep 6  # the last screen needs a moment to be given up
+ws "$AID" "sleep:14" close >"$WORK/long.out" &
+LONG=$!
+sleep 4
+out="$(ws "$AID" close)"
+grep -q '^CLOSED in_use' <<<"$out" && pass "12e. a second screen for the same Keeper says it is in use" || { fail "12e. a second screen says it is in use"; printf '%s\n' "$out" | tail -3; }
+wait "$LONG"
+web POST /add name=Beta --token-from /add
+CODE_B="$(code_from_page)"
+pair B "$CODE_B"
+run_keeper B
+wait_for 90 sh -c "docker logs $(kname B) 2>&1 | grep -q 'Starting the backup program'" || true
+wait_for 30 handshake "$(kname B)" || true
+BID="$(field Beta id)"
+out="$(ws "$BID" "expect:paused by you" close)"
+grep -q '^EXPECT ok' <<<"$out" && pass "12f. Beta's screen is Beta's own (still paused for email)" || { fail "12f. Beta's screen is Beta's own"; printf '%s\n' "$out" | tail -4; }
+out="$(ws "$AID" "sleep:3" close)"
+grep -q "paused by you" <<<"$out" && fail "12g. Alpha's screen does not show Beta's pause" || pass "12g. Alpha's screen does not show Beta's pause"
+kx B umount -l /mnt/sources/sender >/dev/null 2>&1; docker rm -f "$(kname B)" >/dev/null 2>&1
+web POST "/remove/$BID" --token-from "/remove/$BID"
+[ "$(keeper_count)" = 1 ] && pass "12h. Beta is removed again" || fail "12h. Beta is removed again"
+
 # --- 5. a stopped Keeper -----------------------------------------------------------------------
 
 echo "== 5. a stopped Keeper"
@@ -160,6 +342,9 @@ if page_has_soon 40 "Can&#x27;t reach this Keeper"; then pass "5a. the page says
 web GET /
 printf '%s\n' "$W_BODY" | grep -o "Can&#x27;t reach this Keeper[^<]*" | head -1 | sed 's/^/      /'
 [ "${W_TIME%.*}" -lt 2 ] && pass "5b. the page still loads quickly ($W_TIME s)" || fail "5b. the page loads quickly ($W_TIME s)"
+if page_has_soon 90 "Alpha has not been in touch for"; then pass "5c. after the silent limit the home page has the notice"; else fail "5c. the silent notice"; fi
+has "Ask its owner to check that the NAS and the Keeper container are on." && pass "5d. the notice says what to ask" || fail "5d. the notice says what to ask"
+docker logs "$SENDER" 2>&1 | grep -q "Alpha has not been in touch for" && pass "5e. the log says it too" || fail "5e. the log says it"
 
 # --- 6. remove through the page ---------------------------------------------------------------
 

@@ -19,6 +19,10 @@ RUN apt-get update \
       samba wireguard-tools wireguard-go nftables fuse3 tini iproute2 procps openssh-client \
  && rm -rf /var/lib/apt/lists/*
 
+# The terminal of the remote screen (xterm.js 6.0.0 and its fit add-on, MIT licence). The files
+# are checked against SHA256SUMS when the Sender starts.
+COPY third_party/xterm /usr/share/rbs/xterm
+
 COPY pyproject.toml README.md /src/
 COPY src /src/src
 RUN pip install --no-cache-dir /src && rm -rf /src

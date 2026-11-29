@@ -197,6 +197,19 @@ def cancel_and_apply(directory: Path, entry_id: str, reload: Callable[[], bool])
 # --- the Sender's own tests -------------------------------------------------------------------
 
 
+def remote_screen_command(keeper: store.Keeper, key: Path, known_hosts: Path) -> list[str]:
+    """The `ssh` command that opens a Keeper's remote screen: its own key, its pinned host key
+    (the file `known_hosts` holds only that one line) and no passwords. The Keeper's forced
+    command decides what runs, whatever is asked here."""
+    known_hosts.write_text(f"{keeper.addr} {keeper.ssh_host_key}\n", encoding="utf-8")
+    return [
+        "ssh", "-tt", "-F", "/dev/null", "-i", str(key), "-o", "BatchMode=yes",
+        "-o", "IdentitiesOnly=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes",
+        "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR", f"rbs-remote@{keeper.addr}",
+    ]  # fmt: skip
+
+
 def check_remote_screen(directory: Path, keeper: store.Keeper, seconds: float = 8.0) -> str | None:
     """Open the remote screen the way the web UI will: the Keeper's own key, its pinned host
     key, no passwords. It counts as open when the session stays up (the screen waits for
@@ -206,13 +219,7 @@ def check_remote_screen(directory: Path, keeper: store.Keeper, seconds: float = 
         return "The Sender has no remote-screen key for this Keeper."
     with tempfile.TemporaryDirectory() as tmp:
         known = Path(tmp) / "known_hosts"
-        known.write_text(f"{keeper.addr} {keeper.ssh_host_key}\n", encoding="utf-8")
-        cmd = [
-            "ssh", "-tt", "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-            "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=/dev/null",
-            "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR",
-            f"rbs-remote@{keeper.addr}",
-        ]  # fmt: skip
+        cmd = remote_screen_command(keeper, key, known)
         try:
             child = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE

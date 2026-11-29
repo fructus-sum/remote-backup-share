@@ -128,7 +128,9 @@ class Auth:
         until = float(self._read("lockout.json").get("locked_until", 0) or 0)
         return until if until > self.now() else 0.0
 
-    def attempt(self, password: str) -> Attempt:
+    def attempt(self, password: str, *, new_session: bool = True) -> Attempt:
+        """Check a password. Wrong ones count towards the lock-out. With `new_session` False
+        (the recovery kit page) a right one only returns kind "ok", with no new session."""
         with self._mutex:
             if not self.has_password():
                 return Attempt("no_password")
@@ -139,7 +141,7 @@ class Auth:
                 return Attempt("locked", until=until)  # even the right password is refused
             if self._matches(password):
                 self._write("lockout.json", {"fails": 0, "locked_until": 0})
-                return Attempt("ok", token=self._new_session(now))
+                return Attempt("ok", token=self._new_session(now) if new_session else "")
             fails = (int(lock.get("fails", 0) or 0) if until == 0 else 0) + 1
             if fails >= MAX_FAILS:
                 until = now + self.lockout_seconds
@@ -172,8 +174,9 @@ class Auth:
         self._write("sessions.json", sessions)
         return token
 
-    def session(self, token: str) -> Session | None:
-        """The live session for a cookie token (and note that it was used), or None."""
+    def session(self, token: str, *, touch: bool = True) -> Session | None:
+        """The live session for a cookie token (and note that it was used, unless `touch` is
+        False: the remote screen asks that way whether the session still lives), or None."""
         if not token or len(token) > 200:
             return None
         sha = _sha(token)
@@ -186,8 +189,10 @@ class Auth:
                 if len(live) != len(all_sessions):
                     self._write("sessions.json", live)
                 return None
-            if now - float(found["last"]) >= TOUCH_EVERY_SECONDS or len(live) != len(all_sessions):
+            stale = touch and now - float(found["last"]) >= TOUCH_EVERY_SECONDS
+            if stale:
                 found["last"] = now
+            if stale or len(live) != len(all_sessions):
                 self._write("sessions.json", live)
             return Session(sha, str(found.get("csrf", "")))
 

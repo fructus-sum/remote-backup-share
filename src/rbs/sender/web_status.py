@@ -7,6 +7,7 @@ answer (Backup Controller 0.5.0, format 1). `Monitor` asks every Keeper in the b
 
 from __future__ import annotations
 
+import json
 import subprocess
 import threading
 import time
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from rbs import state as st
 from rbs.sender import pairing, store
 
 HANDSHAKE_MAX_AGE = 180  # seconds; older than this the private connection counts as down
@@ -24,12 +26,20 @@ ASK_SECONDS = 5.0
 
 SENDER_JOB = "sender"
 
+SILENT_SECONDS = 2 * 86400  # a Keeper that has not answered for longer than this is "silent"
+LOG_SILENT_SECONDS = 86400  # the log says it once a day
+SEEN_FILE = "seen.json"
+SEEN_SAVE_SECONDS = 600
+RESTART_GAP_SECONDS = 900  # a longer Sender stop is not counted as the Keeper's silence
+
 
 @dataclass
 class Row:
     text: str  # the status in plain words
     detail: str = ""  # small print under it
     level: str = "ok"  # "ok", "busy", "warn", "bad", "wait"
+    stops: int = 0  # open safety stops
+    email_step: bool = False  # the owner still has to do the email step (and clear the pause)
 
 
 # --- words ------------------------------------------------------------------------------------
@@ -100,16 +110,36 @@ def unreachable(since: float | None, handshake_up: bool) -> Row:
     return Row(text, detail, "bad")
 
 
+def silent_text(name: str, seconds: float) -> str:
+    """The home page notice for a Keeper that has not been in touch."""
+    days = int(seconds // 86400)
+    if days >= 1:
+        span = "1 day" if days == 1 else f"{days} days"
+    elif seconds >= 3600:
+        hours = int(seconds // 3600)
+        span = "1 hour" if hours == 1 else f"{hours} hours"
+    else:
+        minutes = max(1, int(seconds // 60))
+        span = "1 minute" if minutes == 1 else f"{minutes} minutes"
+    return (
+        f"{name} has not been in touch for {span}. Ask its owner to check that the NAS and "
+        "the Keeper container are on."
+    )
+
+
 def describe(
     now: float,
     handshake: float,
     status: dict | None,
     last_ok: float | None = None,
+    email_done: bool = True,
 ) -> Row:
     """The Keeper's status in plain words.
 
     `handshake` is the tunnel's last handshake (0 = never); `status` is the Keeper's parsed
-    `/v1/status` answer, or None when it did not answer; `last_ok` is when it last answered."""
+    `/v1/status` answer, or None when it did not answer; `last_ok` is when it last answered;
+    `email_done` is False until the Keeper has been seen with its email confirmed and not paused
+    (so a pause that is still there after the address is confirmed is the email step's pause)."""
     up = handshake > 0 and now - handshake <= HANDSHAKE_MAX_AGE
     if not up or status is None:
         return unreachable(last_ok or (handshake or None), up)
@@ -119,12 +149,21 @@ def describe(
             "Waiting for you to set up email.",
             "Backups start once the Keeper's email address is confirmed.",
             "wait",
+            email_step=True,
         )
     jobs = [j for j in status.get("jobs") or [] if isinstance(j, dict)]
     stops = sum(
         n for n in (j.get("open_safety_stops", 0) for j in jobs) if isinstance(n, int) and n > 0
     )
     extra = _space_detail(status)
+    if not email_done and status.get("globally_paused") and isinstance(email, dict):
+        return Row(
+            "Waiting for you to finish the email step.",
+            "The address is confirmed. Backups start once you clear the pause.",
+            "wait",
+            stops=stops,
+            email_step=True,
+        )
     if stops > 0:
         many = stops != 1
         waiting = f"{stops} change{'s' if many else ''} to your files {'are' if many else 'is'}"
@@ -132,6 +171,7 @@ def describe(
             "Paused: a safety stop needs you.",
             " ".join([f"{waiting} waiting for you to approve.", *extra]),
             "warn",
+            stops=stops,
         )
     job = next((j for j in jobs if j.get("id") == SENDER_JOB), jobs[0] if jobs else None)
     running = status.get("running")
@@ -198,7 +238,12 @@ def ask(keeper: store.Keeper) -> dict | None:
 
 
 class Monitor:
-    """Keeps the latest answer for every Keeper. `rows` and `checked` can be read at any time."""
+    """Keeps the latest answer for every Keeper. `rows` and `checked` can be read at any time.
+
+    It also keeps, in `/appdata/web/seen.json`, when each Keeper last answered and which Keepers
+    have finished the email step, so a restart forgets neither. A Keeper that has not answered
+    for more than `silent_seconds` is "silent" (the home page says so, the log says it once a
+    day). Time while the Sender itself was stopped is not counted against a Keeper."""
 
     def __init__(
         self,
@@ -206,20 +251,69 @@ class Monitor:
         now: Callable[[], float] = time.time,
         get_handshakes: Callable[[], dict[str, float]] = handshakes,
         get_status: Callable[[store.Keeper], dict | None] = ask,
+        silent_seconds: float = SILENT_SECONDS,
+        log: Callable[[str], None] = pairing.log,
     ):
         self.directory = directory
         self.now = now
         self.get_handshakes = get_handshakes
         self.get_status = get_status
+        self.silent_seconds = silent_seconds
+        self.log = log
         self.rows: dict[str, Row] = {}
         self.checked = 0.0
+        self.silent: dict[str, float] = {}  # Keeper id -> seconds without an answer
         self._last_ok: dict[str, float] = {}
+        self._first_seen: dict[str, float] = {}
+        self._email_done: set[str] = set()
+        self._logged: dict[str, float] = {}
+        self._saved_at = 0.0
         self._lock = threading.Lock()
         self._wake = threading.Event()
+        self._load_seen()
+
+    # --- what is remembered ---
+
+    def _load_seen(self) -> None:
+        try:
+            data = json.loads((self.directory / "web" / SEEN_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        now = self.now()
+        alive = data.get("alive")
+        gap = (
+            now - alive
+            if isinstance(alive, int | float) and now - alive > RESTART_GAP_SECONDS
+            else 0
+        )
+        for key, value in (data.get("ok") or {}).items():
+            if isinstance(key, str) and isinstance(value, int | float):
+                self._last_ok[key] = min(now, float(value) + gap)
+        self._email_done = {k for k in data.get("email_done") or [] if isinstance(k, str)}
+
+    def _save_seen(self, now: float, ids: set[str], *, force: bool) -> None:
+        if not force and now - self._saved_at < SEEN_SAVE_SECONDS:
+            return
+        data = {
+            "alive": now,
+            "ok": {k: v for k, v in self._last_ok.items() if k in ids},
+            "email_done": sorted(self._email_done & ids),
+        }
+        try:
+            st.write_atomic(self.directory / "web" / SEEN_FILE, json.dumps(data) + "\n")
+            self._saved_at = now
+        except (OSError, st.StateError):
+            pass  # the page must never depend on this
 
     def snapshot(self) -> tuple[dict[str, Row], float]:
         with self._lock:
             return dict(self.rows), self.checked
+
+    def silent_keepers(self) -> dict[str, float]:
+        with self._lock:
+            return dict(self.silent)
 
     def trigger(self) -> None:
         """Check again as soon as possible (after an Add or a Remove)."""
@@ -239,15 +333,41 @@ class Monitor:
         with ThreadPoolExecutor(max_workers=8) as pool:
             answers = dict(pool.map(one, keepers))
         rows = {}
+        silent = {}
+        newly_done = False
         for k in keepers:
             status = answers.get(k.id)
             if status is not None:
                 self._last_ok[k.id] = now
+                email = status.get("email")
+                if (
+                    isinstance(email, dict)
+                    and email.get("confirmed") is True
+                    and not status.get("globally_paused")
+                    and k.id not in self._email_done
+                ):
+                    self._email_done.add(k.id)
+                    newly_done = True
             rows[k.id] = describe(
-                now, shakes.get(k.public_key, 0.0), status, self._last_ok.get(k.id)
+                now,
+                shakes.get(k.public_key, 0.0),
+                status,
+                self._last_ok.get(k.id),
+                k.id in self._email_done,
             )
+            since = max(self._last_ok.get(k.id, 0.0), parse_time(k.created) or 0.0)
+            if since <= 0:
+                since = self._first_seen.setdefault(k.id, now)
+            if now - since > self.silent_seconds:
+                silent[k.id] = now - since
+                if now - self._logged.get(k.id, 0.0) >= LOG_SILENT_SECONDS:
+                    self._logged[k.id] = now
+                    self.log(silent_text(k.name, now - since))
+            else:
+                self._logged.pop(k.id, None)
         with self._lock:
-            self.rows, self.checked = rows, now
+            self.rows, self.checked, self.silent = rows, now, silent
+        self._save_seen(now, {k.id for k in keepers}, force=newly_done)
 
     def run(self, stop: threading.Event, log: Callable[[str], None] = print) -> None:
         while not stop.is_set():
