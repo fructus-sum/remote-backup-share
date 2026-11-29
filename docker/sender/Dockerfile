@@ -27,7 +27,8 @@ ENV PYTHONUNBUFFERED=1 \
     SENDER_WG_PORT=51820 \
     SENDER_SUBNET=10.254.0.0/24
 # SENDER_ENDPOINT (the public name and port the Keepers dial) has no default: it is needed
-# when a Keeper is added. No ports are published here; the user chooses them.
+# when a Keeper is added. No ports are published here; the user chooses them (the web page is on 8080, home network only).
+EXPOSE 8080
 VOLUME ["/data", "/appdata"]
 HEALTHCHECK --interval=60s --timeout=10s CMD ["rbs-sender", "health"]
 STOPSIGNAL SIGTERM

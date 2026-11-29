@@ -19,6 +19,9 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   everything when it ends.
 - Test pairing (real Sender, real Keepers, one-time codes, forced failures and roll-backs):
   `scripts/integration-pairing.sh`. `scripts/integration-sender.sh` pairs its Keepers the same way.
+- Test the Sender's web page (password, lock-out, Add, Cancel, Remove, the Keeper list):
+  `scripts/integration-web.sh` (about 12 minutes; one Sender and one Keeper). The three
+  integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
 - Build the Sender image (gocryptfs 2.7.0, pinned by checksum, as `rbs-sender:dev`; amd64 only for
   now): `scripts/build-sender.sh`
 - Test the Sender end to end with two real Keepers: `scripts/integration-sender.sh`. It makes a test
@@ -28,13 +31,31 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
 
 The Sender needs `NET_ADMIN`, `SYS_ADMIN`, `/dev/fuse` and `/dev/net/tun`, and on hosts that use
 AppArmor also `--security-opt apparmor=unconfined` (Docker's default profile blocks the FUSE
-mount). Settings: `SENDER_ENDPOINT` (needed to add a Keeper), `SENDER_WG_PORT`, `SENDER_SUBNET`,
+mount). Settings: `SENDER_ENDPOINT` (needed to add a Keeper), `SENDER_PASSWORD` (the web page), `SENDER_WG_PORT`, `SENDER_SUBNET`,
 `TZ`; volumes `/data` (read-only) and `/appdata`.
 
 Run it with a restart policy (`--restart unless-stopped`): if the encrypted view or the file share
 stops, the Sender stops its other part and exits with an error, so Docker starts it again.
 `docker stop` stops both cleanly. `docker exec sender rbs-sender health` prints one line of JSON
 (`view`, and `links_not_backed_up`).
+
+## The Sender's web page
+
+Open `http://<your NAS>:8080` on your home network (map the container's port 8080; never forward it
+on your router). It is plain HTTP, so keep it on the home network. The page is not reachable through
+the tunnel, so a Keeper cannot open it.
+
+- **Password:** set `SENDER_PASSWORD` (at least 10 characters) in the container settings and start
+  the container. The Sender saves a hash of it (`/appdata/web/password.json`); after that, remove
+  the setting and restart (the page reminds you while it is still set). A different
+  `SENDER_PASSWORD` later replaces the saved password and logs everyone out. Five wrong passwords
+  in a row lock the login for 15 minutes (kept across restarts). A session ends after 2 hours
+  without use or 12 hours in all.
+- **Your Keepers:** one line each in plain words ("Backing up normally. Last copy 3 hours ago.",
+  "Waiting for you to set up email.", "Can't reach this Keeper since 28 Nov, 14:05." and so on),
+  checked in the background every minute. Codes that are waiting are listed with a Cancel button.
+- **Add a Keeper** makes a pairing code (shown once, with a Copy button) and **Remove** asks first,
+  then does what `rbs-sender keeper remove` does.
 
 Symbolic links in `/data` are backed up as links (the SMB3 POSIX extensions). The Sender never
 follows a link. A Keeper whose computer cannot do this still backs up everything else; its links
@@ -67,7 +88,7 @@ the Keeper's own screen: open the remote screen, go to More > Settings > Email, 
 choose "Confirm this address", type in the code from the mailbox, then clear the hold with
 `docker exec -it keeper backupctl resume --all` (type `yes`).
 
-Other commands: `rbs-sender keeper list`, `rbs-sender keeper remove <id or name>` (this also
+Other commands: `rbs-sender keeper list` (also shows waiting codes), `rbs-sender keeper remove <id or name>` (this also
 deletes the Keeper's remote-screen key, pinned host key and names key). The older way, a tar file
 with the Keeper's saved settings, is still there for emergencies:
 

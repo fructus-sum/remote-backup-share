@@ -1,7 +1,8 @@
 """The Sender's first-start set-up, start-up, reload and Keeper commands.
 
 Start-up order: set-up (first time only), encrypted view, WireGuard, then the Samba, user and
-firewall settings from `keepers.json`, then Samba in the foreground under tini.
+firewall settings from `keepers.json`, then Samba, the pairing service and the web page (the
+page is optional: if it cannot start, backups carry on).
 
 Both the encrypted view (gocryptfs) and Samba are children of the start process, which runs
 under tini. If either one stops, the other is stopped cleanly and the container exits with an
@@ -28,7 +29,7 @@ from pathlib import Path
 from rbs import proc
 from rbs import state as st
 from rbs.proc import run
-from rbs.sender import pairing, render, store
+from rbs.sender import pairing, render, store, web, web_auth, web_status
 
 CONF_NAME = "gocryptfs.conf"
 PASS_NAME = "gocryptfs.pass"
@@ -419,6 +420,47 @@ def start_pairing(directory: Path, net: store.Network, stop: threading.Event) ->
     log(f"The pairing service is ready on port {render.PAIRING_PORT}.")
 
 
+# --- web page ---------------------------------------------------------------------------------
+
+
+def start_web(directory: Path, net: store.Network, stop: threading.Event) -> None:
+    """The web page. If it cannot start the Sender keeps running: backups never depend on it."""
+    password = os.environ.pop("SENDER_PASSWORD", None)  # no program we start needs it
+    try:
+        seconds = int(os.environ.get("RBS_TEST_LOCKOUT_SECONDS") or web_auth.LOCKOUT_SECONDS)
+        auth = web_auth.Auth(directory, lockout_seconds=seconds)
+        outcome = auth.apply_env_password(password)
+        if outcome == "too_short":
+            log(
+                "The password in SENDER_PASSWORD is too short (at least "
+                f"{web_auth.MIN_LENGTH} characters), so it was not saved."
+            )
+        elif outcome == "saved":
+            log("The web page password was saved.")
+        monitor = web_status.Monitor(directory)
+
+        def endpoint() -> str:
+            return store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
+
+        ctx = web.Context(
+            directory=directory,
+            net=net,
+            auth=auth,
+            monitor=monitor,
+            endpoint=endpoint,
+            reload=lambda: reload(directory, net),
+            links=links_missed,
+            env_password=outcome,
+        )
+        server = web.make_server(ctx)
+    except (st.StateError, OSError, ValueError) as exc:
+        log(f"The web page is not started: {exc}")
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=monitor.run, args=(stop, log), daemon=True).start()
+    log(f"The web page is ready on port {web.PORT}.")
+
+
 # --- start ------------------------------------------------------------------------------------
 
 
@@ -444,6 +486,7 @@ def start() -> int:
     threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
     start_pairing(directory, net, stop)
+    start_web(directory, net, stop)
     return supervise(view, smbd, stop=stop)
 
 
@@ -482,19 +525,16 @@ def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
 def keeper_invite(name: str) -> int:
     net, directory = settings()
     endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
-    with store.locked(directory):
-        text, entry = pairing.invite(name, directory, net, endpoint)
-        sys.stdout.flush()
-        saved = os.dup(1)
-        os.dup2(2, 1)  # only the code itself may reach standard output
-        try:
-            running = reload(directory, net)
-        except BaseException:
-            store.delete_waiting(entry.id, directory)
-            raise
-        finally:
-            os.dup2(saved, 1)
-            os.close(saved)
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)  # only the code itself may reach standard output
+    try:
+        text, entry, running = pairing.invite_and_apply(
+            directory, net, endpoint, name, lambda: reload(directory, net)
+        )
+    finally:
+        os.dup2(saved, 1)
+        os.close(saved)
     print(text)
     print(
         f"Code for {name!r} (tunnel address {entry.addr}). It works once and runs out in "
@@ -506,9 +546,7 @@ def keeper_invite(name: str) -> int:
 
 def keeper_remove(ref: str) -> int:
     net, directory = settings()
-    with store.locked(directory):
-        gone = store.remove_keeper(ref, directory)
-        running = reload(directory, net)
+    gone, running = pairing.remove_and_apply(directory, ref, lambda: reload(directory, net))
     print(f"Removed {gone.name!r} ({gone.id}). {_APPLY[running]}")
     return 0
 
@@ -517,17 +555,23 @@ def keeper_list() -> int:
     _, directory = settings()
     for k in store.load(directory):
         print(f"{k.id}\t{k.name}\t{k.addr}\t{k.share}\t{k.state}")
+    for w in store.load_waiting(directory):
+        state = "waiting" if w.state == "waiting" else "pairing"
+        print(f"{w.id}\t{w.name}\t{w.addr}\t-\t{state}")
     return 0
+
+
+def links_missed() -> int:
+    try:
+        return int(json.loads(LINKS_FILE.read_text(encoding="utf-8"))["links_not_backed_up"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
 
 
 def health() -> int:
     """Exit 0 when the view is open. Prints one JSON line (the web UI will read it)."""
     ok = view_is_healthy()
-    try:
-        missed = json.loads(LINKS_FILE.read_text(encoding="utf-8"))["links_not_backed_up"]
-    except (OSError, ValueError, KeyError):
-        missed = 0
-    print(json.dumps({"view": "ok" if ok else "down", "links_not_backed_up": missed}))
+    print(json.dumps({"view": "ok" if ok else "down", "links_not_backed_up": links_missed()}))
     return 0 if ok else 1
 
 

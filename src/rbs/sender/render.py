@@ -12,6 +12,7 @@ SMB_PORT = 445
 REMOTE_SCREEN_PORT = 22
 NAMES_PORT = 8091
 PAIRING_PORT = 7480
+WEB_PORT = 8080  # the web page, reachable from the home network only (never from the tunnel)
 
 
 def render_wg_conf(
@@ -115,7 +116,7 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
 def render_nft(net: Network, keepers: list[Keeper], pairing_addrs: list[str] | None = None) -> str:
     """Nothing is forwarded. From the tunnel only a paired Keeper's own address may reach
     SMB; towards the tunnel only the remote screen and the names service may be reached.
-    From other interfaces only the WireGuard port is open.
+    From other interfaces only the WireGuard port and the web page's port are open.
 
     `pairing_addrs` are the addresses of Keepers in the middle of pairing: only they may reach
     the pairing port, and only until their pairing ends."""
@@ -141,6 +142,7 @@ table inet rbs {{
     iifname "lo" accept
     ct state established,related accept
     iifname != "{w}" udp dport {net.port} accept
+    iifname != "{w}" tcp dport {WEB_PORT} accept
     {smb_rule}
     {pair_rule}
   }}

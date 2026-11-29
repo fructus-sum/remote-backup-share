@@ -6,102 +6,8 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ID="rbspit$$"
-NET="$ID-net"
-SENDER="$ID-sender"
-SIMG=rbs-sender:dev
-KIMG=rbs-keeper:dev
-mkdir -p "$REPO/.test-out"
-WORK="$(mktemp -d "$REPO/.test-out/pit.XXXXXX")"
-LIMITS=(--memory 512m --cpus 1 --label dev.ephemeral=true)
-SOPTS=(--cap-add NET_ADMIN --cap-add SYS_ADMIN --device /dev/fuse --device /dev/net/tun)
-KOPTS=(--cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add DAC_READ_SEARCH --device /dev/net/tun)
-if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = "Y" ]; then
-  SOPTS+=(--security-opt apparmor=unconfined)
-  KOPTS+=(--security-opt apparmor=unconfined)
-fi
-PASSES=0
-FAILS=0
-
-cleanup() {
-  # Safe order: unmount on the Keepers first, then remove the Keepers, then the Sender.
-  for k in $(docker ps -aq --filter "name=$ID-k"); do docker exec "$k" umount -l /mnt/sources/sender >/dev/null 2>&1; done
-  docker ps -aq --filter "name=$ID-k" | xargs -r docker rm -f >/dev/null 2>&1
-  docker rm -f "$SENDER" >/dev/null 2>&1
-  local left
-  for _ in $(seq 90); do
-    left=$(docker ps -aq --filter "name=$ID-")
-    [ -z "$left" ] && break
-    echo "$left" | xargs -r docker rm -f >/dev/null 2>&1
-    sleep 1
-  done
-  [ -n "$(docker ps -aq --filter "name=$ID-")" ] && echo "WARNING: test containers named $ID-* are still there; remove them with: docker rm -f \$(docker ps -aq --filter name=$ID-)"
-  docker volume ls -q --filter "name=$ID-" | xargs -r docker volume rm -f >/dev/null 2>&1
-  docker network rm "$NET" >/dev/null 2>&1
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-pass() { PASSES=$((PASSES + 1)); echo "PASS  $1"; }
-fail() { FAILS=$((FAILS + 1)); echo "FAIL  $1"; }
-check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi; }
-note() { echo "      $*"; }
-sx() { docker exec -i "$SENDER" "$@"; }
-tool() { docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 "$@"; }
-wait_for() { local n="$1"; shift; for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
-connects() { # container host port: does a TCP connection open within 3 seconds?
-  docker exec "$1" python -c "
-import socket, sys
-s = socket.socket(); s.settimeout(3)
-try:
-    s.connect((sys.argv[1], int(sys.argv[2])))
-except OSError:
-    sys.exit(1)" "$2" "$3"
-}
-handshake() {
-  local t
-  t="$(docker exec "$1" wg show wg0 latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')"
-  [ -n "$t" ] && [ "$t" != 0 ]
-}
-sender_ready() { docker logs "$SENDER" 2>&1 | grep -q "The pairing service is ready" && connects "$SENDER" 10.254.0.1 445; }
-kname() { echo "$ID-k$1"; }
-kvol() { # keeper-name: its five volumes as docker options
-  local c="$ID-k$1"
-  echo "-v $c-cfg:/etc/backup-controller -v $c-state:/var/lib/backup-controller -v $c-log:/var/log/backup-controller -v $c-backups:/backups -v $c-rbs:/var/lib/rbs"
-}
-run_keeper() { # name [env/options...]: start (detached) a Keeper container with its volumes
-  local n="$1"; shift
-  # shellcheck disable=SC2046
-  docker run -d --name "$(kname "$n")" --network "$NET" "${LIMITS[@]}" "${KOPTS[@]}" "$@" $(kvol "$n") "$KIMG" >/dev/null
-}
-pair() { # name code [options...]: run a Keeper with a code to its end. Sets PAIR_RC and PAIR_OUT.
-  local n="$1" code="$2"; shift 2
-  run_keeper "$n" -e "RBS_PAIRING_CODE=$code" "$@"
-  PAIR_RC="$(timeout 240 docker wait "$(kname "$n")")"
-  PAIR_OUT="$(docker logs "$(kname "$n")" 2>&1)"
-  docker rm -f "$(kname "$n")" >/dev/null 2>&1
-}
-invite() { sx rbs-sender keeper invite "$1" 2>"$WORK/invite.err"; }
-peers() { sx sh -c 'wg show wg0 peers | wc -l'; }
-smbusers() { sx sh -c 'pdbedit -L | grep -c "^k-"'; }
-shares() { sx sh -c 'testparm -s 2>/dev/null | grep -c "^\[k-"'; }
-keeper_count() { sx python -c 'import json;print(len(json.load(open("/appdata/keepers.json"))["keepers"]))' 2>/dev/null || echo 0; }
-screen_keys() { sx sh -c 'ls /appdata/screen 2>/dev/null | wc -l'; }
-waiting_entries() { sx sh -c 'ls /appdata/pairing 2>/dev/null | wc -l'; }
-field() { # keeper-name field
-  sx python -c "
-import json, sys
-for k in json.load(open('/appdata/keepers.json'))['keepers']:
-    if k['name'] == sys.argv[1]:
-        print(k[sys.argv[2]])" "$1" "$2"
-}
-rbs_files() { tool -v "$ID-k$1-rbs:/var/lib/rbs:ro" --entrypoint sh "$KIMG" -c 'ls -A /var/lib/rbs | grep -v "^ssh$" | tr "\n" " "'; }
-kx() { docker exec -i "$(kname "$1")" "${@:2}"; }
-tamper() { # change one letter in the middle of a code
-  local c="$1" n=$(( ${#1} / 2 ))
-  local ch="${c:$n:1}" new=A
-  [ "$ch" = A ] && new=B
-  echo "${c:0:$n}$new${c:$((n + 1))}"
-}
+# Shared set-up and helpers (the work folder, options, clean-up, pass/fail, Keeper helpers).
+source "$REPO/scripts/integration-lib.sh"
 
 stop_here() { [ "${STOP_AFTER:-}" = "$1" ] && { echo "(stopped after part $1)"; exit 0; }; return 0; }
 
@@ -257,7 +163,7 @@ pair T "${CODE_T:0:40}"
 pair T "RBS9-${CODE_T:5}"
 [ "$PAIR_RC" = 2 ] && echo "$PAIR_OUT" | grep -q "different version" && pass "6c. a code of another version is refused" || fail "6c. a code of another version is refused"
 [ "$(waiting_entries)" = 1 ] && pass "6d. the real code is still waiting" || fail "6d. the real code is still waiting"
-sx rbs-sender keeper list | grep -c . | grep -qx 2 && pass "6e. no Keeper was added" || fail "6e. no Keeper was added"
+sx rbs-sender keeper list | grep -vc "waiting\|pairing" | grep -qx 2 && pass "6e. no Keeper was added" || fail "6e. no Keeper was added"
 
 # --- 7. forced failures, each rolled back; the same code still works --------------------------
 

@@ -148,6 +148,52 @@ def expire(directory: Path, now: float) -> bool:
     return changed
 
 
+# --- changes the owner makes (command line and web page) --------------------------------------
+
+
+def invite_and_apply(
+    directory: Path,
+    net: store.Network,
+    endpoint: str,
+    name: str,
+    reload: Callable[[], bool],
+) -> tuple[str, store.Waiting, bool]:
+    """Make a code and apply it to the running Sender (`reload` returns False when the Sender
+    is not running). Nothing is kept when applying fails. Returns the code, its entry, and
+    whether it was applied."""
+    with store.locked(directory):
+        text, entry = invite(name, directory, net, endpoint)
+        try:
+            running = reload()
+        except BaseException:
+            store.delete_waiting(entry.id, directory)
+            raise
+    return text, entry, running
+
+
+def remove_and_apply(
+    directory: Path, ref: str, reload: Callable[[], bool]
+) -> tuple[store.Keeper, bool]:
+    """Remove a Keeper (all its keys and accounts) and apply that to the running Sender."""
+    with store.locked(directory):
+        gone = store.remove_keeper(ref, directory)
+        running = reload()
+    return gone, running
+
+
+def cancel_and_apply(directory: Path, entry_id: str, reload: Callable[[], bool]) -> store.Waiting:
+    """Cancel a waiting code: its entry and its one-time peer go (and the Keeper made for it,
+    if its pairing had started)."""
+    with store.locked(directory):
+        found = next((w for w in store.load_waiting(directory) if w.id == entry_id), None)
+        if found is None:
+            raise st.StateError("That code is not waiting any more.")
+        rollback_keeper(directory, found.keeper_id)
+        store.delete_waiting(found.id, directory)
+        reload()
+    return found
+
+
 # --- the Sender's own tests -------------------------------------------------------------------
 
 
@@ -184,18 +230,25 @@ def check_remote_screen(directory: Path, keeper: store.Keeper, seconds: float = 
         return None
 
 
+def names_get(keeper: store.Keeper, path: str, seconds: float = 8.0) -> dict:
+    """Read one JSON page of the Keeper's names service with its key. Raises OSError (this
+    includes timeouts and URLError) or ValueError when it does not answer properly."""
+    request = urllib.request.Request(
+        f"http://{keeper.addr}:{render.NAMES_PORT}{path}",
+        headers={"Authorization": f"Bearer {keeper.names_key}"},
+    )
+    with urllib.request.urlopen(request, timeout=seconds) as reply:  # noqa: S310
+        data = json.loads(reply.read(1_000_000))
+        if reply.status != 200 or not isinstance(data, dict):
+            raise OSError(reply.status)
+        return data
+
+
 def check_names(keeper: store.Keeper, seconds: float = 8.0) -> str | None:
     for path in ("/v1/status", "/v1/stops"):
-        request = urllib.request.Request(
-            f"http://{keeper.addr}:{render.NAMES_PORT}{path}",
-            headers={"Authorization": f"Bearer {keeper.names_key}"},
-        )
         try:
-            with urllib.request.urlopen(request, timeout=seconds) as reply:  # noqa: S310
-                json.loads(reply.read(1_000_000))
-                if reply.status != 200:
-                    raise OSError(reply.status)
-        except (OSError, ValueError, urllib.error.URLError):
+            names_get(keeper, path, seconds)
+        except (OSError, ValueError):
             return "The Sender could not read the Keeper's status with its key."
     return None
 

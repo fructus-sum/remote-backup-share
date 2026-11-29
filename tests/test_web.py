@@ -1,0 +1,508 @@
+import http.client
+import json
+import re
+import threading
+import time
+from urllib.parse import urlencode
+
+import pytest
+from conftest import key
+
+from rbs import state as st
+from rbs.sender import pairing, store, web, web_auth, web_status
+
+NET = store.Network.parse(None, None)
+T0 = 1_800_000_000.0
+PASSWORD = "correct horse battery"
+
+
+class Clock:
+    def __init__(self):
+        self.t = T0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def app(tmp_path):
+    st.write_atomic(tmp_path / "wg" / "public.key", key(1) + "\n")
+    st.write_atomic(tmp_path / "wg" / "private.key", key(9) + "\n")
+    return tmp_path
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def auth(app, clock):
+    a = web_auth.Auth(app, now=clock)
+    assert a.apply_env_password(PASSWORD) == "saved"
+    return a
+
+
+# --- password ---------------------------------------------------------------------------------
+
+
+def test_password_is_stored_as_a_hash_and_only_changed_when_different(app, clock):
+    a = web_auth.Auth(app, now=clock)
+    assert a.apply_env_password(None) == "none"
+    assert a.apply_env_password("") == "none"
+    assert not a.has_password()
+    assert a.apply_env_password(PASSWORD) == "saved"
+    saved = (app / "web" / "password.json").read_text()
+    assert PASSWORD not in saved
+    assert oct((app / "web" / "password.json").stat().st_mode & 0o777) == "0o600"
+    assert a.apply_env_password(PASSWORD) == "unchanged"
+    assert (app / "web" / "password.json").read_text() == saved  # same salt, nothing rewritten
+    assert a.attempt(PASSWORD).kind == "ok"
+
+
+def test_new_password_ends_sessions_and_clears_the_lock(app, clock, auth):
+    token = auth.attempt(PASSWORD).token
+    assert auth.session(token)
+    for _ in range(5):
+        auth.attempt("wrong")
+    assert auth.locked_until()
+    assert auth.apply_env_password("another long password") == "saved"
+    assert auth.session(token) is None
+    assert not auth.locked_until()
+    assert auth.attempt(PASSWORD).kind == "wrong"
+    assert auth.attempt("another long password").kind == "ok"
+
+
+def test_too_short_password_is_not_stored(app, clock):
+    a = web_auth.Auth(app, now=clock)
+    assert a.apply_env_password("short") == "too_short"
+    assert not a.has_password()
+    assert a.attempt("short").kind == "no_password"
+
+
+def test_too_short_does_not_replace_an_existing_password(app, clock, auth):
+    assert auth.apply_env_password("short") == "too_short"
+    assert auth.attempt(PASSWORD).kind == "ok"
+
+
+# --- lock-out ---------------------------------------------------------------------------------
+
+
+def test_five_wrong_passwords_lock_for_fifteen_minutes(app, clock, auth):
+    for _ in range(4):
+        assert auth.attempt("nope").kind == "wrong"
+    last = auth.attempt("nope")
+    assert last.kind == "locked" and last.until == T0 + 900
+    assert auth.attempt(PASSWORD).kind == "locked"  # the right one is refused too
+    clock.t += 899
+    assert auth.attempt(PASSWORD).kind == "locked"
+    clock.t += 2
+    assert auth.attempt(PASSWORD).kind == "ok"
+
+
+def test_lock_survives_a_restart(app, clock, auth):
+    for _ in range(5):
+        auth.attempt("nope")
+    again = web_auth.Auth(app, now=clock)
+    assert again.apply_env_password(PASSWORD) == "unchanged"
+    assert again.attempt(PASSWORD).kind == "locked"
+
+
+def test_failed_count_survives_a_restart_and_resets_on_success(app, clock, auth):
+    for _ in range(3):
+        auth.attempt("nope")
+    again = web_auth.Auth(app, now=clock)
+    assert again.attempt("nope").kind == "wrong"  # the 4th
+    assert again.attempt(PASSWORD).kind == "ok"  # resets the count
+    for _ in range(4):
+        assert again.attempt("nope").kind == "wrong"
+    assert again.attempt("nope").kind == "locked"
+
+
+def test_after_the_lock_ends_the_count_starts_again(app, clock, auth):
+    for _ in range(5):
+        auth.attempt("nope")
+    clock.t += 901
+    assert auth.attempt("nope").kind == "wrong"
+
+
+def test_lock_time_can_be_shortened(app, clock):
+    a = web_auth.Auth(app, now=clock, lockout_seconds=3)
+    a.apply_env_password(PASSWORD)
+    for _ in range(5):
+        a.attempt("nope")
+    clock.t += 4
+    assert a.attempt(PASSWORD).kind == "ok"
+
+
+# --- sessions ---------------------------------------------------------------------------------
+
+
+def test_only_a_hash_of_the_session_token_is_saved(app, auth):
+    token = auth.attempt(PASSWORD).token
+    saved = (app / "web" / "sessions.json").read_text()
+    assert token not in saved
+    assert len(json.loads(saved)) == 1
+
+
+def test_session_ends_after_two_idle_hours(app, clock, auth):
+    token = auth.attempt(PASSWORD).token
+    clock.t += 3600
+    assert auth.session(token)
+    clock.t += 7199
+    assert auth.session(token)  # used again within two hours
+    clock.t += 7201
+    assert auth.session(token) is None
+
+
+def test_session_ends_after_twelve_hours_even_when_busy(app, clock, auth):
+    token = auth.attempt(PASSWORD).token
+    for _ in range(11):
+        clock.t += 3600
+        assert auth.session(token)
+    clock.t += 3601
+    assert auth.session(token) is None
+
+
+def test_log_out_ends_the_session(auth):
+    token = auth.attempt(PASSWORD).token
+    auth.end(token)
+    assert auth.session(token) is None
+    assert auth.session("") is None
+
+
+def test_form_token_check(auth):
+    session = auth.session(auth.attempt(PASSWORD).token)
+    assert web_auth.form_token_ok(session, session.csrf)
+    assert not web_auth.form_token_ok(session, "")
+    assert not web_auth.form_token_ok(session, session.csrf + "x")
+
+
+# --- words ------------------------------------------------------------------------------------
+
+NOW = 1_800_000_000.0
+
+
+def iso(seconds_ago):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - seconds_ago))
+
+
+def status(job_status="ok", *, confirmed=True, stops=0, running=None, paused=False, **job):
+    return {
+        "format": 1,
+        "globally_paused": paused,
+        "running": running,
+        "email": {"configured": True, "confirmed": confirmed},
+        "space": {"used_bytes": 5_000_000_000, "limit_bytes": 100_000_000_000},
+        "jobs": [
+            {
+                "id": "sender",
+                "status": job_status,
+                "last_success": iso(3 * 3600),
+                "next_run": iso(-3600),
+                "open_safety_stops": stops,
+                **job,
+            }
+        ],
+    }
+
+
+def words(**kw):
+    return web_status.describe(NOW, NOW - 30, status(**kw))
+
+
+@pytest.mark.parametrize(
+    ("job_status", "text", "level"),
+    [
+        ("ok", "Backing up normally. Last copy 3 hours ago.", "ok"),
+        ("running", "Copying now.", "busy"),
+        ("warning", "Copy is overdue.", "warn"),
+        ("failed", "Last copy failed.", "bad"),
+        ("blocked", "The last copy was held back to protect your files.", "warn"),
+        ("attention", "This Keeper needs your attention.", "warn"),
+        ("paused", "Paused.", "warn"),
+        ("never_run", "No copy yet.", "wait"),
+        ("switched_off", "This backup is switched off.", "warn"),
+        ("something_new", "This Keeper reports something this page does not know yet.", "warn"),
+    ],
+)
+def test_every_job_status_has_plain_words(job_status, text, level):
+    row = words(job_status=job_status)
+    assert (row.text, row.level) == (text, level)
+
+
+def test_email_not_confirmed_comes_first():
+    row = words(job_status="paused", confirmed=False, stops=2)
+    assert row.text == "Waiting for you to set up email."
+
+
+def test_open_safety_stops():
+    row = words(stops=2)
+    assert row.text == "Paused: a safety stop needs you."
+    assert "2 changes" in row.detail
+
+
+def test_running_and_global_pause():
+    assert words(running={"job": "sender", "started": iso(5)}).text == "Copying now."
+    assert words(paused=True).text == "Paused."
+
+
+def test_unreachable_without_a_connection():
+    row = web_status.describe(NOW, NOW - 400, status(), last_ok=NOW - 500)
+    assert row.text.startswith("Can't reach this Keeper since ")
+    assert row.level == "bad" and "connection is down" in row.detail
+
+
+def test_unreachable_when_the_status_does_not_answer():
+    row = web_status.describe(NOW, NOW - 10, None, last_ok=None)
+    assert row.text.startswith("Can't reach this Keeper since ")
+    assert "did not answer" in row.detail
+
+
+def test_never_connected():
+    assert web_status.describe(NOW, 0, None).text == "Can't reach this Keeper yet."
+
+
+def test_no_jobs():
+    row = web_status.describe(NOW, NOW - 5, {"email": {"confirmed": True}, "jobs": []})
+    assert row.text == "No backup is set up yet."
+
+
+def test_odd_values_do_not_break_the_words():
+    odd = {"email": "x", "jobs": [{"id": "sender", "open_safety_stops": "many"}, 5], "space": 3}
+    assert web_status.describe(NOW, NOW - 5, odd).level == "warn"
+
+
+def test_monitor_only_asks_keepers_with_a_connection(app):
+    for name, n in (("A", 2), ("B", 3)):
+        store.add_keeper(
+            name, app, NET, "h.example.org:51820", "ssh-ed25519 AAAA",
+            genkey=lambda n=n: key(n), pubkey=lambda p: p, genpsk=lambda: key(50),
+        )  # fmt: skip
+    asked = []
+
+    def get_status(keeper):
+        asked.append(keeper.name)
+        return status()
+
+    mon = web_status.Monitor(
+        app, now=lambda: NOW, get_handshakes=lambda: {key(2): NOW - 20}, get_status=get_status
+    )
+    mon.refresh()
+    rows, checked = mon.snapshot()
+    assert asked == ["A"] and checked == NOW
+    texts = {k.name: rows[k.id].text for k in store.load(app)}
+    assert texts["A"].startswith("Backing up normally")
+    assert texts["B"].startswith("Can't reach this Keeper")
+
+
+# --- the server -------------------------------------------------------------------------------
+
+
+class Page:
+    def __init__(self, server, clock):
+        self.port = server.server_address[1]
+        self.cookie = ""
+
+    def go(self, method, path, form=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        head = {"Host": f"127.0.0.1:{self.port}", **(headers or {})}
+        if self.cookie:
+            head["Cookie"] = self.cookie
+        body = None
+        if form is not None:
+            body = urlencode(form)
+            head["Content-Type"] = "application/x-www-form-urlencoded"
+        conn.request(method, path, body, head)
+        reply = conn.getresponse()
+        text = reply.read().decode("utf-8")
+        cookie = reply.getheader("Set-Cookie")
+        if cookie:
+            self.cookie = cookie.split(";")[0] if not cookie.startswith(f"{web.COOKIE}=;") else ""
+        conn.close()
+        return reply, text
+
+    def token(self, path="/"):
+        return re.search(r'name="token" value="([^"]+)"', self.go("GET", path)[1])[1]
+
+
+@pytest.fixture
+def site(app, clock, auth, monkeypatch):
+    original = pairing.invite
+    monkeypatch.setattr(
+        pairing,
+        "invite",
+        lambda name, d, net, ep: original(
+            name, d, net, ep, now=clock, genkey=lambda: key(20), pubkey=lambda p: key(21),
+            genpsk=lambda: key(22), token=lambda: "t" * 32,
+        ),
+    )  # fmt: skip
+    reloads = []
+    ctx = web.Context(
+        directory=app, net=NET, auth=auth, monitor=web_status.Monitor(app, now=clock),
+        endpoint=lambda: store.parse_endpoint("home.example.org:51820"),
+        reload=lambda: reloads.append(1) or True, links=lambda: 3, env_password="saved", now=clock,
+    )  # fmt: skip
+    server = web.make_server(ctx, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    page = Page(server, clock)
+    page.ctx, page.reloads = ctx, reloads
+    yield page
+    server.shutdown()
+    server.server_close()
+
+
+def log_in(site):
+    reply, _ = site.go("POST", "/login", {"password": PASSWORD})
+    assert reply.status == 303 and site.cookie
+
+
+def test_every_reply_has_the_safety_headers(site):
+    for method, path, form in (("GET", "/", None), ("GET", "/nothing", None),
+                               ("POST", "/login", {"password": "x"})):  # fmt: skip
+        reply, _ = site.go(method, path, form)
+        assert reply.getheader("X-Content-Type-Options") == "nosniff"
+        assert reply.getheader("Referrer-Policy") == "no-referrer"
+        assert reply.getheader("Cache-Control") == "no-store"
+        csp = reply.getheader("Content-Security-Policy")
+        assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
+        assert "form-action 'self'" in csp
+
+
+def test_login_page_without_a_password(app, clock):
+    a = web_auth.Auth(app, now=clock)
+    ctx = web.Context(
+        directory=app, net=NET, auth=a, monitor=web_status.Monitor(app),
+        endpoint=lambda: "x:1", reload=lambda: True, env_password="too_short",
+    )  # fmt: skip
+    server = web.make_server(ctx, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        _, text = Page(server, clock).go("GET", "/")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "No password has been set yet" in text and "SENDER_PASSWORD" in text
+    assert "too short" in text and '<input id="p"' not in text
+
+
+def test_login_logout_and_cookie_flags(site):
+    reply, text = site.go("GET", "/")
+    assert "Log in" in text and "Remove the password" not in text
+    reply, _ = site.go("POST", "/login", {"password": "wrong"})
+    assert reply.status == 401
+    reply, _ = site.go("POST", "/login", {"password": PASSWORD})
+    cookie = reply.getheader("Set-Cookie")
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie
+    assert "Secure" not in cookie
+    _, text = site.go("GET", "/")
+    assert "Your Keepers" in text
+    assert "Remove the password from the container settings and restart. It has been saved." in text
+    assert "3 links in your files are not being backed up" in text
+    token = site.token()
+    site.go("POST", "/logout", {"token": token})
+    assert "Log in" in site.go("GET", "/")[1]
+
+
+def test_secure_flag_only_behind_https_proxy(site):
+    reply, _ = site.go("POST", "/login", {"password": PASSWORD}, {"X-Forwarded-Proto": "https"})
+    assert "Secure" in reply.getheader("Set-Cookie")
+
+
+def test_five_wrong_passwords_lock_the_page(site):
+    for _ in range(4):
+        assert site.go("POST", "/login", {"password": "x"})[0].status == 401
+    reply, text = site.go("POST", "/login", {"password": "x"})
+    assert reply.status == 429 and "try again at" in text
+    reply, text = site.go("POST", "/login", {"password": PASSWORD})
+    assert reply.status == 429 and not site.cookie
+    assert "try again at" in site.go("GET", "/")[1]
+
+
+def test_posts_need_the_form_token_and_a_matching_origin(site):
+    log_in(site)
+    token = site.token()
+    form = {"name": "Sam", "token": token}
+    assert site.go("POST", "/add", {"name": "Sam"})[0].status == 403
+    assert site.go("POST", "/add", {"name": "Sam", "token": "bad"})[0].status == 403
+    bad = {"Origin": "http://evil.example"}
+    assert site.go("POST", "/add", form, bad)[0].status == 403
+    assert site.go("POST", "/add", form, {"Referer": "http://evil.example/x"})[0].status == 403
+    assert site.go("POST", "/add", form, {"Origin": "null"})[0].status == 403
+    assert store.load_waiting(site.ctx.directory) == []
+    ok = {"Origin": f"http://127.0.0.1:{site.port}"}
+    assert site.go("POST", "/add", form, ok)[0].status == 200
+
+
+def test_post_without_a_session_is_refused(site):
+    assert site.go("POST", "/add", {"name": "Sam", "token": "x"})[0].status == 403
+    assert site.go("GET", "/add")[0].status == 303
+
+
+def test_big_or_odd_bodies_are_refused(site):
+    log_in(site)
+    assert site.go("POST", "/add", {"name": "x" * 9000})[0].status == 400
+    conn = http.client.HTTPConnection("127.0.0.1", site.port, timeout=5)
+    conn.request("POST", "/login", b"{}", {"Content-Type": "application/json"})
+    assert conn.getresponse().status == 400
+
+
+def test_add_shows_the_code_once_and_cancel_removes_it(site):
+    log_in(site)
+    token = site.token("/add")
+    reply, text = site.go("POST", "/add", {"name": "Sam <b>&", "token": token})
+    assert reply.status == 200
+    code = re.search(r'<textarea id="code" readonly>([^<]+)</textarea>', text)[1]
+    assert code.startswith("RBS1-")
+    assert "RBS_PAIRING_CODE" in text and "Copy" in text
+    assert "<b>" not in text and "Sam &lt;b&gt;&amp;" in text
+    nonce = re.search(r'<script nonce="([^"]+)"', text)[1]
+    assert f"'nonce-{nonce}'" in reply.getheader("Content-Security-Policy")
+    assert site.reloads
+    _, home = site.go("GET", "/")
+    assert code not in home
+    assert "Waiting for Sam &lt;b&gt;&amp; to pair." in home and "Code runs out" in home
+    entry = store.load_waiting(site.ctx.directory)[0]
+    reply, _ = site.go("POST", f"/cancel/{entry.id}", {"token": token})
+    assert reply.status == 303
+    assert store.load_waiting(site.ctx.directory) == []
+    assert "The code was cancelled." in site.go("GET", "/?done=cancelled")[1]
+
+
+def test_add_with_a_used_name_or_no_endpoint_gives_plain_errors(site):
+    log_in(site)
+    token = site.token("/add")
+    site.go("POST", "/add", {"name": "Sam", "token": token})
+    reply, text = site.go("POST", "/add", {"name": "Sam", "token": token})
+    assert reply.status == 400 and "already exists or has a code waiting" in text
+    site.ctx.endpoint = lambda: store.parse_endpoint(None)
+    reply, text = site.go("POST", "/add", {"name": "Other", "token": token})
+    assert reply.status == 400 and "SENDER_ENDPOINT is needed" in text
+
+
+def test_remove_asks_first_then_removes(site):
+    log_in(site)
+    keeper, _, _ = store.add_keeper(
+        "Pat <i>", site.ctx.directory, NET, "h.example.org:51820", "ssh-ed25519 AAAA",
+        genkey=lambda: key(30), pubkey=lambda p: key(31), genpsk=lambda: key(32),
+    )  # fmt: skip
+    _, home = site.go("GET", "/")
+    assert "Pat &lt;i&gt;" in home and "<i>" not in home and f"/remove/{keeper.id}" in home
+    _, text = site.go("GET", f"/remove/{keeper.id}")
+    assert (
+        "Backups to this Keeper stop" in text and "can't connect again without a new code" in text
+    )
+    assert len(store.load(site.ctx.directory)) == 1  # a GET removes nothing
+    token = site.token()
+    reply, _ = site.go("POST", f"/remove/{keeper.id}", {"token": token})
+    assert reply.status == 303 and store.load(site.ctx.directory) == []
+    assert site.reloads
+    assert site.go("GET", f"/remove/{keeper.id}")[0].status == 404
+
+
+def test_web_port_is_open_off_the_tunnel_only():
+    from rbs.sender import render
+
+    text = render.render_nft(NET, [])
+    assert 'iifname != "wg0" tcp dport 8080 accept' in text
+    assert "8080" not in text.replace('iifname != "wg0" tcp dport 8080 accept', "")
