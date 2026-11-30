@@ -12,7 +12,8 @@ from rbs.state import KeeperState, StateError
 
 WG_INTERFACE = "wg0"
 NAMES_PORT = 8091
-SOURCE_DIR = "/mnt/sources/sender"
+SOURCES_ROOT = "/mnt/sources"
+SOURCE_DIR = f"{SOURCES_ROOT}/sender"
 SMB_CREDENTIALS = "/var/lib/rbs/smb.credentials"
 BACKUPCTL = "/usr/local/bin/backupctl"
 REMOTE_USER = "rbs-remote"
@@ -64,6 +65,7 @@ host:
   display_name: Keeper
   timezone: {q(timezone)}
   container: true
+  allowed_sources: ["{SOURCES_ROOT}"]
 destination:
   root: /backups
   expected_filesystem_id: configured-during-install
@@ -75,6 +77,8 @@ schedule:
   type: daily
   time: "02:00"
   shutdown_after_backup: false
+  retry_missed: true
+  retry_alert_after: 3h
 maintenance:
   package_updates:
     enabled: false

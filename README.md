@@ -204,6 +204,9 @@ Open it on your home network only (it uses plain HTTP, and a Keeper cannot reach
   phone's own keyboard for typing words such as `yes`, email addresses and codes. On a narrow
   screen the text gets smaller; turn the phone sideways if it is still too small. A normal
   keyboard works as before.
+  On the remote screen you can also set how much change each backup job may make before it
+  stops to ask you: **More > Settings > (the job) > Safety stop limits**. A job can use its own
+  limits, or go back to the usual ones.
 - **See the files:** when a Keeper has stopped a backup for safety, this lists the file names
   involved so you can see what changed.
 - **Change password:** asks for the current password and the new one twice (at least 10

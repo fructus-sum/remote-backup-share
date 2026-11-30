@@ -207,6 +207,59 @@ def write_first_config(state: st.KeeperState) -> None:
     log("Wrote the first backup settings.")
 
 
+def ensure_allowed_sources(
+    path: Path | None = None, runner: Callable[[list[str], Path], int] | None = None
+) -> bool:
+    """Make sure Backup Controller's settings only let a job back up the Sender's share folder
+    (`host.allowed_sources`). Checked at every start, since the settings screens cannot change
+    it. Returns True when the file was changed. A file that cannot be read is a plain error:
+    nothing is guessed or overwritten."""
+    import yaml
+
+    path = path or BC_CONFIG
+    wanted = [render.SOURCES_ROOT]
+    broken = st.StateError(
+        "The backup settings file could not be read, so the folders it may back up were not "
+        "checked. Restore the file from a copy, or remove it to start with fresh settings."
+    )
+    try:
+        info = path.stat()
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise broken from exc
+    if not isinstance(data, dict) or not isinstance(data.get("host"), dict):
+        raise broken
+    if data["host"].get("allowed_sources") == wanted:
+        return False
+    data["host"]["allowed_sources"] = wanted
+    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    check = path.with_name(f".{path.name}.check")
+    try:
+        st.write_atomic(check, text, 0o600)
+        code = (runner or _validate_config)(["config", "validate"], check)
+    finally:
+        check.unlink(missing_ok=True)
+    if code != 0:
+        raise st.StateError(
+            "The backup settings with the folder limit added did not pass the check, so they "
+            "were left as they are."
+        )
+    st.write_atomic(path, text, info.st_mode & 0o7777)
+    if os.geteuid() == 0:
+        os.chown(path, info.st_uid, info.st_gid)
+    log("Limited the backup program to the Sender's share folder.")
+    return True
+
+
+def _validate_config(args: list[str], file: Path) -> int:
+    return subprocess.run(
+        ["backupctl", "--file", str(file), *args],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode
+
+
 def ensure_host_key() -> str:
     """Make the SSH host key once. Returns its public half as one line (`ssh-ed25519 AAAA...`)."""
     ssh_dir = Path(render.SSH_DIR)
@@ -285,6 +338,7 @@ def start(directory: Path) -> int:
         log("The Sender has not answered yet. Check that its address and port can be reached.")
     mount_share(state, directory)
     write_first_config(state)
+    ensure_allowed_sources()
     if not NAMES_KEY.exists():
         run(["backupctl", "names-endpoint", "new-key"])
     run(["backupctl", "storage", "set-limit", limit])

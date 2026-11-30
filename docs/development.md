@@ -8,7 +8,7 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
 
 - Set up: `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
 - Checks: `.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest`
-- Build the Keeper image (Backup Controller v0.5.0, as `rbs-keeper:dev`): `scripts/build-keeper.sh`
+- Build the Keeper image (Backup Controller v0.5.9, as `rbs-keeper:dev`): `scripts/build-keeper.sh`
 - Test the Keeper end to end against a stand-in Sender: `scripts/integration-keeper.sh`.
   It starts short-lived containers, needs `NET_ADMIN` and the right to mount shares, and removes
   everything when it ends.

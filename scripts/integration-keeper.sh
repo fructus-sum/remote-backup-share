@@ -300,6 +300,32 @@ for r in 1 2 3 4 5 6; do
 done
 [ "$bad" = 0 ] && pass "8c. six runs back to back (2 unchanged, 4 with a change) all succeed, see the change and hard-link the rest" || fail "8c. six runs back to back"
 
+echo "== 8d. folders a job may back up"
+# The remote screen applies these same edits (settings_ops); nothing is saved here.
+try_add() { # SOURCE: prints BC's refusal, or "accepted"
+  kx python3 -c '
+import sys, yaml
+from backup_controller.config import settings_ops as o
+raw = yaml.safe_load(open("/etc/backup-controller/config.yaml"))
+try:
+    o.apply_ops(raw, [{"op": "job_add", "job": "extra", "name": "Extra", "source": sys.argv[1], "destination": "extra"}])
+    print("accepted")
+except o.EditError as e:
+    print(e)' "$1" 2>&1
+}
+for dir in /var/lib/rbs /etc/backup-controller; do
+  out="$(try_add "$dir")"
+  case "$out" in
+    *"This copy only backs up folders under /mnt/sources"* | *"That folder can't be backed up"*) pass "8d. adding a job for $dir is refused: $out" ;;
+    *) fail "8d. adding a job for $dir is refused"; note "$out" ;;
+  esac
+done
+out="$(try_add /mnt/sources/sender)"
+[ "$out" = accepted ] && pass "8d. a folder under /mnt/sources is accepted" || { fail "8d. a folder under /mnt/sources is accepted"; note "$out"; }
+out="$(kx backupctl doctor 2>&1)"
+if printf '%s\n' "$out" | grep -q "PASS  source_folders"; then pass "8d. backupctl doctor shows source_folders fine"; else fail "8d. backupctl doctor shows source_folders fine"; printf '%s\n' "$out" | sed 's/^/      | /'; fi
+[ "$(kx grep -c '^  allowed_sources:' /etc/backup-controller/config.yaml)" = 1 ] && pass "8d. the settings list the allowed folder" || fail "8d. the settings list the allowed folder"
+
 echo "== 11. idle memory"
 sleep 15
 note "idle: $(docker stats --no-stream --format '{{.MemUsage}} (cpu {{.CPUPerc}})' "$KEEPER")"

@@ -3,6 +3,21 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.10]
+
+### Changed
+- **The Keeper now runs Backup Controller 0.5.9.** What is new for you:
+  - A backup that missed because the Sender's share could not be reached is tried again every 15
+    minutes until the next planned backup, and you are only emailed if it is still failing after 3
+    hours.
+  - Before the first backup the Keeper tries out its backup disk, and explains in plain words if
+    the disk cannot keep backups.
+  - Each job's safety stop limits can be changed on the remote screen: **More > Settings > (the
+    job) > Safety stop limits**.
+  - The backup screen shows progress and an estimated finish time during a long first backup.
+  - The Keeper can only back up the Sender's share folder. Adding a job for any other folder
+    (for example the Keeper's own settings or backups) is refused.
+
 ## [0.1.9]
 
 ### Added

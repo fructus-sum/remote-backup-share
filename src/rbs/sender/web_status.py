@@ -1,7 +1,7 @@
 """What each Keeper is doing, in plain words, for the web page.
 
 `describe` is a pure function of the tunnel's last handshake and the Keeper's `/v1/status`
-answer (Backup Controller 0.5.0, format 1). `Monitor` asks every Keeper in the background (every
+answer (Backup Controller 0.5.9, format 1). `Monitor` asks every Keeper in the background (every
 60 seconds and when told to), so a page never waits for a slow or dead Keeper.
 """
 
