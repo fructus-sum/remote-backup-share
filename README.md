@@ -91,6 +91,9 @@ services:
       RBS_PAIRING_CODE: "RBS1-paste-the-code-here"
       # The most the backups may use, in whole gigabytes. Empty means no limit.
       KEEPER_LIMIT_GB: ""
+      # Most backup speed in megabits per second (like your broadband speed), e.g. 20.
+      # Empty means no limit. Change it and restart the container to try another value.
+      MAX_TRANSFER_SPEED_MBPS: ""
     volumes:
       - /path/to/rbs-keeper/config:/etc/backup-controller
       - /path/to/rbs-keeper/state:/var/lib/backup-controller
@@ -100,6 +103,8 @@ services:
 ```
 
 - The Keeper publishes no ports. It connects out to the Sender.
+- `MAX_TRANSFER_SPEED_MBPS` caps how fast backups arrive, so a first backup does not swamp your
+  internet or NAS. Try one value; if it is still too much, change it and restart the container.
 - `/backups` is where the dated, locked copies are kept. `/var/lib/rbs` holds the Keeper's keys
   from pairing; keep it, or the Keeper must be paired again.
 - Neither container may be run with `--privileged`, on the host network, or with a `hard` SMB

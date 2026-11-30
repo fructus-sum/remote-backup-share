@@ -35,6 +35,37 @@ def parse_limit(value: str | None) -> str:
     return f"{int(text)}GB"
 
 
+def parse_speed(value: str | None) -> int | None:
+    """The most megabits per second for incoming backups, or None for no limit."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    if not text.isascii() or not text.isdigit() or int(text) > 10000:
+        raise StateError(
+            "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, "
+            "such as 20, or empty for no limit."
+        )
+    return int(text) or None
+
+
+def speed_limit_commands(mbps: int | None) -> list[list[str]]:
+    """The `tc` lines for wg0. The first clears any old limit (it may fail when there is
+    none); the rest cap everything arriving through the tunnel. The burst is about 250 ms of
+    data (a smaller one made TCP back off, so 8 Mbit/s gave only about 4), at least 32 KB."""
+    commands = [["tc", "qdisc", "del", "dev", "wg0", "ingress"]]
+    if mbps:
+        burst = max(32768, mbps * 31250)
+        commands += [
+            ["tc", "qdisc", "add", "dev", "wg0", "handle", "ffff:", "ingress"],
+            [
+                *("tc", "filter", "add", "dev", "wg0", "parent", "ffff:"),
+                *("protocol", "all", "prio", "1", "matchall"),
+                *("action", "police", "rate", f"{mbps}mbit", "burst", str(burst), "drop"),
+            ],
+        ]
+    return commands
+
+
 def render_bc_config(state: KeeperState, timezone: str = "Europe/London") -> str:
     """Backup Controller's settings for a first start. JSON strings are valid YAML."""
     q = json.dumps

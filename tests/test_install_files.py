@@ -114,7 +114,12 @@ def test_the_keeper_example_has_what_the_keeper_needs():
     assert set(svc["cap_add"]) == {"NET_ADMIN", "SYS_ADMIN", "DAC_READ_SEARCH"}
     assert svc["devices"] == ["/dev/net/tun:/dev/net/tun"]
     assert "ports" not in svc and svc["restart"] == "unless-stopped"
-    assert set(svc["environment"]) == {"TZ", "RBS_PAIRING_CODE", "KEEPER_LIMIT_GB"}
+    assert set(svc["environment"]) == {
+        "TZ",
+        "RBS_PAIRING_CODE",
+        "KEEPER_LIMIT_GB",
+        "MAX_TRANSFER_SPEED_MBPS",
+    }
     targets = {v.split(":")[1] for v in svc["volumes"]}
     assert targets == {
         "/etc/backup-controller", "/var/lib/backup-controller", "/var/log/backup-controller",

@@ -86,7 +86,10 @@ start_keeper() { # extra docker args...
     -v "$ID-rbs:/var/lib/rbs" "$@" "$IMG" >/dev/null
 }
 
-stop_keeper() { docker rm -f "$KEEPER" >/dev/null 2>&1; }
+stop_keeper() { # unmount the share first: a share that is still mounted makes removal very slow
+  docker exec "$KEEPER" umount -l /mnt/sources/sender >/dev/null 2>&1
+  docker rm -f "$KEEPER" >/dev/null 2>&1
+}
 
 reset_volumes() { # keeps rbs (the pairing state), clears the Backup Controller volumes
   for v in cfg state log backups; do
@@ -322,6 +325,51 @@ lim="$(kx sh -c "grep -cE '^ +limit:' /etc/backup-controller/config.yaml" 2>&1)"
 [ "$lim" = 0 ] && pass "4b. an empty limit means no limit" || fail "4b. an empty limit means no limit"
 [ "$(kx cat /mnt/sources/sender/marker.txt 2>/dev/null)" = rbs-marker ] && pass "3d. the share reads through the built-in tunnel" || fail "3d. the share reads through the built-in tunnel"
 stop_keeper
+
+# --- scenario C: speed limit (MAX_TRANSFER_SPEED_MBPS) -------------------------------------------
+
+echo "== C. speed limit"
+sx sh -c 'for n in 1 2 3; do head -c 20000000 /dev/urandom > /enc/speed$n.bin; done; chmod a+r /enc/speed*.bin'
+copy_secs() { # file: seconds to read 20 MB of the share through the tunnel
+  local a b
+  a=$(date +%s)
+  kx sh -c "cat /mnt/sources/sender/$1 > /dev/null" >/dev/null 2>&1
+  b=$(date +%s)
+  echo $((b - a))
+}
+cap_shown() { kx tc filter show dev wg0 parent ffff: 2>&1 | grep -q "rate $1"; }
+no_cap() { ! kx tc qdisc show dev wg0 2>&1 | grep -q ingress; }
+start_and_wait() { # speed value (may be empty)
+  stop_keeper
+  wait_for 90 sh -c "[ -z \"\$(docker ps -aq --filter name=$KEEPER)\" ]"
+  start_keeper -e MAX_TRANSFER_SPEED_MBPS="$1"
+  wait_for 90 keeper_ready && wait_for 40 handshake && wait_for 30 kx test -f /mnt/sources/sender/marker.txt
+}
+if start_and_wait 8; then
+  if keeper_has "Incoming backups are limited to 8 Mbit/s." && cap_shown 8Mbit; then pass "C1a. 8 Mbit/s: the cap shows on wg0 and the Keeper says so"; else fail "C1a. 8 Mbit/s: the cap shows on wg0 and the Keeper says so"; kx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; klog | grep -i limit | sed 's/^/      | /'; fi
+  t=$(copy_secs speed1.bin); note "20 MB at 8 Mbit/s took $t s"
+  if [ "$t" -ge 15 ] && [ "$t" -le 28 ]; then pass "C1b. a 20 MB copy at 8 Mbit/s takes 15 to 28 s"; else fail "C1b. a 20 MB copy at 8 Mbit/s takes 15 to 28 s"; fi
+else
+  fail "C1. the Keeper starts with a speed limit"; klog | tail -15 | sed 's/^/      | /'
+fi
+if start_and_wait 16; then
+  if keeper_has "limited to 16 Mbit/s" && cap_shown 16Mbit; then pass "C2a. a restart with 16 shows the new rate"; else fail "C2a. a restart with 16 shows the new rate"; fi
+else fail "C2a. the Keeper restarts with 16"; fi
+if start_and_wait ""; then
+  if keeper_has "not speed-limited" && no_cap; then pass "C2b. a restart without the setting shows no cap"; else fail "C2b. a restart without the setting shows no cap"; kx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
+  t=$(copy_secs speed2.bin); note "20 MB without a limit took $t s"
+  if [ "$t" -lt 10 ]; then pass "C2c. without the setting the same copy is much faster"; else fail "C2c. without the setting the same copy is much faster"; fi
+else fail "C2b. the Keeper restarts without a limit"; fi
+# The same cap with the built-in WireGuard (a tun device).
+stop_keeper
+if wait_for 90 sh -c "[ -z \"\$(docker ps -aq --filter name=$KEEPER)\" ]" && start_keeper -e RBS_WG_USERSPACE=1 -e MAX_TRANSFER_SPEED_MBPS=8 && wait_for 90 keeper_ready && wait_for 40 handshake && wait_for 30 kx test -f /mnt/sources/sender/marker.txt; then
+  if keeper_has "tunnel is up (userspace)" && cap_shown 8Mbit; then pass "C4a. built-in WireGuard: the cap shows on wg0"; else fail "C4a. built-in WireGuard: the cap shows on wg0"; kx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
+  t=$(copy_secs speed3.bin); note "20 MB at 8 Mbit/s (built-in WireGuard) took $t s"
+  if [ "$t" -ge 12 ]; then pass "C4b. built-in WireGuard: the copy is clearly slower than unlimited"; else fail "C4b. built-in WireGuard: the copy is clearly slower than unlimited"; fi
+else fail "C4. the Keeper starts with the built-in WireGuard and a limit"; klog | tail -10 | sed 's/^/      | /'; fi
+stop_keeper
+out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-rbs:/var/lib/rbs" -e MAX_TRANSFER_SPEED_MBPS=fast "$IMG" 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && [ "$out" = "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, such as 20, or empty for no limit." ]; then pass "C3. a bad speed stops with the plain message"; else fail "C3. a bad speed stops with the plain message"; note "$rc $out"; fi
 
 echo "== bad limit"
 out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-rbs:/var/lib/rbs" -e KEEPER_LIMIT_GB=lots "$IMG" 2>&1)"; rc=$?

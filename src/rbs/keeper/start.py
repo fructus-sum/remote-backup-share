@@ -125,6 +125,24 @@ def apply_firewall(state: st.KeeperState, runner: Callable = run, pairing: bool 
     runner(["nft", "-f", "-"], input_text=render.render_nft(state, pairing))
 
 
+def apply_speed_limit(mbps: int | None, runner: Callable = run) -> None:
+    """Clear any old cap on wg0, then cap incoming traffic at `mbps` (None: no cap). If the
+    host cannot do it, say so and carry on: backups never stop because of this."""
+    commands = render.speed_limit_commands(mbps)
+    runner(commands[0], check=False)
+    try:
+        for command in commands[1:]:
+            runner(command)
+    except (st.StateError, OSError):
+        runner(commands[0], check=False)
+        log("The speed limit could not be set on this system, so backups run at full speed.")
+        return
+    if mbps:
+        log(f"Incoming backups are limited to {mbps} Mbit/s.")
+    else:
+        log("Incoming backups are not speed-limited.")
+
+
 MOUNT_MODE = "mount-mode"
 FSTAB = Path("/etc/fstab")
 # SMB3 POSIX links are off unless RBS_LINKS_POSIX=1. Linux 6.12's cifs client with the POSIX
@@ -249,11 +267,13 @@ def start(directory: Path) -> int:
         print(NOT_PAIRED)
         return 2
     limit = render.parse_limit(os.environ.get("KEEPER_LIMIT_GB"))
+    speed = render.parse_speed(os.environ.get("MAX_TRANSFER_SPEED_MBPS"))
     state = st.load(directory)
     prepare_folders()
     mode = wireguard_up(state, directory, os.environ.get("RBS_WG_USERSPACE") == "1")
     log(f"The private tunnel is up ({mode}).")
     apply_firewall(state)
+    apply_speed_limit(speed)
     if not wait_for_handshake():
         log("The Sender has not answered yet. Check that its address and port can be reached.")
     mount_share(state, directory)

@@ -100,3 +100,27 @@ def test_code_set_but_not_a_code(tmp_path, monkeypatch, capsys):
     assert start.start(tmp_path) == 2
     assert "not right" in capsys.readouterr().out
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, None), ("", None), ("0", None), ("20", 20), (" 20 ", 20), ("10000", 10000)],
+)
+def test_speed(value, expected):
+    assert render.parse_speed(value) == expected
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "abc", "10001", "２０"])
+def test_bad_speed(value):
+    with pytest.raises(StateError, match="MAX_TRANSFER_SPEED_MBPS must be a whole number"):
+        render.parse_speed(value)
+
+
+def test_speed_commands_and_burst():
+    clear, qdisc, police = render.speed_limit_commands(20)
+    assert clear == ["tc", "qdisc", "del", "dev", "wg0", "ingress"]
+    assert qdisc[-1] == "ingress" and "wg0" in qdisc
+    assert police[-6:] == ["police", "rate", "20mbit", "burst", "625000", "drop"]
+    assert "matchall" in police
+    assert render.speed_limit_commands(1)[2][-2] == "32768"
+    assert render.speed_limit_commands(None) == [clear]
