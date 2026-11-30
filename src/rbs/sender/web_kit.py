@@ -62,16 +62,9 @@ def group(key: str) -> str:
     return "-".join(key[i : i + 8] for i in range(0, len(key), 8))
 
 
-def build(directory: Path, now: float, runner: Callable = subprocess.run) -> Kit:
-    """Read the kit from the saved settings. Raises StateError (with a plain message) when
-    something is missing or the master key cannot be read."""
-    conf = directory / CONF_NAME
-    passfile = directory / PASS_NAME
-    try:
-        config = conf.read_text(encoding="utf-8")
-        password = passfile.read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise st.StateError("The Sender could not read its recovery kit.") from exc
+def dump_master_key(conf: Path, password: str, runner: Callable = subprocess.run) -> str:
+    """The master key as 64 hex characters. Raises StateError (with a plain message) when it
+    cannot be read. The key is never logged."""
     try:
         result = runner(
             ["gocryptfs-xray", "-dumpmasterkey", str(conf)],
@@ -86,6 +79,20 @@ def build(directory: Path, now: float, runner: Callable = subprocess.run) -> Kit
     key = (result.stdout or "").strip()
     if result.returncode != 0 or not _HEX.match(key):
         raise st.StateError("The Sender could not read its recovery kit.")
+    return key
+
+
+def build(directory: Path, now: float, runner: Callable = subprocess.run) -> Kit:
+    """Read the kit from the saved settings. Raises StateError (with a plain message) when
+    something is missing or the master key cannot be read."""
+    conf = directory / CONF_NAME
+    passfile = directory / PASS_NAME
+    try:
+        config = conf.read_text(encoding="utf-8")
+        password = passfile.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise st.StateError("The Sender could not read its recovery kit.") from exc
+    key = dump_master_key(conf, password, runner)
     return Kit(config=config, password=password, master_key=group(key), made=today(now))
 
 

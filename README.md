@@ -174,6 +174,7 @@ Set these as environment variables (or the matching fields in the Unraid templat
 | Name | Meaning | Default | First start only |
 | --- | --- | --- | --- |
 | `RBS_PAIRING_CODE` | The pairing code from the Sender. | none | yes |
+| `RBS_START_NEW_HISTORY` | Set to `1` to pair with a Sender that has different encryption keys from the ones the backups here were made with. The older backups are kept and new ones go to a new folder next to them. Only read while pairing; remove it afterwards. | none | yes |
 | `KEEPER_LIMIT_GB` | The most the backups may use, in whole gigabytes. Empty means no limit. | no limit | no |
 | `MAX_TRANSFER_SPEED_MBPS` | The most backup speed, in megabits per second. Empty means no limit. Restart to change it. | no limit | no |
 | `TZ` | Your time zone. | `Europe/London` | no |
@@ -283,6 +284,15 @@ For those, do one of these:
 - **The Keeper cannot connect:** check that the UDP port is forwarded to the Sender and that
   `SENDER_ENDPOINT` is a name or address and port your friend can reach.
 - **"Paired" and the Keeper stopped:** that is normal. Remove `RBS_PAIRING_CODE` and start it again.
+- **"Your encryption keys are not the ones ... backups were made with" (Sender's web page):** the
+  Sender now has other encryption keys than when this Keeper's backups were made, so it no longer
+  shares them with that Keeper (this keeps a second full copy from piling up). Put your old
+  settings folder back, or rebuild the Sender from your recovery kit, and restart it.
+- **"This Sender's encryption keys are different" (while pairing a Keeper):** the Keeper already
+  holds backups made with other keys. Your friend can have you rebuild your Sender from your
+  recovery kit. To start a new backup history instead, they add `RBS_START_NEW_HISTORY=1` and pair
+  again: the old backups stay untouched in their own folder until your friend removes them, and
+  `RBS_START_NEW_HISTORY` should be removed once paired.
 - **The pairing code does not work:** it works once and expires after 24 hours. Make a new one.
 - **"Waiting for you to set up email":** use "Set up email" on the Keeper's row.
 - **The Sender does not start on Debian or Ubuntu:** remove the `#` marks on the AppArmor lines.

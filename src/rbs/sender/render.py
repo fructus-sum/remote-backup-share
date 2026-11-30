@@ -51,7 +51,9 @@ def render_wg_conf(
     return out
 
 
-def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
+def render_smb_conf(
+    net: Network, keepers: list[Keeper], withheld: frozenset[str] = frozenset()
+) -> str:
     """SMB3 only, on the tunnel address only, one read-only share per Keeper.
 
     The ACL, extended-attribute and DOS-attribute features are off: the files are served
@@ -60,7 +62,10 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
     Links: the Sender never follows one (`follow symlinks = no`, `wide links = no`), so a link
     can never lead a Keeper outside the view. With the SMB3 POSIX extensions a Keeper whose
     kernel supports them gets the link itself (its target is encrypted too) and decides what
-    to do with it on its own side; without them the link is hidden."""
+    to do with it on its own side; without them the link is hidden.
+
+    `withheld` are the ids of Keepers whose share is not offered (their backups were made with
+    other encryption keys)."""
     out = f"""\
 [global]
   server role = standalone server
@@ -99,6 +104,8 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
   vfs objects =
 """
     for k in keepers:
+        if k.id in withheld:
+            continue
         out += f"""
 [{k.share}]
   path = {ENC_DIR}
@@ -113,16 +120,25 @@ def render_smb_conf(net: Network, keepers: list[Keeper]) -> str:
     return out
 
 
-def render_nft(net: Network, keepers: list[Keeper], pairing_addrs: list[str] | None = None) -> str:
+def render_nft(
+    net: Network,
+    keepers: list[Keeper],
+    pairing_addrs: list[str] | None = None,
+    withheld: frozenset[str] = frozenset(),
+) -> str:
     """Nothing is forwarded. From the tunnel only a paired Keeper's own address may reach
     SMB; towards the tunnel only the remote screen and the names service may be reached.
     From other interfaces only the WireGuard port and the web page's port are open.
 
     `pairing_addrs` are the addresses of Keepers in the middle of pairing: only they may reach
-    the pairing port, and only until their pairing ends."""
+    the pairing port, and only until their pairing ends. A Keeper in `withheld` gets no SMB
+    access (its share is not offered); everything else about it is unchanged."""
     w = WG_INTERFACE
     addrs = ", ".join(k.addr for k in keepers)
-    smb_rule = f'iifname "{w}" ip saddr {{ {addrs} }} tcp dport {SMB_PORT} accept' if addrs else ""
+    smb_addrs = ", ".join(k.addr for k in keepers if k.id not in withheld)
+    smb_rule = (
+        f'iifname "{w}" ip saddr {{ {smb_addrs} }} tcp dport {SMB_PORT} accept' if smb_addrs else ""
+    )
     out_rule = (
         f'oifname "{w}" ip daddr {{ {addrs} }} tcp dport '
         f"{{ {REMOTE_SCREEN_PORT}, {NAMES_PORT} }} accept"

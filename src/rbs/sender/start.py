@@ -29,7 +29,7 @@ from pathlib import Path
 from rbs import proc
 from rbs import state as st
 from rbs.proc import run
-from rbs.sender import pairing, render, store, web, web_auth, web_status, web_stops
+from rbs.sender import keyid, pairing, render, store, web, web_auth, web_status, web_stops
 from rbs.version import banner
 
 CONF_NAME = "gocryptfs.conf"
@@ -340,24 +340,52 @@ def sync_samba_users(keepers: list[store.Keeper], runner: Callable = run) -> Non
         runner(["smbpasswd", "-a", "-s", user], input_text=f"{password}\n{password}\n")
 
 
+def record_key_ids(directory: Path, current: str) -> list[str]:
+    """Record this start's key fingerprint for every Keeper that has none (paired before the
+    fingerprint existed: their keys are the ones in use today). Returns their names."""
+    with store.locked(directory):
+        keepers = store.load(directory)
+        blank = [k for k in keepers if not k.key_id]
+        for k in blank:
+            k.key_id = current
+        if blank:
+            store.save(keepers, directory)
+    return [k.name for k in blank]
+
+
+def withheld_keepers(keepers: list[store.Keeper]) -> frozenset[str]:
+    """Ids of the Keepers whose backups were made with other encryption keys than this
+    start's: their share is not offered."""
+    current = keyid.load()
+    return frozenset(k.id for k in keepers if keyid.differs(k.key_id, current))
+
+
 def apply_keepers(directory: Path, net: store.Network, *, reload_samba: bool) -> None:
     """Make WireGuard, Samba, its users and the firewall match `keepers.json`."""
     keepers = store.load(directory)
+    withheld = withheld_keepers(keepers)
+    if not reload_samba:  # a start: say it once
+        for k in keepers:
+            if k.id in withheld:
+                log(
+                    f"The encryption keys are not the ones {k.name!r}'s backups were made "
+                    "with, so its share is not offered."
+                )
     if reload_samba:
         write_wg_conf(directory, net, keepers)
         try:
             run(["wg", "syncconf", "wg0", str(WG_CONF)])
         finally:
             WG_CONF.unlink(missing_ok=True)
-    st.write_atomic(SAMBA_CONF, render.render_smb_conf(net, keepers), 0o644)
+    st.write_atomic(SAMBA_CONF, render.render_smb_conf(net, keepers, withheld), 0o644)
     sync_samba_users(keepers)
     if reload_samba:
         run(["smbcontrol", "smbd", "reload-config"], check=False)
-        known = {k.share for k in keepers}
+        known = {k.share for k in keepers if k.id not in withheld}
         for share in store_removed_shares(known):
             run(["smbcontrol", "smbd", "close-share", share], check=False)
     _, pairing_addrs = pairing.live_entries(directory, time.time())
-    run(["nft", "-f", "-"], input_text=render.render_nft(net, keepers, pairing_addrs))
+    run(["nft", "-f", "-"], input_text=render.render_nft(net, keepers, pairing_addrs, withheld))
 
 
 _APPLIED = Path("/run/rbs/shares")
@@ -394,6 +422,7 @@ def pairing_context(directory: Path, net: store.Network) -> pairing.Context:
         endpoint=store.parse_endpoint(os.environ.get("SENDER_ENDPOINT")),
         reload=apply,
         tests=lambda keeper: pairing.sender_tests(directory, keeper),
+        key_id=keyid.load,
     )
 
 
@@ -479,12 +508,17 @@ def start() -> int:
         log("Made the Sender's WireGuard key (first start).")
     with store.locked(directory):
         pairing.expire(directory, time.time())
+    current = keyid.compute(directory)
+    keyid.save(current)
+    for name in record_key_ids(directory, current):
+        log(f"Recorded the encryption keys now in use for {name!r}.")
     view = mount_view(directory)
     log("The encrypted view of /data is open (read-only).")
     mode = wireguard_up(directory, net, os.environ.get("RBS_WG_USERSPACE") == "1")
     log(f"The private tunnel is up ({mode}).")
     apply_keepers(directory, net, reload_samba=False)
-    store_removed_shares({k.share for k in store.load(directory)})
+    kept = store.load(directory)
+    store_removed_shares({k.share for k in kept if k.id not in withheld_keepers(kept)})
     log("Starting the file share.")
     smbd = subprocess.Popen(["smbd", "--foreground", "--no-process-group", "--debug-stdout"])
     stop = threading.Event()
@@ -506,7 +540,7 @@ def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
     endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
     with store.locked(directory):
         keeper, private, smb_password = store.add_keeper(
-            name, directory, net, endpoint, remote_screen_key
+            name, directory, net, endpoint, remote_screen_key, key_id=keyid.load()
         )
         try:
             store.write_bundle(

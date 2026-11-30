@@ -3,6 +3,18 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.4]
+
+### Added
+- A Keeper's backups only make sense with the encryption keys they were made with. The Sender
+  now remembers a short fingerprint of its keys for each Keeper (it reveals nothing about the
+  keys). If the Sender's keys are different at a later start, it stops sharing with that Keeper
+  and its row on the web page says so, with what to do. Existing Keepers need no step: they are
+  recorded at the next start.
+- Pairing a Keeper that already holds backups with a Sender that has different keys is refused,
+  and nothing is kept. `RBS_START_NEW_HISTORY=1` on the Keeper lets it go ahead: new backups go
+  to a new folder (`sender-2`) and the old ones are left untouched.
+
 ## [0.1.3]
 
 ### Added

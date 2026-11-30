@@ -260,7 +260,7 @@ def test_result_needs_a_started_pairing_and_good_fields(app):
     bad = [
         result_body(text, ok="yes"),
         result_body(text, step="a\nb"),
-        result_body(text, step="s" * 300),
+        result_body(text, step="s" * 600),
         result_body(text, posix="yes"),
         result_body(text, results=[1]),
         result_body(text, results={"Bad Name": True}),

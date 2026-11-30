@@ -134,6 +134,11 @@ Commands on the Sender (it needs `SENDER_ENDPOINT`):
 - `invite` prints one line, `RBS1-...`. It works once and runs out after 24 hours. It holds
   one-time keys, so treat it like a password. `list` also shows waiting codes. `remove` also
   deletes the Keeper's remote-screen key, pinned host key and names key.
+- Key fingerprint: `rbs.sender.keyid` (first 16 hex characters of SHA-256 of `rbs-key-id-v1` and
+  the master key, read as the recovery kit does). The Sender keeps it in `/run/rbs/key-id`, records
+  it in `keepers.json` (`key_id`) for Keepers without one, withholds a mismatching Keeper's share
+  (no Samba share, no SMB firewall rule), and sends it in the `/pair/start` reply. The Keeper keeps
+  it in `/var/lib/rbs/key-id` and runs it as the `same_keys` pairing test (see `keeper/pairing.py`).
 - The Keeper connects with the one-time keys, swaps in permanent keys and its own SMB login, tests
   everything (the tunnel on the new keys, a read-only share it can read, a refused write, only the
   share answering on the Sender, then the Sender opens the remote screen and reads the status) and

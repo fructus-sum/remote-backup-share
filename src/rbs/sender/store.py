@@ -25,6 +25,8 @@ Layout:
     created            ISO date and time (UTC)
     state              "active"
     posix              true when its share mount keeps links as links (said by the Keeper)
+    key_id             fingerprint of the encryption keys its backups were made with (see
+                       `rbs.sender.keyid`); "" until recorded (at pairing, or the next start)
 
 The bundle written by `keeper add` is a tar file with the same layout as the Keeper's
 `/var/lib/rbs` (see `rbs.state`); unpack it there with `tar -xf bundle.tar -C /var/lib/rbs`.
@@ -75,6 +77,7 @@ class Keeper:
     # True only when the Keeper's start-up has recorded `mount-mode: posix` (it keeps links as
     # links). Until a Keeper says so, the Sender reports the links as not backed up.
     posix: bool = False
+    key_id: str = ""
 
 
 @dataclass
@@ -266,6 +269,7 @@ def add_keeper(
     addr: str | None = None,
     ssh_host_key: str = "",
     names_key: str = "",
+    key_id: str = "",
 ) -> tuple[Keeper, str, str]:
     """Add a Keeper to the list. Returns it, with its WireGuard private key and the SMB
     password for the bundle. The caller must hold `locked()`. Nothing is saved on an error.
@@ -303,6 +307,7 @@ def add_keeper(
         remote_screen_key=remote_screen_key,
         ssh_host_key=ssh_host_key,
         names_key=names_key,
+        key_id=key_id,
         created=now().strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     keeper_state(keeper, sender_pub, net, endpoint).validate()

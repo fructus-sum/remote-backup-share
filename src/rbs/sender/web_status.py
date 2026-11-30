@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from rbs import state as st
-from rbs.sender import pairing, store
+from rbs.sender import keyid, pairing, store
 
 HANDSHAKE_MAX_AGE = 180  # seconds; older than this the private connection counts as down
 POLL_SECONDS = 60
@@ -253,6 +253,7 @@ class Monitor:
         get_status: Callable[[store.Keeper], dict | None] = ask,
         silent_seconds: float = SILENT_SECONDS,
         log: Callable[[str], None] = pairing.log,
+        key_id: Callable[[], str] = keyid.load,
     ):
         self.directory = directory
         self.now = now
@@ -260,6 +261,7 @@ class Monitor:
         self.get_status = get_status
         self.silent_seconds = silent_seconds
         self.log = log
+        self.key_id = key_id
         self.rows: dict[str, Row] = {}
         self.checked = 0.0
         self.silent: dict[str, float] = {}  # Keeper id -> seconds without an answer
@@ -334,6 +336,7 @@ class Monitor:
             answers = dict(pool.map(one, keepers))
         rows = {}
         silent = {}
+        current_key = self.key_id()
         newly_done = False
         for k in keepers:
             status = answers.get(k.id)
@@ -355,6 +358,8 @@ class Monitor:
                 self._last_ok.get(k.id),
                 k.id in self._email_done,
             )
+            if keyid.differs(k.key_id, current_key):
+                rows[k.id] = Row(keyid.DIFFERENT_KEYS.format(name=k.name), "", "bad")
             since = max(self._last_ok.get(k.id, 0.0), parse_time(k.created) or 0.0)
             if since <= 0:
                 since = self._first_seen.setdefault(k.id, now)

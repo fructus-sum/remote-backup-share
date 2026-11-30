@@ -5,7 +5,9 @@ one-time WireGuard peer for it. The Keeper dials in with the one-time key and ta
 pairing service on the Sender's tunnel address (port 7480, plain HTTP inside WireGuard):
 
     POST /pair/start    {token, wg_public, ssh_host_key, names_key}
-        -> {preshared_key, remote_screen_key, smb_user, smb_password, share}
+        -> {preshared_key, remote_screen_key, smb_user, smb_password, share, key_id}
+        (`key_id` is the fingerprint of the Sender's encryption keys; the Keeper checks it
+        against the one its older backups were made with)
         The Keeper's permanent entry is made and the one-time peer is swapped for it.
     POST /pair/result   {token, ok, step, posix, results}
         With ok, the Sender runs its own tests (remote screen over SSH with the pinned host
@@ -44,7 +46,7 @@ MAX_BODY = 4096
 STARTED_WINDOW_SECONDS = 15 * 60
 CHECK_EVERY_SECONDS = 600
 _NAMES_KEY = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
-_STEP = re.compile(r"^[^\x00-\x1f\x7f]{0,200}$")
+_STEP = re.compile(r"^[^\x00-\x1f\x7f]{0,500}$")
 _RESULT_NAME = re.compile(r"^[a-z_]{1,30}$")
 
 NOT_VALID = "This pairing code is not valid."
@@ -278,6 +280,7 @@ class Context:
     now: Callable[[], float] = time.time
     genpsk: Callable[[], str] = proc.wg_genpsk
     screen_key: Callable[[Path], str] | None = None
+    key_id: Callable[[], str] = lambda: ""  # this start's key fingerprint ("" = unknown)
 
 
 @dataclass
@@ -357,6 +360,7 @@ def handle_start(ctx: Context, body: dict, client: str) -> Reply:
             addr=entry.addr,
             ssh_host_key=host_key,
             names_key=names_key,
+            key_id=ctx.key_id(),
             now=lambda: datetime.fromtimestamp(ctx.now(), UTC),
         )
     except st.StateError as exc:
@@ -392,6 +396,7 @@ def handle_start(ctx: Context, body: dict, client: str) -> Reply:
             "smb_user": keeper.smb_user,
             "smb_password": smb_password,
             "share": keeper.share,
+            "key_id": keeper.key_id,
         },
         after,
     )

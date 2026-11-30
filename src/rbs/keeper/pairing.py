@@ -13,6 +13,13 @@ new state and switch to the new keys, run the Keeper's tests, send them to the S
 - The same code again after it was used: refused (exit 2).
 - A different new code: a new pairing. The older state is first copied to `/var/lib/rbs/previous`.
 
+Encryption keys: the Sender's reply carries a fingerprint of its encryption keys; it is saved
+in `/var/lib/rbs/key-id`. When this Keeper already holds backups and the saved fingerprint is
+another one, the pairing is refused (as a failed test, so both sides roll back) unless
+`RBS_START_NEW_HISTORY=1` is set: then the backup job's folder is changed to a new one next to
+the old one (`sender-2`), which stays untouched. A Keeper with no saved fingerprint is let
+through (it cannot be told) and records the new one.
+
 The tests are on the permanent keys. The Keeper's firewall lets every connection out to the
 Sender during pairing, so the Sender's own firewall is what the "only the share answers" test
 probes. Port 7480 (the pairing port) is left out of that test: it is open to this Keeper until
@@ -52,6 +59,23 @@ TEST_MOUNT = Path("/mnt/rbs-pairing-test")
 PROBE_PORTS = (22, 23, 80, 139, 443, 3389, 8080, 8091, 9999)
 
 PAIRED = "Paired. Remove the pairing settings and start the container again."
+PAIRED_NEW_HISTORY_SETTING = (
+    " Remove RBS_START_NEW_HISTORY as well, so a later pairing does not start another new history."
+)
+PAIRED_NEW_FOLDER = (
+    "New backups go to the folder '{new}'. The older backups in '{old}' are kept until you "
+    "remove them."
+)
+DIFFERENT_KEYS = (
+    "This Sender's encryption keys are different from the ones the backups here were made with. "
+    "If your friend has their recovery kit, they should rebuild their Sender with it. "
+    "To start a new backup history instead (the old one is kept), add RBS_START_NEW_HISTORY=1 "
+    "and pair again."
+)
+NEW_FOLDER_FAILED = "The Keeper could not set up a new backup folder."
+KEY_ID_FILE = "key-id"
+BACKUPS_ROOT = Path("/backups")
+_KEY_ID = re.compile(r"^[0-9a-f]{16}$")
 ALREADY_USED = (
     "This pairing code has already been used. Remove it from the container settings "
     "and start again."
@@ -96,7 +120,7 @@ def record_used(directory: Path, text: str) -> None:
 
 # --- the older state --------------------------------------------------------------------------
 
-_STATE_FILES = ("keeper.json", "smb.credentials", "mount-mode")
+_STATE_FILES = ("keeper.json", "smb.credentials", "mount-mode", KEY_ID_FILE)
 
 
 def backup_previous(directory: Path, names_key: Path) -> None:
@@ -145,6 +169,62 @@ def set_names_listen(text: str, addr: str) -> str:
     if count != 1:
         raise st.StateError("The backup settings have no file-names section to update.")
     return new
+
+
+_JOB_DESTINATION = re.compile(
+    r"(^jobs:\n(?:[ \t]+[^\n]*\n)*?[ \t]+sender:\n(?:[ \t]+[^\n]*\n)*?[ \t]+destination:[ \t]*)"
+    r"([^\n]+)",
+    re.M,
+)
+
+
+def job_destination(text: str) -> str:
+    """The backup folder (under /backups) the settings give the Sender's backup job."""
+    found = _JOB_DESTINATION.search(text)
+    if not found:
+        raise st.StateError("The backup settings have no folder for the Sender's backups.")
+    return found.group(2).split("#")[0].strip().strip("\"'")
+
+
+def set_job_destination(text: str, folder: str) -> str:
+    new, count = _JOB_DESTINATION.subn(lambda m: m.group(1) + json.dumps(folder), text, count=1)
+    if count != 1:
+        raise st.StateError("The backup settings have no folder for the Sender's backups.")
+    return new
+
+
+def next_folder(current: str, exists: Callable[[str], bool]) -> str:
+    """The next free folder name after `current`: sender -> sender-2 -> sender-3 ..."""
+    found = re.match(r"^(.*?)-(\d+)$", current)
+    stem, number = (found.group(1), int(found.group(2))) if found else (current, 1)
+    number += 1
+    while exists(f"{stem}-{number}"):
+        number += 1
+    return f"{stem}-{number}"
+
+
+def holds_backups(config_text: str, root: Path | None = None) -> bool:
+    """True when the Sender's backup job already has a snapshot (or a partly copied first one)."""
+    try:
+        folder = (root or BACKUPS_ROOT) / job_destination(config_text) / "snapshots"
+        return any(folder.iterdir())
+    except (OSError, st.StateError):
+        return False  # no such job or folder: nothing to protect
+
+
+def keys_verdict(old: str, new: str, has_backups: bool, new_history: bool) -> str:
+    """ "ok", "new" (go ahead, with a new backup folder) or "refuse"."""
+    if not old or not new or old == new or not has_backups:
+        return "ok"
+    return "new" if new_history else "refuse"
+
+
+def read_key_id(directory: Path) -> str:
+    try:
+        value = (directory / KEY_ID_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return value if _KEY_ID.match(value) else ""
 
 
 # --- talking to the Sender --------------------------------------------------------------------
@@ -241,6 +321,12 @@ class Pairing:
         self.helpers: list[subprocess.Popen] = []
         self.sshd_started = False
         self.base = f"http://{code.sender_addr}:{PAIRING_PORT}"
+        self.new_history_wanted = os.environ.get("RBS_START_NEW_HISTORY") == "1"
+        self.old_key_id = read_key_id(directory)
+        self.sender_key_id = ""
+        self.config_before: str | None = None  # the settings before the folder was changed
+        self.new_folder = ""
+        self.old_folder = ""
 
     def _provisional(self) -> st.KeeperState:
         # Only the tunnel fields matter until the Sender has answered.
@@ -293,7 +379,15 @@ class Pairing:
                 smb_user=reply["smb_user"],
                 remote_screen_key=reply["remote_screen_key"],
             )
+            key_id = reply.get("key_id", "")
+            if key_id and not (isinstance(key_id, str) and _KEY_ID.match(key_id)):
+                raise st.StateError("The Sender's answer was not usable.")
             st.save(state, private, reply["preshared_key"], reply["smb_password"], d)
+            self.sender_key_id = key_id
+            if key_id:
+                st.write_atomic(d / KEY_ID_FILE, key_id + "\n")
+            else:
+                (d / KEY_ID_FILE).unlink(missing_ok=True)
         except (KeyError, TypeError, st.StateError) as exc:
             raise Failed("The Sender's answer was not usable.") from exc
         start.wireguard_configure(state, private, reply["preshared_key"])
@@ -351,6 +445,8 @@ class Pairing:
             "The private tunnel did not start with the new keys.",
         )
         if not failed:
+            failed = step("same_keys", *self._check_keys())
+        if not failed:
             mounted = start.mount_share(state, d, attempts=3, delay=4)
             failed = step(
                 "share_mounts",
@@ -383,6 +479,27 @@ class Pairing:
             )
         return results, failed
 
+    def _check_keys(self) -> tuple[bool, str]:
+        """The test of the encryption keys (and the new backup folder, when asked for)."""
+        old, new = self.old_key_id, self.sender_key_id
+        if not old or not new or old == new:
+            return True, ""
+        try:
+            text = start.BC_CONFIG.read_text(encoding="utf-8")
+            verdict = keys_verdict(old, new, holds_backups(text), self.new_history_wanted)
+            if verdict == "new":
+                self.old_folder = job_destination(text)
+                folder = next_folder(self.old_folder, lambda n: (BACKUPS_ROOT / n).exists())
+                self.config_before = text
+                st.write_atomic(start.BC_CONFIG, set_job_destination(text, folder), 0o640)
+                proc.run(["chown", "root:backup-controller", str(start.BC_CONFIG)])
+                self.new_folder = folder
+        except (OSError, st.StateError):
+            return False, NEW_FOLDER_FAILED
+        if verdict == "refuse":
+            return False, DIFFERENT_KEYS
+        return True, ""
+
     def stop_helpers(self) -> None:
         subprocess.run(["umount", "-l", render.SOURCE_DIR], check=False, capture_output=True)
         for child in self.helpers:
@@ -401,6 +518,9 @@ class Pairing:
         clear_state(d)
         if self.created_config:
             start.BC_CONFIG.unlink(missing_ok=True)
+        elif self.config_before is not None:
+            st.write_atomic(start.BC_CONFIG, self.config_before, 0o640)
+            proc.run(["chown", "root:backup-controller", str(start.BC_CONFIG)])
         if self.had_previous:
             restore_previous(d, start.NAMES_KEY)
         elif not self.had_names_key:
@@ -431,5 +551,7 @@ def run(directory: Path, text: str, now: Callable[[], float] = time.time) -> int
         raise
     attempt.stop_helpers()
     record_used(directory, text)
-    print(PAIRED)
+    if attempt.new_folder:
+        print(PAIRED_NEW_FOLDER.format(new=attempt.new_folder, old=attempt.old_folder))
+    print(PAIRED + (PAIRED_NEW_HISTORY_SETTING if attempt.new_history_wanted else ""))
     return 0
