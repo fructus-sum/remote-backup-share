@@ -12,6 +12,7 @@ existing master key together with a password file.
 
 from __future__ import annotations
 
+import secrets
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +40,58 @@ MISMATCH = (
 ALREADY = "This Sender has already been set up."
 
 
+def _xray(path: Path, password: str, runner: Callable) -> tuple[int, str]:
+    """Run gocryptfs-xray on a settings file: (exit code, output). Never logged."""
+    try:
+        result = runner(
+            ["gocryptfs-xray", "-dumpmasterkey", str(path)],
+            input=password + "\n",
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise st.StateError("The Sender could not check that recovery kit.") from exc
+    return result.returncode, (result.stdout or "").strip()
+
+
+def open_conf(path: Path, password: str, runner: Callable = subprocess.run) -> str | None:
+    """The master key (64 hex digits) a settings file gives with this password, or None when
+    the password is wrong. Raises StateError when the file cannot be read at all."""
+    code, key = _xray(path, password, runner)
+    if code in _WRONG_PASSWORD:
+        return None
+    if code != 0 or restore.clean_key(key) != key:
+        raise st.StateError(DAMAGED)
+    return key
+
+
+def kit_key(
+    config: str,
+    password: str,
+    directory: Path,
+    check_conf: Callable[[Path], None],
+    runner: Callable = subprocess.run,
+) -> str:
+    """The master key that a kit's settings file and password give. The settings file goes to a
+    root-only temp file that is removed again. Raises StateError (plain message) when the
+    settings file is the wrong kind or damaged, or the password does not open it."""
+    tmp = directory / f".{web_kit.CONF_NAME}.check{secrets.token_hex(4)}"
+    try:
+        st.write_atomic(tmp, config, 0o600)
+        try:
+            check_conf(tmp)
+        except st.StateError as exc:
+            raise st.StateError(DAMAGED) from exc
+        key = open_conf(tmp, password, runner)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if key is None:
+        raise st.StateError(WRONG_PASSWORD)
+    return key
+
+
 def check(
     text: str,
     directory: Path,
@@ -53,31 +106,7 @@ def check(
     if parts.config_text is None or not parts.password:
         only_key = parts.master_key and parts.config_text is None and not parts.password
         raise st.StateError(MASTER_ONLY if only_key else DAMAGED)
-    tmp = directory / f".{web_kit.CONF_NAME}.check"
-    try:
-        st.write_atomic(tmp, parts.config_text, 0o600)
-        try:
-            check_conf(tmp)
-        except st.StateError as exc:
-            raise st.StateError(DAMAGED) from exc
-        try:
-            result = runner(
-                ["gocryptfs-xray", "-dumpmasterkey", str(tmp)],
-                input=parts.password + "\n",
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise st.StateError("The Sender could not check that recovery kit.") from exc
-        key = (result.stdout or "").strip()
-        if result.returncode in _WRONG_PASSWORD:
-            raise st.StateError(WRONG_PASSWORD)
-        if result.returncode != 0 or restore.clean_key(key) != key:
-            raise st.StateError(DAMAGED)
-    finally:
-        tmp.unlink(missing_ok=True)
+    key = kit_key(parts.config_text, parts.password, directory, check_conf, runner)
     if parts.master_key and parts.master_key != key:
         raise st.StateError(MISMATCH)
     return parts.config_text, parts.password

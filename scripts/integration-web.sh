@@ -220,6 +220,38 @@ web POST /kit/print "ticket=$TICKET" --token-from /kit
 web POST /kit/print "ticket=$TICKET" --token-from /kit
 [ "$W_STATUS" = 403 ] && ! has "$(tr -d '\n' < "$WORK/kit/masterkey.txt")" && pass "9r. the print ticket works once" || fail "9r. the print ticket works once"
 
+# --- 9s. check my recovery kit ------------------------------------------------------------------
+
+echo "== 9s. check my recovery kit"
+web GET /
+has 'href="/kit/check"' && pass "9s. the home page offers Check my recovery kit" || fail "9s. the home page offers the check"
+web POST /kit/check "kit=$(cat "$WORK/kit/kit.txt")" --token-from /kit/check
+[ "$W_STATUS" = 200 ] && has "Your recovery kit matches this Sender. Keep it safe, away from this NAS." && pass "9t. the kit saved from the page matches" || fail "9t. the kit saved from the page matches"
+web POST /kit/check "kit=$(tr -d '\n' < "$WORK/kit/masterkey.txt")" --token-from /kit/check
+[ "$W_STATUS" = 200 ] && has "The master key matches. This kit has no settings file or password" && pass "9u. the master key line alone matches, and the page says only it was checked" || fail "9u. the master key line alone"
+# A kit from another Sender: a new set of keys made in a throw-away container.
+tool --user "$(id -u):$(id -g)" -v "$ID-data:/data:ro" -v "$WORK:/w" --entrypoint sh "$SIMG" -c '
+  set -e; d=/w/other; mkdir -p $d; echo "another sender password" > $d/pw
+  gocryptfs -init -reverse -q -config $d/conf -passfile $d/pw /data
+  key="$(gocryptfs-xray -dumpmasterkey $d/conf < $d/pw)"
+  { printf "PASSWORD\nanother sender password\n\nMASTER KEY\n%s\n\nSETTINGS FILE (gocryptfs.conf)\n" "$key"; cat $d/conf; } > $d/kit.txt'
+web POST /kit/check "kit=$(cat "$WORK/other/kit.txt")" --token-from /kit/check
+[ "$W_STATUS" = 200 ] && has "This kit does not match this Sender" && has "Not matching: the settings file, password and master key." && pass "9v. a kit from another Sender does not match" || fail "9v. a kit from another Sender"
+python3 - "$WORK/kit/kit.txt" "$WORK/kit/kit-typo.txt" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+i = lines.index("PASSWORD") + 1
+lines[i] = lines[i][:-1] + ("a" if lines[i][-1] != "a" else "b")
+open(sys.argv[2], "w").write("\n".join(lines))
+PY
+web POST /kit/check "kit=$(cat "$WORK/kit/kit-typo.txt")" --token-from /kit/check
+[ "$W_STATUS" = 200 ] && has "This kit does not match this Sender" && has "Not matching: the password." && pass "9w. one changed character in the password says the password is wrong" || fail "9w. one changed character in the password"
+MKTXT="$(tr -d '\n' < "$WORK/kit/masterkey.txt")"
+! has "$MKTXT" && ! has "$(cat "$WORK/kit/password.txt")" && pass "9x. no secret is shown in the reply" || fail "9x. no secret is shown in the reply"
+docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it matched." && docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it did not match." && ! docker logs "$SENDER" 2>&1 | grep -q -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" && pass "9y. the log says only that a kit was checked" || fail "9y. the log"
+sx sh -c 'ls -A /appdata | grep -q "gocryptfs.conf.check"' && fail "9z. no temp file is left" || pass "9z. no temp file is left"
+web GET /
+
 # --- 10. the email step ------------------------------------------------------------------------
 
 echo "== 10. the email step"

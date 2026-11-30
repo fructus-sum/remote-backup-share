@@ -342,3 +342,18 @@ def test_a_set_up_sender_never_shows_the_choice(site):
     assert "Add a Keeper" in text and "Choose how to set up" not in text
     reply, _ = site.go("POST", "/setup/fresh", {"token": site.token()})
     assert reply.status == 303  # nothing happens: the default does nothing
+
+
+def test_the_command_line_refuses_to_add_a_keeper_while_waiting(app, monkeypatch, capsys):
+    monkeypatch.setenv("RBS_APPDATA", str(app))
+    for argv in (
+        ["keeper", "invite", "Joe"],
+        ["keeper", "add", "Joe", "--out", str(app / "out"), "--remote-screen-key", "x"],
+    ):
+        assert start.main(argv) == 2
+        assert (
+            "Choose how to set up this Sender first: open its web page." in capsys.readouterr().err
+        )
+    assert store.load(app) == [] and store.load_waiting(app) == []
+    (app / "gocryptfs.pass").write_text("x")
+    start.refuse_while_waiting(app)  # with keys it does not refuse

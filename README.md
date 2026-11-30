@@ -201,6 +201,9 @@ Open it on your home network only (it uses plain HTTP, and a Keeper cannot reach
   characters), then logs everyone out. If you forget the password, set a different
   `SENDER_PASSWORD` and restart the container. A value already used is not applied again.
 - **Recovery kit:** download or print the kit. It asks for your password again.
+- **Check my recovery kit:** give it your `recovery-kit.txt` (or paste its text, or only the
+  master key line from paper) to see that it opens this Sender's backups. It shows no secrets and
+  changes nothing. Up to 10 checks in 10 minutes.
 - **Getting files back:** the restore guide, open without a login.
 - If a Keeper has not answered for more than 2 days, the home page says so. Nothing is emailed.
 

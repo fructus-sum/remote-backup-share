@@ -3,6 +3,19 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.6]
+
+### Added
+- **Check my recovery kit.** On the web page, give it your `recovery-kit.txt` (or paste its text,
+  or just the master key line from your paper copy) and it tells you whether the kit really
+  opens this Sender's backups. It shows no secrets and changes nothing, and only the result is
+  logged. A kit can be checked up to 10 times in 10 minutes per login; a failed check does not
+  count towards the password lock-out.
+
+### Changed
+- While a new Sender waits for you to choose **Start fresh** or **Rebuild**, the commands
+  `rbs-sender keeper invite` and `keeper add` now refuse and say to open the web page first.
+
 ## [0.1.5]
 
 ### Added

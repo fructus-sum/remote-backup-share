@@ -18,6 +18,7 @@ import html
 import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from rbs import state as st
 from rbs.sender import (
+    kitcheck,
     pairing,
     render,
     store,
@@ -44,6 +46,8 @@ MAX_BODY = 4096
 MAX_KIT_BODY = 256 * 1024  # the recovery kit pasted on the set-up page
 PORT = render.WEB_PORT
 COOKIE = "rbs_session"
+CHECKS_PER_WINDOW = 10  # recovery kit checks per login ...
+CHECKS_WINDOW = 600  # ... in this many seconds
 PRINT_SECONDS = 600  # how long the print button on the kit page stays good
 
 NO_PASSWORD = (
@@ -323,6 +327,7 @@ def home_page(
     body += '<p><a class="btn primary" href="/add">Add a Keeper</a></p>'
     body += (
         '<p><a class="btn" href="/kit">Recovery kit</a> '
+        '<a class="btn" href="/kit/check">Check my recovery kit</a> '
         '<a class="btn" href="/restore-help">Getting files back</a> '
         '<a class="btn" href="/password">Change password</a></p>'
     )
@@ -438,6 +443,33 @@ def stops_page(
         '<a class="btn" href="/">Back to your Keepers</a></p>'
     )
     return layout(f"Files in the safety stop: {k.name}", body, csrf=csrf, notices=notices)
+
+
+def kit_check_page(
+    csrf: str, notices: list[str], nonce: str, message: str = "", level: str = ""
+) -> str:
+    """The form to check a kit, with the one plain result. The kit is never put back."""
+    body = f'<div class="notice {level}">{esc(message)}</div>' if message else ""
+    body += (
+        "<p>Check that the recovery kit you saved opens this Sender's backups. This page shows "
+        "no secrets and changes nothing. Choose your <code>recovery-kit.txt</code> file, or "
+        "paste its text. If you only have the paper, paste the master key line.</p>"
+        '<form method="post" action="/kit/check">'
+        '<label for="f">Recovery kit file</label>'
+        '<input id="f" type="file" accept=".txt,text/plain">'
+        '<label for="k">Or paste the text of the kit</label>'
+        '<textarea id="k" name="kit" spellcheck="false" autocomplete="off" '
+        'maxlength="100000"></textarea>'
+        f'<input type="hidden" name="token" value="{esc(csrf)}">'
+        '<p><button class="primary">Check my recovery kit</button> '
+        '<a class="btn" href="/">Back</a></p></form>'
+        f'<script nonce="{esc(nonce)}">'
+        "var f=document.getElementById('f'),k=document.getElementById('k');"
+        "f.addEventListener('change',function(){var r=new FileReader();"
+        "r.onload=function(){k.value=String(r.result)};"
+        "if(f.files.length){r.readAsText(f.files[0])}});</script>"
+    )
+    return layout("Check my recovery kit", body, csrf=csrf, notices=notices)
 
 
 def kit_ask_page(csrf: str, notices: list[str], message: str = "", *, can_try: bool = True) -> str:
@@ -622,6 +654,23 @@ class Context:
     waiting: Callable[[], bool] = lambda: False
     start_fresh: Callable[[], None] = lambda: None
     rebuild: Callable[[str], None] = lambda text: None
+    check_kit: Callable[[str], kitcheck.Result] | None = None
+    checks: dict[str, list[float]] = field(default_factory=dict)  # kit checks per session
+    checks_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def check_allowed(self, session: str) -> bool:
+        """At most CHECKS_PER_WINDOW kit checks per session in CHECKS_WINDOW seconds."""
+        now = self.now()
+        with self.checks_lock:
+            self.checks = {
+                k: [t for t in v if now - t < CHECKS_WINDOW] for k, v in self.checks.items()
+            }
+            self.checks = {k: v for k, v in self.checks.items() if v}
+            used = self.checks.setdefault(session, [])
+            if len(used) >= CHECKS_PER_WINDOW:
+                return False
+            used.append(now)
+            return True
 
     def __post_init__(self) -> None:
         if self.assets is None:
@@ -781,7 +830,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if method == "POST":
                 if not self._origin_ok():
                     return self._send(403, error_page("That request did not come from this page."))
-                form = self._form(MAX_KIT_BODY if path == "/setup/rebuild" else MAX_BODY)
+                big = path in ("/setup/rebuild", "/kit/check")
+                form = self._form(MAX_KIT_BODY if big else MAX_BODY)
                 if form is None:
                     return self._send(400, error_page("That request was not understood."))
                 if path == "/login":
@@ -889,6 +939,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, password_page(csrf, ctx.notices()))
             if path == "/kit":
                 return self._send(200, kit_ask_page(csrf, ctx.notices()))
+            if path == "/kit/check":
+                return self._send(200, kit_check_page(csrf, ctx.notices(), self.nonce))
             if path == "/add":
                 return self._send(200, add_page(csrf, ctx.notices()))
             match = re.fullmatch(r"/remove/([0-9a-f]{6})", path)
@@ -1007,6 +1059,30 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 cookie=self._cookie("", end=True),
             )
 
+        def _kit_check(self, form: dict[str, str], csrf: str) -> None:
+            """Compare a kit with this Sender's keys. Not a password try, so it never counts
+            towards the login lock-out; but limited per session. Nothing is saved."""
+
+            def show(status: int, message: str, level: str) -> None:
+                self._send(status, kit_check_page(csrf, ctx.notices(), self.nonce, message, level))
+
+            text = form.get("kit", "")
+            if not text.strip():
+                return show(400, "Choose your recovery kit file or paste its text.", "error")
+            if not ctx.check_allowed(self.session.sha):
+                return show(
+                    429, "That is too many checks. Please try again in a few minutes.", "error"
+                )
+            try:
+                if ctx.check_kit is None:
+                    raise st.StateError("The Sender could not check that recovery kit.")
+                result = ctx.check_kit(text)
+            except st.StateError as exc:
+                return show(400, str(exc), "error")
+            word = "matched" if result.matched else "did not match"
+            pairing.log(f"A recovery kit was checked: it {word}.")
+            show(200, result.message(), "good" if result.matched else "error")
+
         def _kit_print(self, form: dict[str, str], csrf: str) -> None:
             """The print view: only with the one-time ticket the kit page gave out, which exists
             only after the password was typed again. Never cached."""
@@ -1041,6 +1117,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._kit(form, csrf)
             if path == "/password":
                 return self._password(form, csrf)
+            if path == "/kit/check":
+                return self._kit_check(form, csrf)
             if path == "/kit/print":
                 return self._kit_print(form, csrf)
             if path == "/kit/saved":

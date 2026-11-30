@@ -35,6 +35,7 @@ from rbs import state as st
 from rbs.proc import run
 from rbs.sender import (
     keyid,
+    kitcheck,
     pairing,
     rebuild,
     render,
@@ -112,6 +113,9 @@ def init_view(directory: Path, runner: Callable = subprocess.run) -> bool:
     os.chmod(tmp, 0o600)
     os.replace(tmp, conf)
     return True
+
+
+CHOOSE_FIRST = "Choose how to set up this Sender first: open its web page."
 
 
 def keys_missing(directory: Path) -> bool:
@@ -508,6 +512,7 @@ def start_web(directory: Path, net: store.Network, stop: threading.Event, starte
             waiting=starter.waiting,
             start_fresh=starter.start_fresh,
             rebuild=starter.rebuild,
+            check_kit=lambda text: kitcheck.check(text, directory, check_conf),
         )
         server = web.make_server(ctx)
     except (st.StateError, OSError, ValueError) as exc:
@@ -651,8 +656,15 @@ def start() -> int:
 _APPLY = {True: "Applied.", False: "It will apply at the next start."}
 
 
+def refuse_while_waiting(directory: Path) -> None:
+    """A new Sender must be set up on its web page before any Keeper is added."""
+    if keys_missing(directory):
+        raise st.StateError(CHOOSE_FIRST)
+
+
 def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
     net, directory = settings()
+    refuse_while_waiting(directory)
     endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
     with store.locked(directory):
         keeper, private, smb_password = store.add_keeper(
@@ -679,6 +691,7 @@ def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
 
 def keeper_invite(name: str) -> int:
     net, directory = settings()
+    refuse_while_waiting(directory)
     endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
     sys.stdout.flush()
     saved = os.dup(1)
