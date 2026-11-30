@@ -194,7 +194,11 @@ Open it on your home network only (it uses plain HTTP, and a Keeper cannot reach
 - **Add a Keeper** makes a pairing code. Codes not used yet are listed with a Cancel button.
   **Remove** asks first.
 - **Remote screen:** opens a Keeper's own backup screen in your browser. It closes after 30
-  minutes without typing.
+  minutes without typing. A row of buttons under it (arrows, Enter, Esc, Tab, Backspace, Page
+  Up and Down, Help, Redraw and **Keyboard**) lets you use it from a phone. **Keyboard** opens the
+  phone's own keyboard for typing words such as `yes`, email addresses and codes. On a narrow
+  screen the text gets smaller; turn the phone sideways if it is still too small. A normal
+  keyboard works as before.
 - **See the files:** when a Keeper has stopped a backup for safety, this lists the file names
   involved so you can see what changed.
 - **Change password:** asks for the current password and the new one twice (at least 10

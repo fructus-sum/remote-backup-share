@@ -317,17 +317,55 @@ def run(
 
 # --- the page -----------------------------------------------------------------------------------
 
+# What each key-bar button sends: the same bytes xterm.js sends for that key.
+KEYS = {
+    "up": "\x1b[A",
+    "down": "\x1b[B",
+    "right": "\x1b[C",
+    "left": "\x1b[D",
+    "enter": "\r",
+    "esc": "\x1b",
+    "tab": "\t",
+    "backspace": "\x7f",
+    "pageup": "\x1b[5~",
+    "pagedown": "\x1b[6~",
+    "help": "?",
+    "redraw": "\x0c",
+}
+# (button name, label, accessible name); "keyboard" opens the phone's own keyboard.
+KEY_BUTTONS = [
+    ("up", "\u2191", "Up"),
+    ("down", "\u2193", "Down"),
+    ("left", "\u2190", "Left"),
+    ("right", "\u2192", "Right"),
+    ("enter", "Enter", "Enter"),
+    ("esc", "Esc", "Escape, go back"),
+    ("tab", "Tab", "Tab"),
+    ("backspace", "\u232b", "Backspace"),
+    ("pageup", "Page Up", "Page up"),
+    ("pagedown", "Page Down", "Page down"),
+    ("help", "?", "Help"),
+    ("redraw", "Redraw", "Redraw the screen"),
+    ("keyboard", "Keyboard", "Open the keyboard to type"),
+]
+
 SCRIPT = """(function(){
 var box=document.getElementById('term'),msg=document.getElementById('screen-msg');
 var reasons=JSON.parse(box.getAttribute('data-reasons'));
 var term=new Terminal({cursorBlink:true,fontSize:15,scrollback:2000});
-var fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit();
+var fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);
+var hint=document.getElementById('screen-hint');
+function layout(){var f=15;term.options.fontSize=f;fit.fit();
+while(term.cols<60&&f>9){f--;term.options.fontSize=f;fit.fit();}
+if(term.cols<60){term.resize(60,Math.max(term.rows,18));}
+var fits=term.cols>=60;if(hint){hint.hidden=fits;}}
+layout();
 var proto=location.protocol==='https:'?'wss://':'ws://';
 var ws=new WebSocket(proto+location.host+box.getAttribute('data-path')+'?t='+
 encodeURIComponent(box.getAttribute('data-ticket')));
 ws.binaryType='arraybuffer';
 var enc=new TextEncoder(),opened=false,told=false;
-function size(){fit.fit();if(ws.readyState===1){
+function size(){layout();if(ws.readyState===1){
 ws.send(JSON.stringify({cols:term.cols,rows:term.rows}));}}
 ws.onopen=function(){opened=true;msg.textContent='';size();term.focus();};
 ws.onmessage=function(e){if(typeof e.data==='string'){var m;
@@ -336,12 +374,42 @@ if(m&&m.closed){told=true;msg.textContent=reasons[m.closed]||reasons.ended;}}
 else{term.write(new Uint8Array(e.data));}};
 ws.onclose=function(){term.options.disableStdin=true;if(!told){msg.textContent=opened?
 reasons.ended:reasons.refused;}};
-term.onData(function(d){if(ws.readyState!==1){return;}var b=enc.encode(d);
-for(var i=0;i<b.length;i+=4096){ws.send(b.slice(i,i+4096));}});
+function send(d){if(ws.readyState!==1){return;}var b=enc.encode(d);
+for(var i=0;i<b.length;i+=4096){ws.send(b.slice(i,i+4096));}}
+term.onData(send);
+var keys=%s;
+var bar=document.getElementById('keybar');
+if(bar){bar.addEventListener('mousedown',function(e){e.preventDefault();});
+bar.addEventListener('click',function(e){var t=e.target;
+while(t&&t!==bar&&!t.getAttribute('data-key')){t=t.parentNode;}
+if(!t||t===bar){return;}var k=t.getAttribute('data-key');
+if(k==='keyboard'){term.focus();}else if(keys[k]){send(keys[k]);}});}
 window.addEventListener('resize',size);
 })();
 """
+SCRIPT = SCRIPT.replace("%s", json.dumps(KEYS), 1)
 REFUSED = "The remote screen could not be opened. Go back and open it again."
+
+
+KEY_BAR_STYLE = (
+    "<style>#keybar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}"
+    "#keybar button{min-width:44px;min-height:44px;padding:.3rem .6rem;font-size:1rem}"
+    "#term{overflow-x:auto}</style>"
+)
+
+
+def key_bar() -> str:
+    """The row of buttons under the terminal, for a phone with no physical keyboard."""
+    buttons = "".join(
+        f'<button type="button" data-key="{name}" aria-label="{html.escape(aria)}">'
+        f"{html.escape(label)}</button>"
+        for name, label, aria in KEY_BUTTONS
+    )
+    return (
+        KEY_BAR_STYLE
+        + f'<div id="keybar" role="group" aria-label="Keys for the remote screen">{buttons}</div>'
+        '<p id="screen-hint" class="small" hidden>Turn your phone sideways for a bigger screen.</p>'
+    )
 
 
 def screen_block(keeper_id: str, ticket: str) -> str:
@@ -354,6 +422,7 @@ def screen_block(keeper_id: str, ticket: str) -> str:
         f'data-path="/screen/{html.escape(keeper_id)}/ws" data-ticket="{html.escape(ticket)}" '
         f'data-reasons="{html.escape(reasons, quote=True)}"></div>'
         '<p id="screen-msg" class="notice" role="status">Opening the remote screen...</p>'
-        '<script src="/static/xterm.js"></script><script src="/static/addon-fit.js"></script>'
+        + key_bar()
+        + '<script src="/static/xterm.js"></script><script src="/static/addon-fit.js"></script>'
         '<script src="/static/screen.js"></script>'
     )

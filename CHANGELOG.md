@@ -3,6 +3,15 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.8]
+
+### Added
+- **Buttons for the remote screen on a phone.** Under the remote screen (and the email step's
+  screen) there is a row of buttons: arrows, Enter, Esc, Tab, Backspace, Page Up, Page Down,
+  Help, Redraw and **Keyboard** (opens the phone's own keyboard for typing). The text gets
+  smaller on a narrow screen so the backup program fits, and a hint asks you to turn the phone
+  sideways if it still does not. A normal keyboard and paste work as before.
+
 ## [0.1.7]
 
 ### Changed

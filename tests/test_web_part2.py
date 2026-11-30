@@ -837,3 +837,27 @@ def test_a_ticket_from_another_session_does_not_print(site2):
     log_in(site2)
     reply, text = site2.go("POST", "/kit/print", {"token": site2.token(), "ticket": ticket})
     assert reply.status == 403 and "aaaaaaaa-bbbbbbbb" not in text
+
+
+def test_the_key_bar_is_on_the_screen_pages_only(site2):
+    k = add_keeper(site2)
+    _, page = site2.go("GET", f"/screen/{k.id}")
+    assert 'id="keybar"' in page and page.count('type="button" data-key=') == 13
+    assert 'aria-label="Open the keyboard to type"' in page
+    assert "Turn your phone sideways for a bigger screen." in page
+    assert "onclick" not in page
+    _, home = site2.go("GET", "/")
+    assert 'id="keybar"' not in home
+
+
+def test_the_key_bar_bytes_match_what_the_terminal_sends(site2):
+    _, script = site2.go("GET", "/static/screen.js")
+    assert "var keys=" in script and "%s" not in script
+    assert web_screen.KEYS["up"] == "\x1b[A" and web_screen.KEYS["down"] == "\x1b[B"
+    assert web_screen.KEYS["right"] == "\x1b[C" and web_screen.KEYS["left"] == "\x1b[D"
+    assert web_screen.KEYS["pageup"] == "\x1b[5~" and web_screen.KEYS["pagedown"] == "\x1b[6~"
+    assert web_screen.KEYS["enter"] == "\r" and web_screen.KEYS["esc"] == "\x1b"
+    assert web_screen.KEYS["tab"] == "\t" and web_screen.KEYS["backspace"] == "\x7f"
+    assert web_screen.KEYS["redraw"] == "\x0c"
+    names = {n for n, _, _ in web_screen.KEY_BUTTONS}
+    assert names - {"keyboard"} == set(web_screen.KEYS)

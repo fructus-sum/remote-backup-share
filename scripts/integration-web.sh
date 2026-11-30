@@ -362,6 +362,9 @@ out="$(decrypt_kit masterkey 2>&1)"; [ $? = 0 ] && pass "11h. the kit's master k
 echo "== 12. the remote screen"
 out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Start the scheduled backup now" close)"
 [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 2 ] && grep -q '^WSSTATUS 101' <<<"$out" && pass "12a. the screen opens for Alpha, shows BC's screen, takes a key, closes" || { fail "12a. the screen opens"; printf '%s\n' "$out" | tail -5; }
+out="$(ws "$AID" "expect:Backup Controller" "key:enter" "sleep:2" "key:down" "key:esc" "sleep:1" "send:b" "expect:Start the scheduled backup now" close)"
+[ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 2 ] && pass "12a2. the key bar's Enter, Down and Esc bytes reach BC and its screen reacts" || { fail "12a2. the key bar's bytes reach BC"; printf '%s\n' "$out" | tail -8; }
+sleep 6
 out="$(ws "$AID" --no-cookie)"; grep -q '^WSSTATUS 401' <<<"$out" && pass "12b. without a session the upgrade is refused" || fail "12b. without a session the upgrade is refused"
 out="$(ws "$AID" --origin http://evil.example)"; grep -q '^WSSTATUS 403' <<<"$out" && pass "12c. with a foreign Origin the upgrade is refused" || fail "12c. with a foreign Origin the upgrade is refused"
 out="$(ws "$AID" close)"; T="$(printf '%s\n' "$out" | sed -n 's/^TICKET //p')"

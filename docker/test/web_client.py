@@ -137,11 +137,19 @@ def ws_main(base, jar, keeper, rest) -> int:
         return plain.decode("utf-8", "replace")
 
     alive = True
+    key_map = {}
     for step in steps:
         kind, _, arg = step.partition(":")
         if kind == "send":
             raw = arg.replace("\\e", "\\x1b").encode().decode("unicode_escape").encode("latin-1")
             sock.sendall(frame(2, raw))
+        elif kind == "key":  # the bytes the key bar's button sends, read from the served script
+            if not key_map:
+                conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)
+                conn.request("GET", "/static/screen.js", headers={"Cookie": cookie})
+                script = conn.getresponse().read().decode("utf-8")
+                key_map.update(json.loads(re.search(r"var keys=(\{.*?\});", script)[1]))
+            sock.sendall(frame(2, key_map[arg].encode()))
         elif kind == "sleep":
             end = time.time() + float(arg)
             while time.time() < end and alive:
