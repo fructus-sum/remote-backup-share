@@ -207,6 +207,18 @@ Pull the new images and start the containers again, for example `docker compose 
 containers with a restart policy (`restart: unless-stopped`, as above). What changed in each
 version is in the [changelog](CHANGELOG.md).
 
+Every image comes with three kinds of tag:
+
+- `latest` is always the newest release.
+- `0.1` is the newest release of that line (it only gets fixes).
+- `0.1.2` is exactly that release and never changes.
+
+To stay on one version, put it in the image name, for example
+`ghcr.io/fructus-sum/rbs-sender:0.1.2` and `ghcr.io/fructus-sum/rbs-keeper:0.1.2`, then pull and
+start the containers again. To see which version is running, look at the first line of the log
+(`docker logs <container name>`), at the bottom of the Sender's web page, or run
+`docker exec <container name> rbs-sender --version` (`rbs-keeper --version` on the Keeper).
+
 ## Security notes
 
 - Your friend's Keeper holds only encrypted data. File names and contents are scrambled, and the

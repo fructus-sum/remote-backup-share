@@ -52,5 +52,10 @@ ENV PYTHONUNBUFFERED=1 \
 EXPOSE 8080
 VOLUME ["/data", "/appdata"]
 HEALTHCHECK --interval=60s --timeout=10s CMD ["rbs-sender", "health"]
+# Which release this image is. The build scripts fill these in.
+ARG VERSION=unknown
+ARG REVISION=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["tini", "--", "rbs-sender"]

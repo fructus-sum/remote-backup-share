@@ -15,6 +15,7 @@ from pathlib import Path
 from rbs import state as st
 from rbs.keeper import render
 from rbs.proc import run, wg_interface_create
+from rbs.version import banner
 
 NOT_PAIRED = (
     "This Keeper is not paired yet. Add the pairing code from your friend's Sender "
@@ -258,6 +259,7 @@ def hold_until_email_confirmed(
 
 
 def start(directory: Path) -> int:
+    print(banner(), flush=True)
     code = os.environ.get("RBS_PAIRING_CODE", "").strip()
     if code:
         from rbs.keeper import pairing
@@ -294,6 +296,9 @@ def start(directory: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--version"]:
+        print(banner())
+        return 0
     directory = Path(os.environ.get("RBS_STATE_DIR", str(st.DEFAULT_DIR)))
     try:
         if args == ["keep-endpoint"]:

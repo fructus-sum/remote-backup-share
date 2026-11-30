@@ -8,4 +8,5 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR"
 source "$REPO_DIR/scripts/build-lib.sh"
 parse_arch "$@"
-docker build --platform "linux/$ARCH" -f docker/sender/Dockerfile -t "rbs-sender:$TAG" .
+version_args
+docker build "${VERSION_ARGS[@]}" --platform "linux/$ARCH" -f docker/sender/Dockerfile -t "rbs-sender:$TAG" .

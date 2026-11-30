@@ -34,5 +34,10 @@ RUN pip install --no-cache-dir /src && rm -rf /src
 ENV PYTHONUNBUFFERED=1
 VOLUME ["/etc/backup-controller", "/var/lib/backup-controller", "/var/log/backup-controller", \
         "/backups", "/var/lib/rbs"]
+# Which release this image is. The build scripts fill these in.
+ARG VERSION=unknown
+ARG REVISION=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["tini", "--", "rbs-keeper"]

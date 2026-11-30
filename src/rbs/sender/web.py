@@ -38,6 +38,7 @@ from rbs.sender import (
     web_status,
     web_stops,
 )
+from rbs.version import banner as version_text
 
 MAX_BODY = 4096
 PORT = render.WEB_PORT
@@ -109,6 +110,7 @@ white-space:pre-wrap;overflow-wrap:anywhere}
 code{font-family:"Courier New",monospace}
 .page2{break-before:page;page-break-before:always}
 .bar{margin:0 0 1rem}
+footer{margin:2rem 0 0;font-size:10pt}
 button,.btn{font:inherit;padding:.4rem .9rem;border:1px solid #000;background:#fff;color:#000;
 text-decoration:none;cursor:pointer;display:inline-block}
 @media print{.noprint{display:none}main{max-width:none;padding:0}}
@@ -145,7 +147,8 @@ def layout(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{head}<title>{esc(title)}</title><style>{CSS}</style></head><body><main>"
-        f"<header><h1>{esc(title)}</h1>{out}</header>{banner}{body}</main></body></html>"
+        f"<header><h1>{esc(title)}</h1>{out}</header>{banner}{body}"
+        f"<footer>{esc(version_text())}</footer></main></body></html>"
     )
 
 

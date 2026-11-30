@@ -8,7 +8,8 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR"
 source "$REPO_DIR/scripts/build-lib.sh"
 parse_arch "$@"
+version_args
 if ! ls vendor/backup_controller-*.whl >/dev/null 2>&1; then
   scripts/fetch-bc.sh
 fi
-docker build --platform "linux/$ARCH" -f docker/keeper/Dockerfile -t "rbs-keeper:$TAG" .
+docker build "${VERSION_ARGS[@]}" --platform "linux/$ARCH" -f docker/keeper/Dockerfile -t "rbs-keeper:$TAG" .

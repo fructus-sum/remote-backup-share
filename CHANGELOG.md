@@ -3,6 +3,17 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.2]
+
+### Added
+- Every image and every running container now says which version it is. The Sender and the
+  Keeper print it as the first line of their log, `rbs-sender --version` and `rbs-keeper
+  --version` print it, and the Sender's web page shows it small at the bottom of every page,
+  including the login page.
+- Images carry their version and the commit they were built from as labels.
+- Releases are made by one script, `scripts/release.sh`, so each release has its own version tag
+  (for example `0.1.2` and `0.1`) as well as `latest`, and a GitHub release with these notes.
+
 ## [0.1.1]
 
 ### Added

@@ -30,6 +30,7 @@ from rbs import proc
 from rbs import state as st
 from rbs.proc import run
 from rbs.sender import pairing, render, store, web, web_auth, web_status, web_stops
+from rbs.version import banner
 
 CONF_NAME = "gocryptfs.conf"
 PASS_NAME = "gocryptfs.pass"
@@ -468,6 +469,7 @@ def start_web(directory: Path, net: store.Network, stop: threading.Event) -> Non
 
 
 def start() -> int:
+    print(banner(), flush=True)
     net, directory = settings()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     Path("/run/rbs").mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -582,6 +584,7 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="rbs-sender")
+    parser.add_argument("--version", action="version", version=banner())
     sub = parser.add_subparsers(dest="cmd")
     sub.add_parser("start")
     sub.add_parser("reload")

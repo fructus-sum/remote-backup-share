@@ -151,6 +151,29 @@ Commands on the Sender (it needs `SENDER_ENDPOINT`):
       docker exec sender rbs-sender keeper add "Sam" --out /tmp/sam.tar --remote-screen-key "ssh-ed25519 AAAA..."
       docker cp sender:/tmp/sam.tar . && tar -xf sam.tar -C <the Keeper's /var/lib/rbs volume>
 
+### Versions and releases
+
+The version is written once, in `pyproject.toml`. The code reads it from the installed package
+(`rbs.version`), and the build scripts pass it to the images as the
+`org.opencontainers.image.version` label (local builds add `-dev`) next to the
+`org.opencontainers.image.revision` label (the git commit).
+
+To cut a release:
+
+1. On a branch, set the version in `pyproject.toml` and add a `## [x.y.z]` section to
+   `CHANGELOG.md`. Merge it to `main` and push `main`.
+2. On `main`, equal to `origin/main` with a clean tree, run `scripts/release.sh x.y.z --dry-run`
+   to see every step, then `scripts/release.sh x.y.z`.
+
+The script refuses unless the tree is clean, you are on `main`, `main` equals `origin/main`,
+`pyproject.toml` has that version, the changelog has a section for it and the tag `vx.y.z` does
+not exist. Older tags are never needed. It then runs `scripts/check-all.sh --arm64` (skip with
+`--skip-checks`; it prints a loud warning), asks you to type `yes`, and only then makes the
+annotated tag, builds amd64 and arm64 of both images, pushes `x.y.z-amd64` and `x.y.z-arm64`,
+joins them as `x.y.z`, `x.y` and `latest`, pushes the tag, creates the GitHub release with the
+changelog text and logs out of the registry. It signs in with the GitHub CLI's token, which needs
+the package write permission.
+
 ### Not published and not to be forwarded
 
 The Sender's web page is port 8080 and its pairing service is port 7480 (tunnel only). Neither
