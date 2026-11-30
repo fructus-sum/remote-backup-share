@@ -3,6 +3,16 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.9]
+
+### Added
+- **An upload speed limit on the Sender.** `MAX_TRANSFER_SPEED_MBPS` now works on the Sender too:
+  the most upload speed all backups to all Keepers may use together, in megabits per second, so a
+  big first backup does not swamp your own internet. Empty or 0 means no limit. The log says
+  "Uploads to Keepers are limited to N Mbit/s in total." or "Uploads to Keepers are not
+  speed-limited." The limit is put back whenever the tunnel is set up again. If a Keeper has a
+  limit too, the lower one applies. The Keeper's own limit works as before.
+
 ## [0.1.8]
 
 ### Added

@@ -15,6 +15,22 @@ PAIRING_PORT = 7480
 WEB_PORT = 8080  # the web page, reachable from the home network only (never from the tunnel)
 
 
+def upload_limit_commands(mbps: int | None) -> list[list[str]]:
+    """The `tc` lines for wg0. The first clears any old cap (it may fail when there is none);
+    the second shapes everything the Sender sends into the tunnel to `mbps`: it queues what is
+    too fast instead of dropping it. The burst is about 250 ms of data (at least 32 KB)."""
+    commands = [["tc", "qdisc", "del", "dev", WG_INTERFACE, "root"]]
+    if mbps:
+        burst = max(32768, mbps * 31250)
+        commands.append(
+            [
+                *("tc", "qdisc", "add", "dev", WG_INTERFACE, "root", "tbf"),
+                *("rate", f"{mbps}mbit", "burst", str(burst), "latency", "400ms"),
+            ]
+        )
+    return commands
+
+
 def render_wg_conf(
     private_key: str,
     net: Network,

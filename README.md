@@ -65,6 +65,10 @@ services:
       SENDER_ENDPOINT: "backup.example.org:51820"
       # First start only. At least 10 characters. Remove this line after the first start.
       SENDER_PASSWORD: "choose-a-long-password"
+      # Most upload speed for all backups together, in megabits per second (like your broadband
+      # upload speed), e.g. 10. Empty means no limit. Change it and restart the container to try
+      # another value.
+      MAX_TRANSFER_SPEED_MBPS: ""
     volumes:
       - /path/to/your/files:/data:ro
       - /path/to/rbs-sender-settings:/appdata
@@ -170,6 +174,7 @@ Set these as environment variables (or the matching fields in the Unraid templat
 | `SENDER_ENDPOINT` | The public name and port your Keepers connect to, such as `backup.example.org:51820`. Needed to add a Keeper. | none | no |
 | `SENDER_PASSWORD` | The web page password, at least 10 characters. Remove it after the first start. | none | yes |
 | `SENDER_SUBNET` | The private network used inside the tunnel. Change it only if it clashes with yours. | `10.254.0.0/24` | no |
+| `MAX_TRANSFER_SPEED_MBPS` | The most upload speed all backups to your Keepers may use together, in megabits per second. Empty means no limit. Restart to change it. | no limit | no |
 | `TZ` | Your time zone, for example `Europe/Berlin`. | `Europe/London` | no |
 
 ### Keeper
@@ -330,7 +335,9 @@ For those, do one of these:
 - **The pairing code does not work:** it works once and expires after 24 hours. Make a new one.
 - **"Waiting for you to set up email":** use "Set up email" on the Keeper's row.
 - **The Sender does not start on Debian or Ubuntu:** remove the `#` marks on the AppArmor lines.
-- **Backups are too fast or too slow for the connection:** set `MAX_TRANSFER_SPEED_MBPS` on the Keeper.
+- **Backups are too fast or too slow for the connection:** set `MAX_TRANSFER_SPEED_MBPS` on the Keeper
+  (limits what arrives) or on the Sender (limits what all backups upload together, so your own
+  internet stays usable). If both are set, the lower one applies.
 - **A Keeper shows "Can't reach this Keeper":** check that your friend's Keeper is running and online.
 - The container's log (`docker logs rbs-sender` or `docker logs rbs-keeper`) says what is wrong, in plain words.
 

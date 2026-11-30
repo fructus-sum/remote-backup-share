@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from rbs import proc
+from rbs import proc, speed
 from rbs import state as st
 from rbs.proc import run
 from rbs.sender import (
@@ -342,12 +342,27 @@ def wireguard_alive(runner: Callable = subprocess.run) -> bool:
     return runner(["wg", "show", "wg0"], capture_output=True, check=False).returncode == 0
 
 
+def apply_upload_limit(mbps: int | None, runner: Callable = run) -> None:
+    """Clear any old cap on wg0, then cap everything sent to the Keepers at `mbps` in total
+    (None: no cap). If the host cannot do it, say so and carry on."""
+    speed.apply_limit(
+        mbps,
+        render.upload_limit_commands(mbps),
+        runner,
+        log,
+        limited="Uploads to Keepers are limited to {mbps} Mbit/s in total.",
+        unlimited="Uploads to Keepers are not speed-limited.",
+        failed="The upload limit could not be set on this system, so backups upload at full speed.",
+    )
+
+
 def restart_wireguard(directory: Path, net: store.Network, runner: Callable = run) -> None:
     """The built-in WireGuard has died: clear what it left, start it again and put the tunnel,
     its address and all Keepers back (their last addresses are in the settings)."""
     runner(["ip", "link", "del", "wg0"], check=False)
     proc.WG_SOCKET.unlink(missing_ok=True)
     wireguard_up(directory, net, True)
+    apply_upload_limit(speed.parse_speed(os.environ.get(speed.SETTING)), runner)
     apply_keepers(directory, net, reload_samba=False)
 
 
@@ -646,6 +661,7 @@ class Starter:
 
 def start() -> int:
     print(banner(), flush=True)
+    upload = speed.parse_speed(os.environ.get(speed.SETTING))
     net, directory = settings()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     Path("/run/rbs").mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -663,6 +679,7 @@ def start() -> int:
         starter.prepare()
     mode = wireguard_up(directory, net, os.environ.get("RBS_WG_USERSPACE") == "1")
     log(f"The private tunnel is up ({mode}).")
+    apply_upload_limit(upload)
     apply_keepers(directory, net, reload_samba=False)
     if not waiting:
         starter.share()

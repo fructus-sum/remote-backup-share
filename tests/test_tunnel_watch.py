@@ -254,5 +254,11 @@ def test_the_sender_starts_a_dead_builtin_wireguard_again(monkeypatch, tmp_path)
         "apply_keepers",
         lambda d, n, reload_samba: calls.append(("apply", reload_samba)),
     )
+    monkeypatch.delenv("MAX_TRANSFER_SPEED_MBPS", raising=False)
     sender_start.restart_wireguard(tmp_path, None, lambda cmd, check=True: calls.append(cmd) or 0)
-    assert calls == [["ip", "link", "del", "wg0"], ("up", True), ("apply", False)]
+    assert calls == [
+        ["ip", "link", "del", "wg0"],
+        ("up", True),
+        ["tc", "qdisc", "del", "dev", "wg0", "root"],
+        ("apply", False),
+    ]

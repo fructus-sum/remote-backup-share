@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from rbs import proc
+from rbs import proc, speed
 from rbs import state as st
 from rbs.keeper import render, watch
 from rbs.proc import run, wg_interface_create
@@ -138,19 +138,15 @@ def apply_firewall(state: st.KeeperState, runner: Callable = run, pairing: bool 
 def apply_speed_limit(mbps: int | None, runner: Callable = run) -> None:
     """Clear any old cap on wg0, then cap incoming traffic at `mbps` (None: no cap). If the
     host cannot do it, say so and carry on: backups never stop because of this."""
-    commands = render.speed_limit_commands(mbps)
-    runner(commands[0], check=False)
-    try:
-        for command in commands[1:]:
-            runner(command)
-    except (st.StateError, OSError):
-        runner(commands[0], check=False)
-        log("The speed limit could not be set on this system, so backups run at full speed.")
-        return
-    if mbps:
-        log(f"Incoming backups are limited to {mbps} Mbit/s.")
-    else:
-        log("Incoming backups are not speed-limited.")
+    speed.apply_limit(
+        mbps,
+        render.speed_limit_commands(mbps),
+        runner,
+        log,
+        limited="Incoming backups are limited to {mbps} Mbit/s.",
+        unlimited="Incoming backups are not speed-limited.",
+        failed="The speed limit could not be set on this system, so backups run at full speed.",
+    )
 
 
 MOUNT_MODE = "mount-mode"

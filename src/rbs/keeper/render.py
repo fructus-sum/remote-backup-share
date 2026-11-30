@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+from rbs.speed import parse_speed  # noqa: F401  (the Keeper's setting, shared with the Sender)
 from rbs.state import KeeperState, StateError
 
 WG_INTERFACE = "wg0"
@@ -33,19 +34,6 @@ def parse_limit(value: str | None) -> str:
             "or empty for no limit."
         )
     return f"{int(text)}GB"
-
-
-def parse_speed(value: str | None) -> int | None:
-    """The most megabits per second for incoming backups, or None for no limit."""
-    text = (value or "").strip()
-    if not text:
-        return None
-    if not text.isascii() or not text.isdigit() or int(text) > 10000:
-        raise StateError(
-            "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, "
-            "such as 20, or empty for no limit."
-        )
-    return int(text) or None
 
 
 def speed_limit_commands(mbps: int | None) -> list[list[str]]:

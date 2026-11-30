@@ -49,6 +49,10 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   `scripts/integration-port.sh` (about 1 minute). The Sender's port 51820 is published as 51999 on the
   test network's own address only (never `0.0.0.0`), `SENDER_ENDPOINT` uses 51999, and a Keeper
   pairs and makes one backup through it.
+- Test the Sender's upload speed limit: `scripts/integration-upload.sh` (about 5 minutes). One
+  Sender and one Keeper: the limit on the tunnel, a 20 MB copy at 8 Mbit/s, a restart with another
+  value or none, a bad value, the lower of the two sides' limits winning, and the limit coming back
+  after the built-in WireGuard is started again.
 - Test getting files back (`rbs-sender restore`): `scripts/integration-restore.sh`. One Sender with
   awkward file names, one Keeper, one backup; then each kit form, the refusals, and the restore
   guide's Linux options on a copy of one dated folder (about 10 minutes, needs about 500 MB).

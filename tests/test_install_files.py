@@ -92,7 +92,12 @@ def test_the_sender_example_has_what_the_sender_needs():
     assert set(svc["cap_add"]) == {"NET_ADMIN", "SYS_ADMIN"}
     assert set(svc["devices"]) == {"/dev/fuse:/dev/fuse", "/dev/net/tun:/dev/net/tun"}
     assert "51820:51820/udp" in svc["ports"] and "8080:8080" in svc["ports"]
-    assert set(svc["environment"]) == {"TZ", "SENDER_ENDPOINT", "SENDER_PASSWORD"}
+    assert set(svc["environment"]) == {
+        "TZ",
+        "SENDER_ENDPOINT",
+        "SENDER_PASSWORD",
+        "MAX_TRANSFER_SPEED_MBPS",
+    }
     assert "/path/to/your/files:/data:ro" in svc["volumes"]
     assert any(v.endswith(":/appdata") for v in svc["volumes"])
     assert svc["restart"] == "unless-stopped"
