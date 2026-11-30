@@ -73,6 +73,40 @@ def test_new_password_ends_sessions_and_clears_the_lock(app, clock, auth):
     assert auth.attempt("another long password").kind == "ok"
 
 
+def test_setting_does_not_undo_a_change_and_a_new_one_resets(app, clock, auth):
+    assert auth.change_password(PASSWORD, "changed on the page").kind == "ok"
+    again = web_auth.Auth(app, now=clock)  # a restart with the old setting still there
+    assert again.apply_env_password(PASSWORD) == "unchanged"
+    assert again.attempt("changed on the page").kind == "ok"
+    assert again.attempt(PASSWORD).kind == "wrong"
+    assert again.apply_env_password("a different setting") == "saved"
+    assert again.attempt("a different setting").kind == "ok"
+    assert again.apply_env_password("a different setting") == "unchanged"
+    assert "a different setting" not in (app / "web" / "applied.json").read_text()
+
+
+def test_install_from_before_the_record_existed(app, clock):
+    a = web_auth.Auth(app, now=clock)
+    a._store_hash("password.json", PASSWORD)  # saved by an older version, no applied.json
+    assert not (app / "web" / "applied.json").exists()
+    assert a.apply_env_password(PASSWORD) == "unchanged"
+    assert (app / "web" / "applied.json").exists()
+    assert a.apply_env_password("another long password") == "saved"
+
+
+def test_change_password_ends_all_sessions_and_counts_wrong_tries(app, clock, auth):
+    one, two = auth.attempt(PASSWORD).token, auth.attempt(PASSWORD).token
+    for _ in range(4):
+        assert auth.change_password("wrong", "new password here").kind == "wrong"
+    assert auth.change_password("wrong", "new password here").kind == "locked"
+    assert auth.change_password(PASSWORD, "new password here").kind == "locked"
+    clock.t += 15 * 60 + 1
+    assert auth.change_password(PASSWORD, "new password here").kind == "ok"
+    assert auth.session(one) is None and auth.session(two) is None
+    assert auth.attempt(PASSWORD).kind == "wrong"
+    assert auth.attempt("new password here").kind == "ok"
+
+
 def test_too_short_password_is_not_stored(app, clock):
     a = web_auth.Auth(app, now=clock)
     assert a.apply_env_password("short") == "too_short"
@@ -506,3 +540,44 @@ def test_web_port_is_open_off_the_tunnel_only():
     text = render.render_nft(NET, [])
     assert 'iifname != "wg0" tcp dport 8080 accept' in text
     assert "8080" not in text.replace('iifname != "wg0" tcp dport 8080 accept', "")
+
+
+def test_change_password_page(site):
+    log_in(site)
+    _, home = site.go("GET", "/")
+    assert 'href="/password"' in home and "Change password" in home
+    token = site.token("/password")
+    assert 'name="current"' in site.go("GET", "/password")[1]
+
+    def change(current, new, again):
+        return site.go(
+            "POST", "/password",
+            {"token": token, "current": current, "new": new, "again": again},
+        )  # fmt: skip
+
+    cases = [
+        (PASSWORD, "short", "short", 400, "at least 10 characters"),
+        (PASSWORD, "new password here", "other password here", 400, "not the same"),
+        (PASSWORD, PASSWORD, PASSWORD, 400, "must be different"),
+        ("wrong", "new password here", "new password here", 401, "current password is not right"),
+    ]
+    for current, new, again, status, text in cases:
+        reply, page = change(current, new, again)
+        assert reply.status == status and text in page
+        assert PASSWORD not in page and "new password here" not in page
+    reply, page = change(PASSWORD, "new password here", "new password here")
+    assert reply.status == 200
+    assert "Your password has been changed. Log in with the new one." in page
+    assert 'name="password"' in page and not site.cookie
+    assert "Log in" in site.go("GET", "/")[1]
+    assert site.go("POST", "/login", {"password": PASSWORD})[0].status == 401
+    assert site.go("POST", "/login", {"password": "new password here"})[0].status == 303
+
+
+def test_change_password_wrong_current_locks_after_five(site):
+    log_in(site)
+    token = site.token("/password")
+    form = {"token": token, "current": "wrong", "new": "new password here",
+            "again": "new password here"}  # fmt: skip
+    statuses = [site.go("POST", "/password", form)[0].status for _ in range(5)]
+    assert statuses == [401, 401, 401, 401, 429]

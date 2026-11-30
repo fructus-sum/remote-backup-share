@@ -86,8 +86,8 @@ class Auth:
     def has_password(self) -> bool:
         return bool(self._read("password.json").get("hash"))
 
-    def _matches(self, password: str) -> bool:
-        saved = self._read("password.json")
+    def _matches(self, password: str, name: str = "password.json") -> bool:
+        saved = self._read(name)
         try:
             salt = bytes.fromhex(saved["salt"])
             want = bytes.fromhex(saved["hash"])
@@ -96,30 +96,54 @@ class Auth:
             return False
         return hmac.compare_digest(want, got)
 
+    def _store_hash(self, name: str, password: str) -> None:
+        salt = secrets.token_bytes(16)
+        self._write(
+            name,
+            {
+                "format": 1,
+                **_SCRYPT,
+                "salt": salt.hex(),
+                "hash": _hash(password, salt, **_SCRYPT).hex(),
+            },
+        )
+
+    def _replace(self, password: str) -> None:
+        """Save a new password; end every session and clear the lock-out."""
+        self._store_hash("password.json", password)
+        self._write("sessions.json", {})
+        self._write("lockout.json", {"fails": 0, "locked_until": 0})
+
     def apply_env_password(self, password: str | None) -> str:
-        """Use the password from the container settings at start. Returns "none" (not set),
-        "too_short" (not saved), "unchanged" (it matches the saved one) or "saved" (new hash
-        saved, every session ended and the lock-out cleared)."""
+        """Use the password from the container settings at start, only when its value is new
+        (a hash of the last applied value is kept in `applied.json`, so a password changed on
+        the page is not undone by a setting that is still there). Returns "none" (not set),
+        "too_short" (not saved), "unchanged" (nothing to do) or "saved" (new hash saved, every
+        session ended and the lock-out cleared)."""
         if not password:
             return "none"
         if len(password) < MIN_LENGTH:
             return "too_short"
         with self._mutex:
-            if self.has_password() and self._matches(password):
-                return "unchanged"
-            salt = secrets.token_bytes(16)
-            self._write(
-                "password.json",
-                {
-                    "format": 1,
-                    **_SCRYPT,
-                    "salt": salt.hex(),
-                    "hash": _hash(password, salt, **_SCRYPT).hex(),
-                },
-            )
-            self._write("sessions.json", {})
-            self._write("lockout.json", {"fails": 0, "locked_until": 0})
+            if self.has_password():
+                if self._matches(password, "applied.json"):
+                    return "unchanged"
+                if self._matches(password):  # an install from before this record existed
+                    self._store_hash("applied.json", password)
+                    return "unchanged"
+            self._replace(password)
+            self._store_hash("applied.json", password)
         return "saved"
+
+    def change_password(self, current: str, new: str) -> Attempt:
+        """Change the password from the web page. The current one is checked first (a wrong one
+        counts towards the lock-out). On success the new hash is saved and every session ends,
+        this one too (kind "ok"); the setting's record is left alone."""
+        result = self.attempt(current, new_session=False)
+        if result.kind == "ok":
+            with self._mutex:
+                self._replace(new)
+        return result
 
     # --- sign in and the lock-out -------------------------------------------------------------
 

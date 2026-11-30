@@ -3,6 +3,17 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.3]
+
+### Added
+- You can change the web page password on the page itself: **Change password** on the home page.
+  It asks for the current password, then the new one twice, and logs everyone out.
+
+### Changed
+- `SENDER_PASSWORD` is now used only when its value is new. A password changed on the page is no
+  longer put back at the next start while the setting is still there. Setting a different value
+  still resets the password, which is the way back in if it is forgotten.
+
 ## [0.1.2]
 
 ### Added

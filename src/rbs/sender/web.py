@@ -53,6 +53,7 @@ TOO_SHORT = (
     "The password in SENDER_PASSWORD is too short, so it was not saved. Use at least "
     "10 characters and restart the container."
 )
+PASSWORD_CHANGED = "Your password has been changed. Log in with the new one."
 ENV_NOTICE = "Remove the password from the container settings and restart. It has been saved."
 DONE = {
     "removed": "The Keeper was removed.",
@@ -168,6 +169,31 @@ def login_page(
     return layout("Remote Backup Share", body)
 
 
+def password_page(csrf: str, notices: list[str], message: str = "", *, can_try: bool = True) -> str:
+    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+    if can_try:
+        body += (
+            '<form method="post" action="/password">'
+            '<label for="c">Current password</label>'
+            '<input id="c" type="password" name="current" autocomplete="current-password" '
+            'maxlength="500" required autofocus>'
+            '<label for="n">New password</label>'
+            '<input id="n" type="password" name="new" autocomplete="new-password" '
+            'maxlength="500" required>'
+            '<label for="m">New password again</label>'
+            '<input id="m" type="password" name="again" autocomplete="new-password" '
+            'maxlength="500" required>'
+            f'<p class="small">At least {web_auth.MIN_LENGTH} characters. You will be logged '
+            "out everywhere and log in again with the new password.</p>"
+            f'<input type="hidden" name="token" value="{esc(csrf)}">'
+            '<p><button class="primary">Change password</button> '
+            '<a class="btn" href="/">Back</a></p></form>'
+        )
+    else:
+        body += '<p><a class="btn" href="/">Back</a></p>'
+    return layout("Change password", body, csrf=csrf, notices=notices)
+
+
 def error_page(message: str, csrf: str | None = None) -> str:
     return layout(
         "Something went wrong",
@@ -248,7 +274,8 @@ def home_page(
     body += '<p><a class="btn primary" href="/add">Add a Keeper</a></p>'
     body += (
         '<p><a class="btn" href="/kit">Recovery kit</a> '
-        '<a class="btn" href="/restore-help">Getting files back</a></p>'
+        '<a class="btn" href="/restore-help">Getting files back</a> '
+        '<a class="btn" href="/password">Change password</a></p>'
     )
     return layout(
         "Your Keepers",
@@ -794,6 +821,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             match = re.fullmatch(r"/(screen|stops|email)/([0-9a-f]{6})", path)
             if match:
                 return self._keeper_page(match[1], match[2], csrf)
+            if path == "/password":
+                return self._send(200, password_page(csrf, ctx.notices()))
             if path == "/kit":
                 return self._send(200, kit_ask_page(csrf, ctx.notices()))
             if path == "/add":
@@ -886,6 +915,34 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             )  # fmt: skip
             self._send(200, page)
 
+        def _password(self, form: dict[str, str], csrf: str) -> None:
+            current, new, again = (form.get(k, "") for k in ("current", "new", "again"))
+            if max(len(current), len(new), len(again)) > 500:
+                return self._send(400, error_page("That request was not understood.", csrf))
+
+            def refuse(message: str, status: int = 400) -> None:
+                self._send(status, password_page(csrf, ctx.notices(), message))
+
+            if len(new) < web_auth.MIN_LENGTH:
+                return refuse(
+                    f"The new password must have at least {web_auth.MIN_LENGTH} characters."
+                )
+            if new != again:
+                return refuse("The two new passwords are not the same.")
+            if new == current:
+                return refuse("The new password must be different from the current one.")
+            result = ctx.auth.change_password(current, new)
+            if result.kind == "locked":
+                page = password_page(csrf, ctx.notices(), lock_message(result.until), can_try=False)
+                return self._send(429, page)
+            if result.kind != "ok":
+                return refuse("The current password is not right.", 401)
+            self._send(
+                200,
+                login_page(PASSWORD_CHANGED, ctx.problems()),
+                cookie=self._cookie("", end=True),
+            )
+
         def _kit_print(self, form: dict[str, str], csrf: str) -> None:
             """The print view: only with the one-time ticket the kit page gave out, which exists
             only after the password was typed again. Never cached."""
@@ -901,6 +958,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
         def _post(self, path: str, form: dict[str, str], token: str, csrf: str) -> None:
             if path == "/kit":
                 return self._kit(form, csrf)
+            if path == "/password":
+                return self._password(form, csrf)
             if path == "/kit/print":
                 return self._kit_print(form, csrf)
             if path == "/kit/saved":

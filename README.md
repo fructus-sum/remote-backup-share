@@ -73,6 +73,7 @@ services:
 - **Router:** forward the WireGuard port (UDP) to this machine. Do not forward the web page.
 - **Web page:** open `http://<your machine>:8080` and log in with `SENDER_PASSWORD`. After the
   first start, remove `SENDER_PASSWORD` and start the container again (the page reminds you).
+  You can change the password later on the page (**Change password**).
 - **Keep `/appdata`:** it holds the keys and the recovery kit's secrets. Back it up, but not into
   the folder that is being backed up.
 - **Changing the Sender's address or its WireGuard port later** (`SENDER_ENDPOINT`) means every
@@ -189,6 +190,9 @@ Open it on your home network only (it uses plain HTTP, and a Keeper cannot reach
   minutes without typing.
 - **See the files:** when a Keeper has stopped a backup for safety, this lists the file names
   involved so you can see what changed.
+- **Change password:** asks for the current password and the new one twice (at least 10
+  characters), then logs everyone out. If you forget the password, set a different
+  `SENDER_PASSWORD` and restart the container. A value already used is not applied again.
 - **Recovery kit:** download or print the kit. It asks for your password again.
 - **Getting files back:** the restore guide, open without a login.
 - If a Keeper has not answered for more than 2 days, the home page says so. Nothing is emailed.

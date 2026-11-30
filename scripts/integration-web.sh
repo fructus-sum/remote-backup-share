@@ -410,6 +410,31 @@ login "$PW2"
 [ "$W_STATUS" = 303 ] && pass "7g. the new password works" || fail "7g. the new password works ($W_STATUS)"
 docker logs "$SENDER" 2>&1 | grep -q -e "$PW1" -e "$PW2" && fail "7h. no password is in the log" || pass "7h. no password is in the log"
 
+# --- 13. change the password on the page ------------------------------------------------------
+
+echo "== 13. change the password on the page"
+PW3="third test password"
+start_sender -e "SENDER_PASSWORD=$PW2"
+rm -f "$JAR"; login "$PW2"
+cp "$JAR" "$OLDJAR"
+web POST /password "current=$PW2" "new=$PW3" "again=$PW3" --token-from /password
+[ "$W_STATUS" = 200 ] && has "Your password has been changed. Log in with the new one." && has 'name="password"' && pass "13a. the password is changed on the page" || fail "13a. the password is changed on the page ($W_STATUS)"
+cp "$OLDJAR" "$JAR"; web GET /
+has 'name="password"' && ! has "Your Keepers" && pass "13b. the old session is refused" || fail "13b. the old session is refused"
+rm -f "$JAR"; login "$PW2"
+[ "$W_STATUS" = 401 ] && pass "13c. the old password is refused" || fail "13c. the old password is refused ($W_STATUS)"
+login "$PW3"
+[ "$W_STATUS" = 303 ] && pass "13d. the new password works" || fail "13d. the new password works ($W_STATUS)"
+start_sender -e "SENDER_PASSWORD=$PW2"
+rm -f "$JAR"; login "$PW2"
+[ "$W_STATUS" = 401 ] && login "$PW3"
+[ "$W_STATUS" = 303 ] && pass "13e. a restart with the old SENDER_PASSWORD keeps the new password" || fail "13e. a restart keeps the new password ($W_STATUS)"
+start_sender -e "SENDER_PASSWORD=$PW1"
+rm -f "$JAR"; login "$PW3"
+[ "$W_STATUS" = 401 ] && login "$PW1"
+[ "$W_STATUS" = 303 ] && pass "13f. a different SENDER_PASSWORD resets the password" || fail "13f. a different SENDER_PASSWORD resets it ($W_STATUS)"
+docker logs "$SENDER" 2>&1 | grep -q -e "$PW1" -e "$PW2" -e "$PW3" && fail "13g. no password is in the log" || pass "13g. no password is in the log"
+
 echo
 echo "TOTAL: $PASSES passed, $FAILS failed"
 [ "$FAILS" = 0 ]
