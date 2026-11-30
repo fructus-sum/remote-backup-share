@@ -132,7 +132,7 @@ def test_the_readme_says_what_a_changed_address_or_port_costs():
     flat = re.sub(r"\s+", " ", README)
     assert "every Keeper has to be paired again" in flat
     assert "templates/unraid/rbs-sender.xml" in README or "rbs-sender.xml" in README
-    assert "UGREEN" in README and "docs/restore.md" in README
+    assert "docs/restore.md" in README
 
 
 @pytest.mark.parametrize("name", ["rbs-sender", "rbs-keeper"])

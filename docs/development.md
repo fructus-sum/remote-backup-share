@@ -1,0 +1,156 @@
+# Development notes
+
+For people changing the code. The user guide is the [README](../README.md).
+
+## Setting up and checking
+
+You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Controller).
+
+- Set up: `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
+- Checks: `.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest`
+- Build the Keeper image (Backup Controller v0.5.0, as `rbs-keeper:dev`): `scripts/build-keeper.sh`
+- Test the Keeper end to end against a stand-in Sender: `scripts/integration-keeper.sh`.
+  It starts short-lived containers, needs `NET_ADMIN` and the right to mount shares, and removes
+  everything when it ends.
+- Test pairing (real Sender, real Keepers, one-time codes, forced failures and roll-backs):
+  `scripts/integration-pairing.sh`. `scripts/integration-sender.sh` pairs its Keepers the same way.
+- Test the Sender's web page (password, lock-out, Add, Cancel, Remove, the Keeper list, the
+  recovery kit, the email step, the remote screen, safety-stop names, the silent notice):
+  `scripts/integration-web.sh` (about 20 minutes; one Sender and up to two Keepers). The three
+  integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
+- Build the Sender image (as `rbs-sender:dev`): `scripts/build-sender.sh`. gocryptfs 2.7.0 is built
+  from its official source release (pinned by checksum, with its Go dependencies included, so the
+  build needs no network after the download) in a pinned Go image on the build machine, static and
+  without OpenSSL, the same way for both architectures.
+- Both images build for amd64 and arm64 from the same Dockerfiles: `scripts/build-sender.sh --arch arm64`
+  and `scripts/build-keeper.sh --arch arm64` make `rbs-sender:dev-arm64` and `rbs-keeper:dev-arm64`
+  (the default is this machine's, tagged `:dev`). They are loaded into the local Docker only; nothing
+  is pushed.
+- Run everything before a merge (there is no CI): `scripts/check-all.sh`. It runs ruff, pytest, the
+  image builds and then each integration script one after another, waits while the machine load is
+  over 4, stops early on a lint or unit-test failure, and ends with one table (script, passed,
+  failed, minutes, log file). Add `--arm64` to include the arm64 checks (slow, off by default).
+- arm64 on an x86 machine: install `qemu-user-static` (`sudo apt-get install -y qemu-user-static`;
+  it only registers the arm64 handler), then `scripts/integration-arm64.sh`. It checks that both
+  arm64 images start, that gocryptfs, `gocryptfs-xray`, `wg`, `wireguard-go`, `smbd`, `rsync` and
+  `backupctl` run, and that `rbs-sender restore` opens a folder and kit made by the amd64 Sender.
+  The pairing and backup checks between the two architectures need a real arm64 machine: under
+  emulation the firewall can't start, so the script skips them and says why. Emulation is slow, so
+  it is not the whole suite.
+- Test the Sender end to end with two real Keepers: `scripts/integration-sender.sh`. It makes a test
+  folder (nested folders, 200 small files, a 50 MB file, unusual names), backs it up through the
+  encrypted view, decrypts the copy and compares it, renames folders, and checks the firewall,
+  removal and a restart. It needs about 1 GB of free disk and removes everything when it ends.
+- Test a WireGuard port that is not 51820 (the install files' `<host port>:51820/udp`):
+  `scripts/integration-port.sh` (about 1 minute). The Sender's port 51820 is published as 51999 on the
+  test network's own address only (never `0.0.0.0`), `SENDER_ENDPOINT` uses 51999, and a Keeper
+  pairs and makes one backup through it.
+- Test getting files back (`rbs-sender restore`): `scripts/integration-restore.sh`. One Sender with
+  awkward file names, one Keeper, one backup; then each kit form, the refusals, and the restore
+  guide's Linux options on a copy of one dated folder (about 10 minutes, needs about 500 MB).
+
+## Repository hygiene test
+
+`tests/test_repo_hygiene.py` fails if a tracked file holds a private key, a personal email
+address, a public IP address or a tool name. To also guard personal names, list them one per
+line in the untracked file `.git/info/personal-words`.
+
+## Internals
+
+### Settings only for tests and internals
+
+These are read by the code but are not for users. The `RBS_TEST_*` ones exist so the integration
+scripts can shorten waits.
+
+| Name | Used by | Meaning |
+| --- | --- | --- |
+| `RBS_TEST_LOCKOUT_SECONDS` | Sender | Length of the login lock-out (default 15 minutes). |
+| `RBS_TEST_SILENT_SECONDS` | Sender | When a Keeper counts as silent (default 2 days). |
+| `RBS_APPDATA` | Sender | Where the Sender keeps its settings (default `/appdata`). |
+| `RBS_STATE_DIR` | Keeper | Where the Keeper keeps its pairing state (default `/var/lib/rbs`). |
+| `SENDER_WG_PORT` | Sender | The Sender's WireGuard port inside the container (default `51820`). Users change the host side of the port mapping instead; changing this needs the mapping changed to match. |
+| `RBS_WG_USERSPACE` | both | `1` uses `wireguard-go` instead of the kernel's WireGuard. |
+| `RBS_LINKS_POSIX` | Keeper | `1` mounts the share with the `posix` option (off by default). |
+| `RBS_XTERM_DIR` | Sender | Where the xterm.js files are (default `third_party/xterm/` in the image). |
+| `RBS_RESTORE_GUIDE` | Sender | Where the restore guide is read from (default `/usr/share/rbs/restore.md`). |
+
+### The Sender's web page
+
+- Plain HTTP on port 8080 inside the container. It is not reachable through the tunnel, so a
+  Keeper cannot open it.
+- **Password:** the Sender saves a hash of `SENDER_PASSWORD` in `/appdata/web/password.json`. A
+  different `SENDER_PASSWORD` later replaces it and logs everyone out. Five wrong passwords in a
+  row lock the login for 15 minutes (kept across restarts). A session ends after 2 hours without
+  use or 12 hours in all.
+- **Keeper list:** one plain-words line per Keeper, checked in the background every minute.
+- **Remote screen:** a terminal in the browser that runs `ssh` to the Keeper with that Keeper's
+  key and pinned host key; the Keeper's forced command allows nothing but its backup screen. It
+  needs the login, closes after 30 minutes without typing, on log-out, or when the Keeper stops
+  answering. One screen per Keeper at a time. Nothing typed or shown is logged. The terminal is
+  xterm.js 6.0.0 with its fit add-on (MIT licence), copied into `third_party/xterm/` and checked
+  against `SHA256SUMS` when the Sender starts.
+- **Safety stops, "See the files":** names are decrypted by the running encrypted view
+  (`gocryptfs -ctlsock`, in `/run/rbs`). Names that cannot be read show as "(a file name that
+  could not be read)".
+- **Getting files back** (`/restore-help`, open without a login): the guide in `docs/restore.md`,
+  drawn at run time from the copy in the image (`/usr/share/rbs/restore.md`; a plain message if
+  the file is missing). The small Markdown converter (`web_guide.py`) escapes everything and
+  keeps only http, https and same-site links.
+- **Recovery kit** (asks for the web password again): the downloaded `recovery-kit.txt` ends with
+  the full restore instructions under a `RESTORE INSTRUCTIONS` heading (`rbs-sender restore`
+  stops reading the settings file there). The print view opens in a new tab through a one-time
+  ticket that exists only after the password was typed again (10 minutes, one use, only for that
+  login), so it cannot be opened by a link. "I've saved it somewhere safe" stores the date in
+  `/appdata/web/kit.json`. Until then "Set up email" is not offered (the Keeper itself is not
+  locked by this).
+- **Silent Keeper:** more than 2 days without an answer gives a notice on the home page and a log
+  line once a day. Nothing is emailed. Time while the Sender was stopped is not counted.
+  `/appdata/web/seen.json` keeps the times.
+- **Files in `/appdata/web/`:** `password.json`, `kit.json`, `seen.json`.
+
+### Container behaviour
+
+- If the encrypted view or the file share stops, the Sender stops its other part and exits with
+  an error, so Docker starts it again. `docker stop` stops both cleanly.
+- `docker exec sender rbs-sender health` prints one line of JSON (`view`, and
+  `links_not_backed_up`).
+- Symbolic links in `/data` are backed up as links (the SMB3 POSIX extensions). The Sender never
+  follows a link. A Keeper whose computer cannot do this still backs up everything else; its
+  links are counted, logged ("N links are not backed up") and shown as `links_not_backed_up`.
+- The restore helper `rbs-sender restore` takes `/locked`, `/kit` (`recovery-kit.txt`, or
+  `gocryptfs.conf` with `password.txt`, or `masterkey.txt`, checked in that order, falling back to
+  the master key if the password fails) and an empty `/restored`. It copies with names, dates and
+  permissions, checks by hash, and exits 0 only when everything came back, 1 otherwise.
+
+### Pairing
+
+Commands on the Sender (it needs `SENDER_ENDPOINT`):
+
+    docker exec sender rbs-sender keeper invite "Sam"
+    docker exec sender rbs-sender keeper list
+    docker exec sender rbs-sender keeper remove <id or name>
+
+- `invite` prints one line, `RBS1-...`. It works once and runs out after 24 hours. It holds
+  one-time keys, so treat it like a password. `list` also shows waiting codes. `remove` also
+  deletes the Keeper's remote-screen key, pinned host key and names key.
+- The Keeper connects with the one-time keys, swaps in permanent keys and its own SMB login, tests
+  everything (the tunnel on the new keys, a read-only share it can read, a refused write, only the
+  share answering on the Sender, then the Sender opens the remote screen and reads the status) and
+  stops with "Paired. Remove the pairing settings and start the container again." If a test
+  fails, nothing is kept on either side and the same code works again until it runs out. Starting
+  again with the same code is refused; a different new code is a new pairing (the older settings
+  are first copied to `previous/` in `/var/lib/rbs`).
+- At its first normal start a Keeper holds its backups ("Waiting for the owner to confirm the
+  email address") until its email address is set up and confirmed.
+- The pairing service listens on the tunnel address only (port 7480), and the Sender's firewall
+  opens that port only to a Keeper whose code is waiting or in the middle of pairing.
+- The older way, a tar file with the Keeper's saved settings, is still there for emergencies. The
+  bundle holds the Keeper's private WireGuard key and SMB password, so treat it like a password:
+
+      docker exec sender rbs-sender keeper add "Sam" --out /tmp/sam.tar --remote-screen-key "ssh-ed25519 AAAA..."
+      docker cp sender:/tmp/sam.tar . && tar -xf sam.tar -C <the Keeper's /var/lib/rbs volume>
+
+### Not published and not to be forwarded
+
+The Sender's web page is port 8080 and its pairing service is port 7480 (tunnel only). Neither
+may be forwarded on a router. Only the WireGuard UDP port is.
