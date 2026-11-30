@@ -179,9 +179,11 @@ printf '%s' "$W_BODY" | python3 -c '
 import html, re, sys
 text = html.unescape(re.search(r"<pre id=\"kit\">(.*?)</pre>", sys.stdin.read(), re.S)[1])
 out = sys.argv[1]
-parts = re.split(r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs.conf\))\n", text, flags=re.M)
+parts = re.split(r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs.conf\)|RESTORE INSTRUCTIONS)\n", text, flags=re.M)
 open(out + "/kit.txt", "w").write(text)
 for name, body in zip(parts[1::2], parts[2::2]):
+    if name == "RESTORE INSTRUCTIONS":
+        continue
     fn = {"PASSWORD": "password.txt", "MASTER KEY": "masterkey.txt"}.get(name, "gocryptfs.conf")
     open(out + "/" + fn, "w").write(body.strip() + "\n")' "$(mkdir -p "$WORK/kit" && echo "$WORK/kit")"
 MK="$(sx sh -c 'gocryptfs-xray -dumpmasterkey /appdata/gocryptfs.conf < /appdata/gocryptfs.pass')"
@@ -195,6 +197,27 @@ web POST /kit/saved --token-from /kit
 [ "$W_STATUS" = 303 ] && sx sh -c 'test "$(stat -c %a /appdata/web/kit.json)" = 600 && grep -q saved /appdata/web/kit.json' && pass "9i. 'I've saved it' stores the date (root-only)" || fail "9i. saving stores the date"
 web GET /
 ! has "Save your recovery kit. Without it" && pass "9j. the notice is gone after saving" || fail "9j. the notice is gone after saving"
+
+echo "== 9k. the guide and the print view"
+grep -q "^RESTORE INSTRUCTIONS$" "$WORK/kit/kit.txt" && grep -q "Option A" "$WORK/kit/kit.txt" && [ "$(grep -n '^SETTINGS FILE' "$WORK/kit/kit.txt" | cut -d: -f1)" -lt "$(grep -n '^RESTORE INSTRUCTIONS$' "$WORK/kit/kit.txt" | cut -d: -f1)" ] && python3 -c 'import json,sys;json.load(open(sys.argv[1]))' "$WORK/kit/gocryptfs.conf" && pass "9k. the kit file carries the instructions after the settings file, which is still intact" || fail "9k. the kit file carries the instructions"
+rm -f "$JAR"
+web GET /restore-help
+[ "$W_STATUS" = 200 ] && has "Option A" && has "Option C" && ! has "MASTER KEY" && pass "9l. the guide page opens without a login and holds no kit" || fail "9l. the guide page opens without a login"
+web GET /
+has 'href="/restore-help"' && pass "9m. the login page links to the guide" || fail "9m. the login page links to the guide"
+web POST /login "password=$PW1"
+web GET /
+has 'href="/restore-help"' && pass "9n. the home page links to the guide" || fail "9n. the home page links to the guide"
+web GET /kit/print
+[ "$W_STATUS" = 404 ] && pass "9o. the print view cannot be opened as a link" || fail "9o. the print view cannot be opened as a link"
+web POST /kit/print "ticket=none" --token-from /kit
+[ "$W_STATUS" = 403 ] && ! has "MASTER KEY" && ! has "$MK" && pass "9p. the print view is refused without the password step" || fail "9p. the print view is refused without the password step"
+web POST /kit "password=$PW1" --token-from /kit
+TICKET="$(printf '%s\n' "$W_BODY" | sed -n 's/.*name="ticket" value="\([^"]*\)".*/\1/p' | head -1)"
+web POST /kit/print "ticket=$TICKET" --token-from /kit
+[ "$W_STATUS" = 200 ] && has "Keep this safe and away from this NAS" && has "$(tr -d '\n' < "$WORK/kit/masterkey.txt")" && has "Option A" && pass "9q. after the password step the print view shows the master key and the instructions" || fail "9q. the print view after the password step"
+web POST /kit/print "ticket=$TICKET" --token-from /kit
+[ "$W_STATUS" = 403 ] && ! has "$(tr -d '\n' < "$WORK/kit/masterkey.txt")" && pass "9r. the print ticket works once" || fail "9r. the print ticket works once"
 
 # --- 10. the email step ------------------------------------------------------------------------
 

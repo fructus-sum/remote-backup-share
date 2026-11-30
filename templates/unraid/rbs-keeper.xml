@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>rbs-keeper</Name>
+  <Repository>ghcr.io/fructus-sum/rbs-keeper:latest</Repository>
+  <Registry>https://github.com/fructus-sum/remote-backup-share/pkgs/container/rbs-keeper</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/fructus-sum/remote-backup-share</Support>
+  <Project>https://github.com/fructus-sum/remote-backup-share</Project>
+  <Overview>The Keeper of Remote Backup Share. It keeps dated, locked (encrypted) copies of a friend's files on this NAS. You cannot read them, and nobody can without the friend's recovery kit. Your friend gives you a pairing code to start it with.</Overview>
+  <Category>Backup: Network:Other</Category>
+  <TemplateURL>https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/templates/unraid/rbs-keeper.xml</TemplateURL>
+  <ExtraParams>--restart=unless-stopped --cap-add=NET_ADMIN --cap-add=SYS_ADMIN --cap-add=DAC_READ_SEARCH --device=/dev/net/tun</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Backups" Target="/backups" Default="/mnt/user/rbs-keeper-backups" Mode="rw" Description="Where the dated, locked copies of your friend's files are kept. It needs enough free space." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/rbs-keeper-backups</Config>
+  <Config Name="Pairing keys" Target="/var/lib/rbs" Default="/mnt/user/appdata/rbs-keeper/pairing" Mode="rw" Description="The keys the Keeper received when it paired. Keep this folder. If it is lost, your friend must make a new pairing code." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/rbs-keeper/pairing</Config>
+  <Config Name="Backup program settings" Target="/etc/backup-controller" Default="/mnt/user/appdata/rbs-keeper/config" Mode="rw" Description="The settings of the backup program inside the Keeper." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/rbs-keeper/config</Config>
+  <Config Name="Backup program data" Target="/var/lib/backup-controller" Default="/mnt/user/appdata/rbs-keeper/state" Mode="rw" Description="The backup program's own records (what was backed up and when)." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/rbs-keeper/state</Config>
+  <Config Name="Backup program log" Target="/var/log/backup-controller" Default="/mnt/user/appdata/rbs-keeper/log" Mode="rw" Description="The backup program's log files." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/rbs-keeper/log</Config>
+  <Config Name="RBS_PAIRING_CODE" Target="RBS_PAIRING_CODE" Default="" Mode="" Description="The pairing code your friend gave you (it starts with RBS1-). First start only: the Keeper pairs, says Paired and stops. Then remove this and apply again." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="KEEPER_LIMIT_GB" Target="KEEPER_LIMIT_GB" Default="" Mode="" Description="The most space the backups may use, in whole gigabytes, for example 500. Leave empty for no limit." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="TZ" Target="TZ" Default="Etc/UTC" Mode="" Description="Your time zone, for example Europe/London. It sets the times of the backups." Type="Variable" Display="always" Required="false" Mask="false">Etc/UTC</Config>
+</Container>

@@ -749,3 +749,91 @@ def test_silent_words():
     assert "for 3 hours." in web_status.silent_text("A", 3 * 3600 + 5)
     assert "for 1 minute." in web_status.silent_text("A", 5)
     assert "<" not in os.environ.get("NOTHING", "")
+
+
+# --- the restore guide, the kit instructions and the print view ---------------------------------
+
+
+GUIDE_TEXT = "# Getting files back\n\nOption A: run `docker run <x>`.\n"
+
+
+def test_the_guide_page_is_open_without_a_login(site):
+    site.ctx.guide = lambda: GUIDE_TEXT
+    reply, page = site.go("GET", "/restore-help")
+    assert (
+        reply.status == 200 and "Option A" in page and "<code>docker run &lt;x&gt;</code>" in page
+    )
+    assert "Log out" not in page
+    assert reply.getheader("Cache-Control") == "no-store"
+    csp = reply.getheader("Content-Security-Policy")
+    assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
+    assert reply.getheader("X-Content-Type-Options") == "nosniff"
+    assert "/restore-help" in site.go("GET", "/")[1]  # the login page links to it
+    log_in(site)
+    reply, page = site.go("GET", "/restore-help")
+    assert reply.status == 200 and "Log out" in page
+    assert "/restore-help" in site.go("GET", "/")[1]  # and so does the home page
+
+
+def test_a_missing_guide_is_a_plain_message(site):
+    site.ctx.guide = lambda: None
+    reply, page = site.go("GET", "/restore-help")
+    assert reply.status == 200 and "not part of this copy" in page
+
+
+def test_the_kit_text_carries_the_instructions_after_the_kit():
+    kit = web_kit.Kit("{CONF}", "pw", "aaaaaaaa-bbbbbbbb", "29 Nov 2026")
+    text = web_kit.kit_text(kit, GUIDE_TEXT)
+    assert text.index("{CONF}") < text.index("RESTORE INSTRUCTIONS") < text.index("Option A")
+    assert web_kit.kit_text(kit) == web_kit.kit_text(kit, None)
+    assert "RESTORE INSTRUCTIONS" not in web_kit.kit_text(kit)
+
+
+def test_the_downloaded_kit_with_instructions_still_reads_back():
+    from rbs.sender import restore
+
+    kit = web_kit.Kit('{"Version": 2}', "pw", "0123456789abcdef" * 4, "d")
+    parts = restore.parse_kit_text(web_kit.kit_text(kit, GUIDE_TEXT))
+    assert parts.config_text == '{"Version": 2}\n' and parts.password == "pw"
+    assert parts.master_key == "0123456789abcdef" * 4
+
+
+def ticket_of(page):
+    return re.search(r'name="ticket" value="([^"]+)"', page)[1]
+
+
+def test_the_print_view_needs_the_password_step_and_is_never_cached(site2):
+    site2.ctx.guide = lambda: GUIDE_TEXT
+    token = site2.token()
+    assert site2.go("GET", "/kit/print")[0].status == 404  # not a link anyone can follow
+    assert 'action="/kit/print"' not in site2.go("GET", "/kit")[1]
+    reply, text = site2.go("POST", "/kit/print", {"token": token})
+    assert reply.status == 403 and "aaaaaaaa-bbbbbbbb" not in text and "Type your password" in text
+    reply, text = site2.go("POST", "/kit/print", {"token": token, "ticket": "made-up"})
+    assert reply.status == 403 and "aaaaaaaa-bbbbbbbb" not in text
+    _, kit_page = site2.go("POST", "/kit", {"token": token, "password": PASSWORD})
+    assert "Print kit with instructions" in kit_page
+    ticket = ticket_of(kit_page)
+    reply, text = site2.go("POST", "/kit/print", {"token": token, "ticket": ticket})
+    assert reply.status == 200
+    assert reply.getheader("Cache-Control") == "no-store"
+    assert (
+        "Keep this safe and away from this NAS. Anyone with it and a copy of your backups" in text
+    )
+    assert "aaaaaaaa-bbbbbbbb" in text and "pw &lt;x&gt;" in text and "{conf}" in text
+    assert "Option A" in text and "page-break-before:always" in text and "@media print" in text
+    assert "window.print()" in text and "http://" not in text and "https://" not in text
+    nonce = re.search(r"script-src 'nonce-([^']+)'", reply.getheader("Content-Security-Policy"))[1]
+    assert f'<script nonce="{nonce}">' in text
+    reply, text = site2.go("POST", "/kit/print", {"token": token, "ticket": ticket})
+    assert reply.status == 403 and "aaaaaaaa-bbbbbbbb" not in text  # one use only
+
+
+def test_a_ticket_from_another_session_does_not_print(site2):
+    token = site2.token()
+    _, kit_page = site2.go("POST", "/kit", {"token": token, "password": PASSWORD})
+    ticket = ticket_of(kit_page)
+    site2.cookie = ""
+    log_in(site2)
+    reply, text = site2.go("POST", "/kit/print", {"token": site2.token(), "ticket": ticket})
+    assert reply.status == 403 and "aaaaaaaa-bbbbbbbb" not in text

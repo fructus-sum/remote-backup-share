@@ -6,9 +6,10 @@ pairing-code page and the recovery kit page (allowed by a per-reply nonce), and 
 the remote-screen pages (xterm.js, served by the Sender itself). Every POST needs the session, the
 session's form token and, when the browser sends one, an `Origin` / `Referer` that matches `Host`.
 
+Open without a login: the guide to getting files back (`/restore-help`), which holds no secrets.
 Other pages: the remote screen (`/screen/<id>`, with its WebSocket at `/screen/<id>/ws`), the
 safety-stop file names (`/stops/<id>`), the recovery kit (`/kit`) and the email step
-(`/email/<id>`).
+(`/email/<id>`) and the print view of the kit with the instructions (`POST /kit/print`).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from rbs.sender import (
     render,
     store,
     web_auth,
+    web_guide,
     web_kit,
     web_screen,
     web_status,
@@ -40,6 +42,7 @@ from rbs.sender import (
 MAX_BODY = 4096
 PORT = render.WEB_PORT
 COOKIE = "rbs_session"
+PRINT_SECONDS = 600  # how long the print button on the kit page stays good
 
 NO_PASSWORD = (
     "No password has been set yet. Add SENDER_PASSWORD (at least 10 characters) to this "
@@ -88,11 +91,35 @@ ol li{margin:.4rem 0}
 pre{background:#fff;border:1px solid #d5d9e0;border-radius:.4rem;padding:.6rem;
 white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 @media print{header form,.noprint{display:none}body{background:#fff}}
+.guide h2{font-size:1.25rem}.guide h3{font-size:1.1rem}
+"""
+
+PRINT_CSS = """
+*{box-sizing:border-box}
+body{font:12pt/1.4 Georgia,serif;margin:0;background:#fff;color:#000}
+main{max-width:46rem;margin:0 auto;padding:1rem}
+h1{font-size:20pt;margin:0 0 .6rem}h2{font-size:15pt;margin:1.2rem 0 .4rem}
+h3{font-size:13pt;margin:1rem 0 .3rem}
+.warning{border:3px solid #000;padding:.6rem .8rem;font-weight:bold;margin:.8rem 0}
+.label{font-weight:bold;margin:1rem 0 .2rem}
+.key{font:bold 17pt/1.5 "Courier New",monospace;border:2px solid #000;padding:.6rem;
+overflow-wrap:anywhere;word-break:break-all}
+pre{font:10pt/1.3 "Courier New",monospace;border:1px solid #000;padding:.5rem;
+white-space:pre-wrap;overflow-wrap:anywhere}
+code{font-family:"Courier New",monospace}
+.page2{break-before:page;page-break-before:always}
+.bar{margin:0 0 1rem}
+button,.btn{font:inherit;padding:.4rem .9rem;border:1px solid #000;background:#fff;color:#000;
+text-decoration:none;cursor:pointer;display:inline-block}
+@media print{.noprint{display:none}main{max-width:none;padding:0}}
 """
 
 
 def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
+
+
+GUIDE_LINK = '<a href="/restore-help">Lost your NAS? How to get your files back</a>'
 
 
 # --- pages ------------------------------------------------------------------------------------
@@ -134,6 +161,7 @@ def login_page(
             '<input id="p" type="password" name="password" autocomplete="current-password" '
             'maxlength="500" autofocus><p><button class="primary">Log in</button></p></form>'
         )
+    body += f'<p class="small">{GUIDE_LINK}</p>'
     return layout("Remote Backup Share", body)
 
 
@@ -215,7 +243,10 @@ def home_page(
         when = f"Last checked {web_status.clock(checked)}." if checked else "Checking now..."
         body += f'<p class="small">{esc(when)} This page updates itself every minute.</p>'
     body += '<p><a class="btn primary" href="/add">Add a Keeper</a></p>'
-    body += '<p><a class="btn" href="/kit">Recovery kit</a></p>'
+    body += (
+        '<p><a class="btn" href="/kit">Recovery kit</a> '
+        '<a class="btn" href="/restore-help">Getting files back</a></p>'
+    )
     return layout(
         "Your Keepers",
         body,
@@ -351,20 +382,76 @@ def kit_ask_page(csrf: str, notices: list[str], message: str = "", *, can_try: b
     return layout("Recovery kit", body, csrf=csrf, notices=notices)
 
 
-def kit_page(kit: web_kit.Kit, saved: str, csrf: str, notices: list[str], nonce: str) -> str:
+def guide_page(guide: str | None, csrf: str | None = None, notices: list[str] | None = None) -> str:
+    if guide is None:
+        body = f'<div class="notice">{esc(web_guide.MISSING)}</div>'
+    else:
+        body = (
+            "<p>Use this if your NAS is lost, or if you want to check that your backups can "
+            "be opened. It holds no secrets: the secret part is your recovery kit.</p>"
+            f'<div class="guide">{web_guide.to_html(guide)}</div>'
+        )
+    body += '<p><a class="btn" href="/">Back</a></p>'
+    return layout("Getting files back", body, csrf=csrf, notices=notices)
+
+
+def print_page(kit: web_kit.Kit, guide: str | None, nonce: str) -> str:
+    """The recovery kit and the instructions for the printer: page 1 the kit, then the guide."""
+    steps = (
+        f'<div class="page2">{web_guide.to_html(guide)}</div>'
+        if guide
+        else f'<div class="page2"><p>{esc(web_guide.MISSING)}</p></div>'
+    )
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>Recovery kit</title><style>{PRINT_CSS}</style></head><body><main>"
+        '<p class="bar noprint"><button id="print" type="button">Print</button> '
+        '<a class="btn" href="/">Back to your Keepers</a></p>'
+        "<h1>Remote Backup Share recovery kit</h1>"
+        f"<p>Made on {esc(kit.made)}</p>"
+        '<p class="warning">Keep this safe and away from this NAS. Anyone with it and a copy '
+        "of your backups can open them.</p>"
+        f'<p class="label">Master key</p><div class="key">{esc(kit.master_key)}</div>'
+        f'<p class="label">Password</p><div class="key">{esc(kit.password)}</div>'
+        f'<p class="label">Settings file (gocryptfs.conf)</p><pre>{esc(kit.config.rstrip())}</pre>'
+        f"{steps}"
+        f'<script nonce="{esc(nonce)}">'
+        "document.getElementById('print').addEventListener('click',function(){window.print()});"
+        "window.addEventListener('load',function(){window.print()});</script>"
+        "</main></body></html>"
+    )
+
+
+def kit_page(
+    kit: web_kit.Kit,
+    saved: str,
+    csrf: str,
+    notices: list[str],
+    nonce: str,
+    guide: str | None = None,
+    ticket: str = "",
+) -> str:
     body = (
         "<p>This is everything needed to open your backups, even if this NAS is lost. Save it "
         "somewhere safe that is not on this NAS, for example a password manager or a printed "
         "copy in a drawer.</p>"
         "<p><strong>It never changes, so you only need to save it once.</strong> Anyone who has "
         "it can read your backed-up files.</p>"
-        f'<pre id="kit">{esc(web_kit.kit_text(kit))}</pre>'
+        f'<pre id="kit">{esc(web_kit.kit_text(kit, guide))}</pre>'
         '<p class="noprint"><button id="download" class="primary" type="button">'
         'Download as a text file</button> <button id="print" type="button">Print</button></p>'
         "<h2>If this NAS is lost</h2><ol>"
         "<li>Ask your friend for the dated backup folder you need.</li>"
         "<li>Follow the restore guide, using the kit above.</li></ol>"
     )
+    if ticket:
+        body += (
+            '<form class="noprint" method="post" action="/kit/print" target="_blank">'
+            f'<input type="hidden" name="token" value="{esc(csrf)}">'
+            f'<input type="hidden" name="ticket" value="{esc(ticket)}">'
+            '<p><button class="primary">Print kit with instructions</button></p></form>'
+        )
     if saved:
         body += f'<div class="notice good">You marked the kit as saved on {esc(saved)}.</div>'
     body += (
@@ -450,6 +537,8 @@ class Context:
     screen_runner: Callable = web_screen.bridge
     stops: Callable[[store.Keeper], list[web_stops.Stop]] = web_stops.fetch
     kit: Callable[[Path, float], web_kit.Kit] = web_kit.build
+    guide: Callable[[], str | None] = web_guide.load
+    print_tickets: web_screen.Tickets | None = None
 
     def __post_init__(self) -> None:
         if self.assets is None:
@@ -458,6 +547,8 @@ class Context:
             )
         if self.tickets is None:
             self.tickets = web_screen.Tickets(now=self.now)
+        if self.print_tickets is None:
+            self.print_tickets = web_screen.Tickets(now=self.now, seconds=PRINT_SECONDS)
 
     def notices(self) -> list[str]:
         return [ENV_NOTICE] if self.env_password in ("saved", "unchanged") else []
@@ -615,6 +706,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             else:
                 form = {}
             token = self._token()
+            if method == "GET" and path == "/restore-help":
+                return self._restore_help(token)
             if method == "GET" and re.fullmatch(r"/screen/[0-9a-f]{6}/ws", path):
                 return self._screen_socket(path, split.query, token)
             session = ctx.auth.session(token)
@@ -633,6 +726,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if method == "GET":
                 return self._get(path, split.query, csrf)
             return self._post(path, form, token, csrf)
+
+        def _restore_help(self, token: str) -> None:
+            """The guide to getting files back. Open to everyone: it holds no secrets."""
+            session = ctx.auth.session(token) if token else None
+            csrf = session.csrf if session else None
+            self._send(200, guide_page(ctx.guide(), csrf, ctx.notices() if session else None))
 
         def _login_page(self, message: str = "", status: int = 200) -> None:
             if not ctx.auth.has_password():
@@ -777,12 +876,30 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 kit = ctx.kit(ctx.directory, ctx.now())
             except st.StateError as exc:
                 return self._send(500, error_page(str(exc), csrf))
-            page = kit_page(kit, web_kit.saved_date(ctx.directory), csrf, ctx.notices(), self.nonce)
+            ticket = ctx.print_tickets.issue(self.session.sha, "print")
+            page = kit_page(
+                kit, web_kit.saved_date(ctx.directory), csrf, ctx.notices(), self.nonce,
+                ctx.guide(), ticket,
+            )  # fmt: skip
             self._send(200, page)
+
+        def _kit_print(self, form: dict[str, str], csrf: str) -> None:
+            """The print view: only with the one-time ticket the kit page gave out, which exists
+            only after the password was typed again. Never cached."""
+            if not ctx.print_tickets.use(form.get("ticket", ""), self.session.sha, "print"):
+                message = "Type your password again to print the kit."
+                return self._send(403, kit_ask_page(csrf, ctx.notices(), message))
+            try:
+                kit = ctx.kit(ctx.directory, ctx.now())
+            except st.StateError as exc:
+                return self._send(500, error_page(str(exc), csrf))
+            self._send(200, print_page(kit, ctx.guide(), self.nonce))
 
         def _post(self, path: str, form: dict[str, str], token: str, csrf: str) -> None:
             if path == "/kit":
                 return self._kit(form, csrf)
+            if path == "/kit/print":
+                return self._kit_print(form, csrf)
             if path == "/kit/saved":
                 web_kit.mark_saved(ctx.directory, ctx.now())
                 return self._send(303, "", location="/?done=kit")

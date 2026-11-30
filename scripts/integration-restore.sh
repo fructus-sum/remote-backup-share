@@ -123,8 +123,10 @@ import html, re, sys
 text = html.unescape(re.search(r"<pre id=\"kit\">(.*?)</pre>", sys.stdin.read(), re.S)[1])
 out = sys.argv[1]
 open(out + "/kit-web/recovery-kit.txt", "w").write(text)
-parts = re.split(r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs.conf\))\n", text, flags=re.M)
+parts = re.split(r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs.conf\)|RESTORE INSTRUCTIONS)\n", text, flags=re.M)
 for name, body in zip(parts[1::2], parts[2::2]):
+    if name == "RESTORE INSTRUCTIONS":
+        continue
     path = {"PASSWORD": "kit-files/password.txt", "MASTER KEY": "kit-key/masterkey.txt", "SETTINGS FILE (gocryptfs.conf)": "kit-files/gocryptfs.conf"}[name]
     open(out + "/" + path, "w").write(body.strip() + "\n")
 cfg = open(out + "/kit-files/gocryptfs.conf").read()

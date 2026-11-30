@@ -1,0 +1,71 @@
+# Getting your files back from a Keeper
+
+Your friend's Keeper holds a locked (encrypted) copy of your files. Only your **recovery kit** can unlock it. Your friend can't read it, and neither can anyone else.
+
+This works even if your own NAS is gone. You need two things:
+- **A copy of the locked backup folder** from your friend (part 1).
+- **Your recovery kit:** the file `gocryptfs.conf` plus its password, or the paper master key on its own.
+
+## Part 1: for the friend who keeps the copy
+
+1. Open the folder you gave the Keeper for backups. Inside is one folder per backup job, for example `photos`.
+2. Open that job's `snapshots` folder. Each folder in it is one backup, named by date and time, for example `2026-11-27_020000`. The newest is also linked as `latest`.
+3. Copy **only the dated folder you were asked for** to a USB disk, or share it with your friend another way.
+   - Don't copy the whole `snapshots` folder. Backups share unchanged files to save space, and a plain copy of all of them can be many times bigger than one.
+   - The file names inside look like random letters. That is normal: they are locked.
+4. Give the disk to your friend. You don't need to stop the Keeper.
+
+## Part 2: for you, the owner of the files
+
+You will unlock the copy, then copy your files out into a new folder. Never unlock it on top of your original files.
+
+### Option A: any computer with Docker (easiest)
+
+1. Make three folders, for example:
+   - `locked`: put the dated folder from your friend in here;
+   - `kit`: put your recovery kit in here. The easiest is the file `recovery-kit.txt` you saved from the Sender's web page: put it in as it is. Instead of that file you can use `gocryptfs.conf` plus a text file `password.txt` holding your password, or, if you only have the paper master key, a text file `masterkey.txt` holding just the key;
+   - `restored`: leave it empty; your files appear here.
+2. Run (one line):
+
+   ```
+   docker run --rm -it --device /dev/fuse --cap-add SYS_ADMIN \
+     -v /path/to/locked/2026-11-27_020000:/locked:ro \
+     -v /path/to/kit:/kit:ro \
+     -v /path/to/restored:/restored \
+     ghcr.io/fructus-sum/rbs-sender:latest restore
+   ```
+
+   `locked` can hold the dated folder itself, or one folder that holds exactly that one dated folder.
+3. When it says "Restore finished", your files are in `restored`, with their real names and dates, and the copy has been checked against the backup.
+4. Delete your kit files from `kit` when you are done.
+
+*(The `restore` command is a small helper in the Sender image. It unlocks read-only, copies everything out and checks the copy. If the password does not work but the kit also holds the master key, it tries the master key and tells you. It stops, and writes nothing, if `restored` is not empty.)*
+
+### Option B: a Linux computer
+
+1. Install gocryptfs (version 2.7.0 or later from the gocryptfs website, or your system's package).
+2. Run:
+
+   ```
+   mkdir -p ~/unlocked ~/restored
+   gocryptfs -ro -config /path/to/kit/gocryptfs.conf /path/to/locked/2026-11-27_020000 ~/unlocked
+   ```
+
+   Type your password when it asks.
+3. Copy your files out: `cp -a ~/unlocked/. ~/restored/`
+4. Lock it again: `fusermount -u ~/unlocked`
+
+### Option C: you only have the paper master key
+
+If `gocryptfs.conf` or the password is lost, the master key on paper is enough on its own. In Option B, step 2, use this instead:
+
+```
+gocryptfs -ro -aessiv -masterkey=XXXXXXXX-XXXXXXXX-... /path/to/locked/2026-11-27_020000 ~/unlocked
+```
+
+Type the key exactly as printed, with the dashes.
+
+## If something goes wrong
+- **"Password incorrect" or "message authentication failed":** the password or kit doesn't match this copy. Check that you used the kit for this Sender.
+- **Some files or folders are missing after unlocking:** stop and keep the locked copy. Ask your friend for an older dated folder too.
+- **"fuse: device not found":** in Option A, check that `--device /dev/fuse` is in the command. On a Mac or Windows, use Docker Desktop.

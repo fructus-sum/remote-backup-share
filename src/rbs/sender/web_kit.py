@@ -24,6 +24,8 @@ KIT_FILE = "kit.json"
 FILE_NAME = "recovery-kit.txt"
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 
+INSTRUCTIONS_HEADING = "RESTORE INSTRUCTIONS"
+
 NOTICE = "Save your recovery kit. Without it your backups can't be opened if this NAS is lost."
 
 
@@ -87,9 +89,11 @@ def build(directory: Path, now: float, runner: Callable = subprocess.run) -> Kit
     return Kit(config=config, password=password, master_key=group(key), made=today(now))
 
 
-def kit_text(kit: Kit) -> str:
-    """The kit as one text file (for Download and Print)."""
-    return (
+def kit_text(kit: Kit, guide: str | None = None) -> str:
+    """The kit as one text file (for Download and Print). `guide` is the restore guide's text;
+    it is added after the kit, under its own heading, so the settings file still ends where
+    the heading starts."""
+    text = (
         "Remote Backup Share recovery kit\n"
         f"Made on {kit.made}\n\n"
         "Keep this safe and private. Anyone who has it can open your backups. It never changes,\n"
@@ -109,3 +113,6 @@ def kit_text(kit: Kit) -> str:
         "SETTINGS FILE (gocryptfs.conf)\n"
         f"{kit.config.rstrip()}\n"
     )
+    if guide:
+        text += f"\n{INSTRUCTIONS_HEADING}\n{guide.strip()}\n"
+    return text

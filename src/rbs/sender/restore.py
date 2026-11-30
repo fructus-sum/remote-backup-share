@@ -35,7 +35,9 @@ PASSWORD = "password.txt"
 MASTERKEY = "masterkey.txt"
 
 _DATED = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{6}$")
-_HEADING = re.compile(r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs\.conf\))\r?\n", re.M)
+_HEADING = re.compile(
+    r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs\.conf\)|RESTORE INSTRUCTIONS)\r?\n", re.M
+)
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 _SYS_ADMIN_BIT = 1 << 21
 _CHUNK = 1024 * 1024
@@ -126,8 +128,8 @@ def parse_kit_text(text: str) -> KitParts:
             parts.password = first
         elif name == "MASTER KEY":
             parts.master_key = clean_key(first)
-        elif body.strip():
-            # The settings file is the rest of the file; it must be a JSON object.
+        elif name != "RESTORE INSTRUCTIONS" and body.strip():
+            # The settings file runs to the instructions (or the end of the file); it must be JSON.
             candidate = body.strip() + "\n"
             if candidate.startswith("{") and candidate.rstrip().endswith("}"):
                 parts.config_text = candidate

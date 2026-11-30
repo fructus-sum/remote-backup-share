@@ -36,6 +36,7 @@ RUN apt-get update \
 COPY third_party/xterm /usr/share/rbs/xterm
 
 COPY pyproject.toml README.md /src/
+COPY docs/restore.md /usr/share/rbs/restore.md
 COPY src /src/src
 RUN pip install --no-cache-dir /src && rm -rf /src
 
