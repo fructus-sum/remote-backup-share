@@ -45,7 +45,7 @@ services:
       # The web page, for your home network only. Never forward this port on your router.
       - "8080:8080"
     environment:
-      TZ: "Etc/UTC"  # your time zone, for example Europe/Berlin
+      TZ: "Europe/London"  # your time zone, for example Europe/Berlin
       # The public name and WireGuard port that the Keepers connect to. Needed to add a Keeper.
       SENDER_ENDPOINT: "backup.example.org:51820"
       # First start only. At least 10 characters. Remove this line after the first start.
@@ -85,7 +85,7 @@ services:
     # security_opt:
     #   - apparmor=unconfined
     environment:
-      TZ: "Etc/UTC"  # your time zone, for example Europe/Berlin
+      TZ: "Europe/London"  # your time zone, for example Europe/Berlin
       # First start only: the pairing code from the Sender. The Keeper pairs, says "Paired" and
       # stops. Then remove this line and start the container again.
       RBS_PAIRING_CODE: "RBS1-paste-the-code-here"

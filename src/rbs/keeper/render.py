@@ -35,7 +35,7 @@ def parse_limit(value: str | None) -> str:
     return f"{int(text)}GB"
 
 
-def render_bc_config(state: KeeperState, timezone: str = "UTC") -> str:
+def render_bc_config(state: KeeperState, timezone: str = "Europe/London") -> str:
     """Backup Controller's settings for a first start. JSON strings are valid YAML."""
     q = json.dumps
     return f"""\

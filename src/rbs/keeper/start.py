@@ -177,7 +177,7 @@ def mount_share(
 def write_first_config(state: st.KeeperState) -> None:
     if BC_CONFIG.exists():
         return
-    text = render.render_bc_config(state, os.environ.get("TZ") or "UTC")
+    text = render.render_bc_config(state, os.environ.get("TZ") or "Europe/London")
     st.write_atomic(BC_CONFIG, text, 0o640)
     run(["chown", "root:backup-controller", str(BC_CONFIG)])
     log("Wrote the first backup settings.")

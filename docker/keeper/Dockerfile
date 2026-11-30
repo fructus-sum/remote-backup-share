@@ -3,6 +3,8 @@
 FROM python:3.13.9-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
       org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender"
+# The time zone for schedules and the times shown; change it with the TZ setting.
+ENV TZ=Europe/London
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
