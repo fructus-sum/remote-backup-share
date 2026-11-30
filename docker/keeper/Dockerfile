@@ -1,6 +1,8 @@
 # The Keeper image. Build it with scripts/build-keeper.sh (it fetches the pinned Backup
 # Controller wheel into vendor/ first).
 FROM python:3.13.9-slim-trixie
+LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
+      org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

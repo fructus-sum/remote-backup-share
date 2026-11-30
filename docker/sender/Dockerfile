@@ -22,6 +22,8 @@ RUN set -eu; \
     (cd gocryptfs-xray && go build -tags without_openssl "-ldflags=$LDF" -o /out/gocryptfs-xray .)
 
 FROM python:3.13.9-slim-trixie
+LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
+      org.opencontainers.image.description="Remote Backup Share Sender: encrypted, read-only share of your files for friends' Keepers"
 
 COPY --from=gocryptfs /out/gocryptfs /out/gocryptfs-xray /usr/local/bin/
 RUN gocryptfs -version

@@ -17,6 +17,8 @@ Both containers come from the GitHub container registry:
 Compose files below with `docker compose up -d`, or paste them into your NAS's Compose or
 "Project" screen (UGREEN's "Project" screen takes the same file). On Unraid, use the
 [ready-made templates](#unraid). Replace everything in `<angle brackets>` or marked as an example.
+The images work on x86 (amd64) and ARM (arm64) machines. ARM is new: the images start
+and restore correctly there, but a full backup on a real ARM NAS has not been tested yet.
 
 ### The Sender (where your files are)
 
