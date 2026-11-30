@@ -114,8 +114,9 @@ scripts can shorten waits.
   an error, so Docker starts it again. `docker stop` stops both cleanly.
 - `docker exec sender rbs-sender health` prints one line of JSON (`view`, and
   `links_not_backed_up`).
-- Symbolic links in `/data` are backed up as links (the SMB3 POSIX extensions). The Sender never
-  follows a link. A Keeper whose computer cannot do this still backs up everything else; its
+- Symbolic links in `/data` are backed up as links only on a Keeper started with
+  `RBS_LINKS_POSIX=1` (the SMB3 POSIX extensions; off by default, see `keeper/start.py`). The
+  Sender never follows a link. Any other Keeper still backs up everything else; its
   links are counted, logged ("N links are not backed up") and shown as `links_not_backed_up`.
 - The restore helper `rbs-sender restore` takes `/locked`, `/kit` (`recovery-kit.txt`, or
   `gocryptfs.conf` with `password.txt`, or `masterkey.txt`, checked in that order, falling back to

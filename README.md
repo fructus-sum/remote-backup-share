@@ -204,17 +204,63 @@ your recovery kit.
 
 Pull the new images and start the containers again, for example `docker compose pull` and then
 `docker compose up -d`. Your settings and backups stay in the folders you mapped. Run the
-containers with a restart policy (`restart: unless-stopped`, as above).
+containers with a restart policy (`restart: unless-stopped`, as above). What changed in each
+version is in the [changelog](CHANGELOG.md).
 
 ## Security notes
 
 - Your friend's Keeper holds only encrypted data. File names and contents are scrambled, and the
   keys never leave your side.
 - Your friend can see how much is backed up and when, but not what is in it.
-- Never forward the web page's port (8080) on your router. Forward only the WireGuard UDP port.
 - The pairing code, the recovery kit and `/appdata` are secrets. Keep them safe.
-- Symbolic links are backed up as links when the Keeper's computer allows it. Otherwise they are
-  skipped, and the Sender counts them ("N links are not backed up").
+
+### Network security
+
+- **The Sender's web page is for your home network only.** It uses plain HTTP. Never forward port
+  8080 on your router, and don't put it behind a reverse proxy that is reachable from the
+  internet. It can't be reached through the tunnel either.
+- **Forward only the WireGuard UDP port** (51820 unless you changed it), to the Sender. Nothing
+  needs forwarding on your friend's side.
+- **The Keeper publishes no ports.** It connects out to the Sender. Through the tunnel it
+  accepts connections only from its own paired Sender, and only for two things: the remote
+  screen and the status and file names the Sender's web page shows. Everything else is refused,
+  and the Keeper does not pass traffic on to any other network.
+- **What a Keeper can reach on your side:** only its own read-only share of the encrypted view.
+  The Sender lets a paired Keeper in through the tunnel for that one purpose.
+
+## What gets backed up
+
+**Kept:** file contents, file and folder names, the folder structure, empty folders, and each
+file's last-changed date.
+
+**Not kept, or changed:**
+
+- **Folder dates.** Restored folders get their dates from the backup copy, which does not keep
+  your original ones.
+- **Owner and group.** The backup does not store them. Restored files do not belong to your
+  original users, so set the owner again after restoring if you need it.
+- **Permissions.** Your original permissions are not kept. The Keeper reads the files through a
+  network share that sets its own permissions, so do not rely on them coming back; set them
+  again if you need them. (Exactly what comes back is not tested yet.)
+- **ACLs and extended attributes** (access lists, labels, tags): not kept.
+- **Symbolic links:** not backed up at the moment. The Sender counts them and says so ("N links
+  are not backed up"). The files they point to are backed up if they are in `/data`.
+- **Hard links:** every name comes back as its own ordinary file. The link between them is lost.
+- **Special files** (devices, sockets, named pipes): not kept.
+
+## Files that change during a backup
+
+The Sender shows your files exactly as they are at the moment they are read. It does not take a
+snapshot of them first. A file that is written to while it is being copied can be saved
+half-old and half-new. For most files this does not matter and the next backup fixes it. It does
+matter for **databases** (app databases, virtual machine disks, mail stores): their backed-up
+copy can end up unusable.
+
+For those, do one of these:
+
+- Back up the app's own export or dump file instead (most apps can write one on a schedule).
+- Stop the app during the backup window. The Keeper starts its backup at 02:00 by default.
+- Point `/data` at a snapshot that your NAS makes, so the Sender reads a frozen copy.
 
 ## Troubleshooting
 
