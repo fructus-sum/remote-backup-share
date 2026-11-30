@@ -98,12 +98,13 @@ def ws_main(base, jar, keeper, rest) -> int:
     def read_frames(wait):
         nonlocal buf, screen
         ready, _, _ = select.select([sock], [], [], wait)
+        ended = False
         if ready:
             chunk = sock.recv(65536)
-            if not chunk:
-                closed.append("(connection ended)")
-                return False
-            buf += chunk
+            if chunk:
+                buf += chunk
+            else:
+                ended = True  # still read what arrived before the end (e.g. with the handshake)
         while len(buf) >= 2:
             op, n, pos = buf[0] & 0x0F, buf[1] & 0x7F, 2
             if n == 126:
@@ -127,7 +128,9 @@ def ws_main(base, jar, keeper, rest) -> int:
             elif op == 8:
                 closed.append("(close frame)")
                 return False
-        return True
+        if ended:
+            closed.append("(connection ended)")
+        return not ended
 
     def text():
         plain = re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]", b" ", screen)
