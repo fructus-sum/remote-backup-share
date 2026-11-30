@@ -1,18 +1,30 @@
-# The Sender image (amd64 only for now). Build it with scripts/build-sender.sh.
-# gocryptfs is the upstream static release, pinned by version and SHA-256, never the Debian
-# package: version 2.3 serves stale names just after a folder rename, which makes some names
-# in the backup impossible to decrypt. The folder-rename test in scripts/integration-sender.sh
-# must pass before this pin is ever changed.
+# The Sender image, for linux/amd64 and linux/arm64. Build it with scripts/build-sender.sh.
+# gocryptfs is built from the pinned upstream source release (never the Debian package: version
+# 2.3 serves stale names just after a folder rename, which makes some names in the backup
+# impossible to decrypt). The folder-rename test in scripts/integration-sender.sh must pass
+# before this pin is ever changed. The "src-deps" tarball carries its Go dependencies, so the
+# build needs no network after the download. It runs on the build machine and cross-compiles
+# (static, no OpenSSL), so both architectures use the same path.
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS gocryptfs
+ARG GOCRYPTFS_VERSION=2.7.0
+ARG GOCRYPTFS_SHA256=52a271a12bcab3b2e51c0e7baa53a2beeebc9f811d8b28d6b23662a2b70e5680
+ARG TARGETARCH
+ADD --checksum=sha256:${GOCRYPTFS_SHA256} \
+    https://github.com/rfjakob/gocryptfs/releases/download/v${GOCRYPTFS_VERSION}/gocryptfs_v${GOCRYPTFS_VERSION}_src-deps.tar.gz \
+    /tmp/gocryptfs-src.tar.gz
+RUN mkdir /src && tar -xzf /tmp/gocryptfs-src.tar.gz -C /src --strip-components=1
+WORKDIR /src
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOFLAGS="-trimpath -mod=vendor" GOTOOLCHAIN=local
+RUN set -eu; \
+    LDF="-X main.GitVersion=v${GOCRYPTFS_VERSION} -X main.GitVersionFuse=[vendored] -X main.BuildDate=$(date -u +%Y-%m-%d)"; \
+    mkdir /out; \
+    go build -tags without_openssl "-ldflags=$LDF" -o /out/gocryptfs . ; \
+    (cd gocryptfs-xray && go build -tags without_openssl "-ldflags=$LDF" -o /out/gocryptfs-xray .)
+
 FROM python:3.13.9-slim-trixie
 
-ARG GOCRYPTFS_VERSION=2.7.0
-ARG GOCRYPTFS_SHA256=3e2e2a5270921e01bfbb46ebc39b614d0146d6961a28de4ba9cc5d43534b8dcf
-ADD --checksum=sha256:${GOCRYPTFS_SHA256} \
-    https://github.com/rfjakob/gocryptfs/releases/download/v${GOCRYPTFS_VERSION}/gocryptfs_v${GOCRYPTFS_VERSION}_linux-static_amd64.tar.gz \
-    /tmp/gocryptfs.tar.gz
-RUN tar -xzf /tmp/gocryptfs.tar.gz -C /usr/local/bin gocryptfs gocryptfs-xray \
- && rm /tmp/gocryptfs.tar.gz \
- && gocryptfs -version
+COPY --from=gocryptfs /out/gocryptfs /out/gocryptfs-xray /usr/local/bin/
+RUN gocryptfs -version
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

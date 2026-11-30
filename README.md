@@ -23,8 +23,25 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   recovery kit, the email step, the remote screen, safety-stop names, the silent notice):
   `scripts/integration-web.sh` (about 20 minutes; one Sender and up to two Keepers). The three
   integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
-- Build the Sender image (gocryptfs 2.7.0, pinned by checksum, as `rbs-sender:dev`; amd64 only for
-  now): `scripts/build-sender.sh`
+- Build the Sender image (as `rbs-sender:dev`): `scripts/build-sender.sh`. gocryptfs 2.7.0 is built
+  from its official source release (pinned by checksum, with its Go dependencies included, so the
+  build needs no network after the download) in a pinned Go image on the build machine, static and
+  without OpenSSL, the same way for both architectures.
+- Both images build for amd64 and arm64 from the same Dockerfiles: `scripts/build-sender.sh --arch arm64`
+  and `scripts/build-keeper.sh --arch arm64` make `rbs-sender:dev-arm64` and `rbs-keeper:dev-arm64`
+  (the default is this machine's, tagged `:dev`). They are loaded into the local Docker only; nothing
+  is pushed.
+- Run everything before a merge (there is no CI): `scripts/check-all.sh`. It runs ruff, pytest, the
+  image builds and then each integration script one after another, waits while the machine load is
+  over 4, stops early on a lint or unit-test failure, and ends with one table (script, passed,
+  failed, minutes, log file). Add `--arm64` to include the arm64 checks (slow, off by default).
+- arm64 on an x86 machine: install `qemu-user-static` (`sudo apt-get install -y qemu-user-static`;
+  it only registers the arm64 handler), then `scripts/integration-arm64.sh`. It checks that both
+  arm64 images start, that gocryptfs, `gocryptfs-xray`, `wg`, `wireguard-go`, `smbd`, `rsync` and
+  `backupctl` run, and that `rbs-sender restore` opens a folder and kit made by the amd64 Sender.
+  The pairing and backup checks between the two architectures need a real arm64 machine: under
+  emulation the firewall can't start, so the script skips them and says why. Emulation is slow, so
+  it is not the whole suite.
 - Test the Sender end to end with two real Keepers: `scripts/integration-sender.sh`. It makes a test
   folder (nested folders, 200 small files, a 50 MB file, unusual names), backs it up through the
   encrypted view, decrypts the copy and compares it, renames folders, and checks the firewall,

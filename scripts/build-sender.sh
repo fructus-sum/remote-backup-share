@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Builds the Sender image as rbs-sender:dev (downloads the pinned gocryptfs release).
+# Builds the Sender image: rbs-sender:dev (amd64) or rbs-sender:dev-arm64 (arm64), loaded into the
+# local Docker only, never pushed. gocryptfs is built from its pinned source release.
+# usage: scripts/build-sender.sh [--arch amd64|arm64]   (default: this machine's)
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_DIR"
-docker build -f docker/sender/Dockerfile -t rbs-sender:dev .
+source "$REPO_DIR/scripts/build-lib.sh"
+parse_arch "$@"
+docker build --platform "linux/$ARCH" -f docker/sender/Dockerfile -t "rbs-sender:$TAG" .
