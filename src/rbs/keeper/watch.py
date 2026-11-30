@@ -75,7 +75,7 @@ def resolve(host: str, timeout: float = 5) -> str | None:
     def lookup() -> None:
         try:
             found.append(str(socket.getaddrinfo(host, None, type=socket.SOCK_DGRAM)[0][4][0]))
-        except (OSError, IndexError):
+        except Exception:  # any failure counts as "not found"; never let the thread die noisily
             pass
 
     thread = threading.Thread(target=lookup, daemon=True)
