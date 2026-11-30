@@ -41,6 +41,7 @@ from rbs.sender import (
 from rbs.version import banner as version_text
 
 MAX_BODY = 4096
+MAX_KIT_BODY = 256 * 1024  # the recovery kit pasted on the set-up page
 PORT = render.WEB_PORT
 COOKIE = "rbs_session"
 PRINT_SECONDS = 600  # how long the print button on the kit page stays good
@@ -59,7 +60,12 @@ DONE = {
     "removed": "The Keeper was removed.",
     "cancelled": "The code was cancelled.",
     "kit": "Thank you. Your recovery kit is marked as saved.",
+    "rebuilt": (
+        "Your Sender is rebuilt from your recovery kit. Add each Keeper again with a new code. "
+        "Their backups continue where they left off."
+    ),
 }
+CHOOSE = "Choose how to set up this Sender first."
 NO_SCREEN = "The remote screen is not available in this copy of the Sender."
 
 CSS = """
@@ -236,6 +242,49 @@ def waiting_card(w: store.Waiting, csrf: str) -> str:
         f'<input type="hidden" name="token" value="{esc(csrf)}">'
         "<button>Cancel</button></form></div>"
     )
+
+
+def setup_page(csrf: str, notices: list[str], keepers: int, nonce: str, message: str = "") -> str:
+    """The first-run choice of a Sender that has no encryption keys yet."""
+    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+    body += f"<p><strong>{esc(CHOOSE)}</strong></p>"
+    warn = ""
+    if keepers:
+        warn = (
+            f'<div class="notice error">{keepers} Keeper{"s are" if keepers != 1 else " is"} '
+            "already paired with this Sender. If you start fresh, the backups they already hold "
+            "cannot be continued. To keep them going, rebuild from your recovery kit instead."
+            "</div>"
+        )
+    body += (
+        "<h2>Start fresh</h2>"
+        "<p>Use this for a new Sender. It makes new encryption keys. Afterwards you will be asked "
+        "to save your recovery kit.</p>"
+        f"{warn}"
+        '<form method="post" action="/setup/fresh">'
+        f'<input type="hidden" name="token" value="{esc(csrf)}">'
+        '<p><button class="primary">Start fresh</button></p></form>'
+        "<h2>Rebuild from your recovery kit</h2>"
+        "<p>Use this if your Sender was lost or its settings folder is gone. Choose your "
+        "<code>recovery-kit.txt</code> file, or paste its text. Your backups then carry on with "
+        "the same keys.</p>"
+        '<form method="post" action="/setup/rebuild">'
+        '<label for="f">Recovery kit file</label>'
+        '<input id="f" type="file" accept=".txt,text/plain">'
+        '<label for="k">Or paste the text of the kit</label>'
+        '<textarea id="k" name="kit" spellcheck="false" autocomplete="off" '
+        'maxlength="100000"></textarea>'
+        f'<input type="hidden" name="token" value="{esc(csrf)}">'
+        '<p><button class="primary">Rebuild this Sender</button></p></form>'
+        f'<script nonce="{esc(nonce)}">'
+        "var f=document.getElementById('f'),k=document.getElementById('k');"
+        "f.addEventListener('change',function(){var r=new FileReader();"
+        "r.onload=function(){k.value=String(r.result)};"
+        "if(f.files.length){r.readAsText(f.files[0])}});</script>"
+        '<p><a class="btn" href="/password">Change password</a> '
+        '<a class="btn" href="/restore-help">Getting files back</a></p>'
+    )
+    return layout("Set up this Sender", body, csrf=csrf, notices=notices)
 
 
 def home_page(
@@ -569,6 +618,10 @@ class Context:
     kit: Callable[[Path, float], web_kit.Kit] = web_kit.build
     guide: Callable[[], str | None] = web_guide.load
     print_tickets: web_screen.Tickets | None = None
+    # A Sender with no encryption keys waits for the owner's choice (see start.Starter).
+    waiting: Callable[[], bool] = lambda: False
+    start_fresh: Callable[[], None] = lambda: None
+    rebuild: Callable[[str], None] = lambda text: None
 
     def __post_init__(self) -> None:
         if self.assets is None:
@@ -681,13 +734,13 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return False
             return True
 
-        def _form(self) -> dict[str, str] | None:
+        def _form(self, limit: int = MAX_BODY) -> dict[str, str] | None:
             kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             try:
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 return None
-            if kind != "application/x-www-form-urlencoded" or not 0 <= length <= MAX_BODY:
+            if kind != "application/x-www-form-urlencoded" or not 0 <= length <= limit:
                 return None
             try:
                 raw = self.rfile.read(length).decode("utf-8")
@@ -728,7 +781,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if method == "POST":
                 if not self._origin_ok():
                     return self._send(403, error_page("That request did not come from this page."))
-                form = self._form()
+                form = self._form(MAX_KIT_BODY if path == "/setup/rebuild" else MAX_BODY)
                 if form is None:
                     return self._send(400, error_page("That request was not understood."))
                 if path == "/login":
@@ -805,7 +858,18 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             self.end_headers()
             self.wfile.write(data)
 
+        def _setup_page(self, csrf: str, message: str = "", status: int = 200) -> None:
+            page = setup_page(
+                csrf, ctx.notices(), len(store.load(ctx.directory)), self.nonce, message
+            )
+            self._send(status, page)
+
         def _get(self, path: str, query: str, csrf: str) -> None:
+            if ctx.waiting():  # no keys yet: only the choice, the password and the logout
+                if path == "/":
+                    return self._setup_page(csrf)
+                if path not in ("/password",) and not path.startswith("/static/"):
+                    return self._send(303, "", location="/")
             if path == "/":
                 done = parse_qs(query).get("done", [""])[0]
                 rows, checked = ctx.monitor.snapshot()
@@ -955,7 +1019,24 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(500, error_page(str(exc), csrf))
             self._send(200, print_page(kit, ctx.guide(), self.nonce))
 
+        def _setup(self, path: str, form: dict[str, str], csrf: str) -> None:
+            try:
+                if path == "/setup/fresh":
+                    ctx.start_fresh()
+                else:
+                    text = form.get("kit", "")
+                    if not text.strip():
+                        raise st.StateError("Choose your recovery kit file or paste its text.")
+                    ctx.rebuild(text)
+            except st.StateError as exc:
+                return self._setup_page(csrf, str(exc), 400)
+            self._send(303, "", location="/?done=rebuilt" if path == "/setup/rebuild" else "/")
+
         def _post(self, path: str, form: dict[str, str], token: str, csrf: str) -> None:
+            if path in ("/setup/fresh", "/setup/rebuild"):
+                return self._setup(path, form, csrf)
+            if ctx.waiting() and path not in ("/password", "/logout"):
+                return self._send(303, "", location="/")
             if path == "/kit":
                 return self._kit(form, csrf)
             if path == "/password":

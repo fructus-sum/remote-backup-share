@@ -4,6 +4,10 @@ Start-up order: set-up (first time only), encrypted view, WireGuard, then the Sa
 firewall settings from `keepers.json`, then Samba, the pairing service and the web page (the
 page is optional: if it cannot start, backups carry on).
 
+A fresh Sender (no encryption settings and no view password) makes no keys by itself. It starts
+everything else and waits until the owner chooses on the web page: "Start fresh" or rebuild
+from the recovery kit. Then it opens the view and the file share without a restart.
+
 Both the encrypted view (gocryptfs) and Samba are children of the start process, which runs
 under tini. If either one stops, the other is stopped cleanly and the container exits with an
 error, so the Docker restart policy brings the whole Sender back. A stop request (SIGTERM from
@@ -29,7 +33,18 @@ from pathlib import Path
 from rbs import proc
 from rbs import state as st
 from rbs.proc import run
-from rbs.sender import keyid, pairing, render, store, web, web_auth, web_status, web_stops
+from rbs.sender import (
+    keyid,
+    pairing,
+    rebuild,
+    render,
+    store,
+    web,
+    web_auth,
+    web_kit,
+    web_status,
+    web_stops,
+)
 from rbs.version import banner
 
 CONF_NAME = "gocryptfs.conf"
@@ -97,6 +112,12 @@ def init_view(directory: Path, runner: Callable = subprocess.run) -> bool:
     os.chmod(tmp, 0o600)
     os.replace(tmp, conf)
     return True
+
+
+def keys_missing(directory: Path) -> bool:
+    """True for a Sender that has no encryption settings and no view password: it waits for the
+    owner's choice instead of making keys."""
+    return not (directory / CONF_NAME).exists() and not (directory / PASS_NAME).exists()
 
 
 def init_wireguard_key(directory: Path) -> bool:
@@ -455,7 +476,7 @@ def start_pairing(directory: Path, net: store.Network, stop: threading.Event) ->
 # --- web page ---------------------------------------------------------------------------------
 
 
-def start_web(directory: Path, net: store.Network, stop: threading.Event) -> None:
+def start_web(directory: Path, net: store.Network, stop: threading.Event, starter: Starter) -> None:
     """The web page. If it cannot start the Sender keeps running: backups never depend on it."""
     password = os.environ.pop("SENDER_PASSWORD", None)  # no program we start needs it
     try:
@@ -484,6 +505,9 @@ def start_web(directory: Path, net: store.Network, stop: threading.Event) -> Non
             reload=lambda: reload(directory, net),
             links=links_missed,
             env_password=outcome,
+            waiting=starter.waiting,
+            start_fresh=starter.start_fresh,
+            rebuild=starter.rebuild,
         )
         server = web.make_server(ctx)
     except (st.StateError, OSError, ValueError) as exc:
@@ -497,36 +521,128 @@ def start_web(directory: Path, net: store.Network, stop: threading.Event) -> Non
 # --- start ------------------------------------------------------------------------------------
 
 
+class Starter:
+    """Opens the encrypted view and the file share, once there are keys. At a normal start that
+    is right away; a fresh Sender calls `start_fresh` or `rebuild` from the web page, which then
+    open them without a restart. `lock` makes sure only one choice is ever made."""
+
+    def __init__(self, directory: Path, net: store.Network) -> None:
+        self.directory = directory
+        self.net = net
+        self.lock = threading.Lock()
+        self.ready = threading.Event()  # the view and the share are open
+        self.failed = threading.Event()  # opening them failed after the keys were saved
+        self.closed = False  # a stop was asked for: no new choice is taken
+        self.view: subprocess.Popen | None = None
+        self.smbd: subprocess.Popen | None = None
+
+    def waiting(self) -> bool:
+        return not self.ready.is_set() and keys_missing(self.directory)
+
+    def prepare(self) -> None:
+        """The fingerprint of the keys, then the encrypted view."""
+        current = keyid.compute(self.directory)
+        keyid.save(current)
+        for name in record_key_ids(self.directory, current):
+            log(f"Recorded the encryption keys now in use for {name!r}.")
+        self.view = mount_view(self.directory)
+        log("The encrypted view of /data is open (read-only).")
+
+    def share(self) -> None:
+        kept = store.load(self.directory)
+        store_removed_shares({k.share for k in kept if k.id not in withheld_keepers(kept)})
+        log("Starting the file share.")
+        self.smbd = subprocess.Popen(
+            ["smbd", "--foreground", "--no-process-group", "--debug-stdout"]
+        )
+        self.ready.set()
+
+    def _open_late(self) -> None:
+        """After the choice: the same steps a normal start takes, on the running tunnel."""
+        try:
+            self.prepare()
+            apply_keepers(self.directory, self.net, reload_samba=False)
+            self.share()
+        except BaseException:
+            if self.view is not None:
+                stop_child(self.view, 10)
+                run(["fusermount3", "-u", "-z", render.ENC_DIR], check=False)
+            self.failed.set()
+            raise
+
+    def _choose(self, save: Callable[[], None]) -> None:
+        with self.lock:
+            if self.closed:
+                raise st.StateError("The Sender is stopping.")
+            if not keys_missing(self.directory) or self.ready.is_set():
+                raise st.StateError(rebuild.ALREADY)
+            save()
+            self._open_late()
+
+    def start_fresh(self) -> None:
+        def save() -> None:
+            init_view(self.directory)
+            log("Made the encrypted view's password and settings (the owner chose to start fresh).")
+
+        self._choose(save)
+
+    def rebuild(self, text: str) -> None:
+        def save() -> None:
+            config, password = rebuild.check(text, self.directory, check_conf)
+            rebuild.save(self.directory, config, password)
+            web_kit.mark_saved(self.directory, time.time())  # the owner has the kit: they gave it
+            log("Saved the encryption settings from the owner's recovery kit.")
+
+        self._choose(save)
+
+    def wait(self, stop: threading.Event) -> str:
+        """Until the owner has chosen and the share is open. Returns "ready", "failed" or "stop"."""
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop.set())
+        while not (stop.is_set() or self.failed.is_set()):
+            if self.ready.wait(0.5):
+                return "ready"
+        with self.lock:  # a choice in the middle of opening finishes first
+            self.closed = True
+            if self.ready.is_set():
+                return "ready"
+        return "failed" if self.failed.is_set() else "stop"
+
+
 def start() -> int:
     print(banner(), flush=True)
     net, directory = settings()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     Path("/run/rbs").mkdir(mode=0o700, parents=True, exist_ok=True)
-    if init_view(directory):
+    waiting = keys_missing(directory)
+    if not waiting and init_view(directory):
         log("Made the encrypted view's password and settings (first start).")
     if init_wireguard_key(directory):
         log("Made the Sender's WireGuard key (first start).")
     with store.locked(directory):
         pairing.expire(directory, time.time())
-    current = keyid.compute(directory)
-    keyid.save(current)
-    for name in record_key_ids(directory, current):
-        log(f"Recorded the encryption keys now in use for {name!r}.")
-    view = mount_view(directory)
-    log("The encrypted view of /data is open (read-only).")
+    starter = Starter(directory, net)
+    if waiting:
+        keyid.FILE.unlink(missing_ok=True)  # nothing from an earlier run is known now
+    else:
+        starter.prepare()
     mode = wireguard_up(directory, net, os.environ.get("RBS_WG_USERSPACE") == "1")
     log(f"The private tunnel is up ({mode}).")
     apply_keepers(directory, net, reload_samba=False)
-    kept = store.load(directory)
-    store_removed_shares({k.share for k in kept if k.id not in withheld_keepers(kept)})
-    log("Starting the file share.")
-    smbd = subprocess.Popen(["smbd", "--foreground", "--no-process-group", "--debug-stdout"])
+    if not waiting:
+        starter.share()
     stop = threading.Event()
     threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
     start_pairing(directory, net, stop)
-    start_web(directory, net, stop)
-    return supervise(view, smbd, stop=stop)
+    start_web(directory, net, stop, starter)
+    if waiting:
+        log("No encryption keys yet. Waiting for the owner to choose on the web page.")
+        outcome = starter.wait(stop)
+        if outcome != "ready":
+            log("Stopping.")
+            return 0 if outcome == "stop" else 1
+    return supervise(starter.view, starter.smbd, stop=stop)
 
 
 # --- Keeper commands --------------------------------------------------------------------------
@@ -610,8 +726,12 @@ def links_missed() -> int:
 def health() -> int:
     """Exit 0 when the view is open. Prints one JSON line (the web UI will read it)."""
     ok = view_is_healthy()
-    print(json.dumps({"view": "ok" if ok else "down", "links_not_backed_up": links_missed()}))
-    return 0 if ok else 1
+    waiting = not ok and keys_missing(
+        Path(os.environ.get("RBS_APPDATA", str(store.DEFAULT_DIR)))
+    )  # waiting for the owner's choice: not a failure
+    state = "ok" if ok else "waiting" if waiting else "down"
+    print(json.dumps({"view": state, "links_not_backed_up": links_missed()}))
+    return 0 if ok or waiting else 1
 
 
 def main(argv: list[str] | None = None) -> int:

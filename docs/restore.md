@@ -6,6 +6,8 @@ This works even if your own NAS is gone. You need two things:
 - **A copy of the locked backup folder** from your friend (part 1).
 - **Your recovery kit:** the file `gocryptfs.conf` plus its password, or the paper master key on its own.
 
+Want to carry on backing up with a new Sender, not only get files back? See "If your Sender is lost or rebuilt" in the README: the same recovery kit rebuilds the Sender on its web page.
+
 ## Part 1: for the friend who keeps the copy
 
 1. Open the folder you gave the Keeper for backups. Inside is one folder per backup job, for example `photos`.

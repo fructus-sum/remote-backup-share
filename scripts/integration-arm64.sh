@@ -44,6 +44,7 @@ phase_down() { # remove the Keepers, then the Sender, then their volumes (the ne
 start_sender() { # then wait until it is ready
   docker volume create "$ID-data" >/dev/null; docker volume create "$ID-app" >/dev/null
   tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/docs /data/My\ Photos && for i in 1 2 3; do head -c 20000 /dev/urandom > /data/docs/f$i.bin; done && echo hello > "/data/My Photos/note é.txt"'
+  init_keys app
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin "${SENV[@]}" \
     -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
   wait_for 300 sender_ready
@@ -99,6 +100,7 @@ out="$(docker run --rm --name "$ID-kempty" "${LIMITS[@]}" -v "$ID-e1:/etc/backup
 echo "$out" | grep -q "This Keeper is not paired yet\." && pass "1a. arm64 Keeper with no state says it is not paired" || { fail "1a. arm64 Keeper with no state says it is not paired"; echo "$out" | tail -5 | sed 's/^/      | /'; }
 SIMG=$ARM_S; OTHER_S=$AMD_S
 docker volume create "$ID-data" >/dev/null; docker volume create "$ID-app" >/dev/null
+init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e RBS_WG_USERSPACE=1 -e SENDER_ENDPOINT="$SENDER:51820" -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$ARM_S" >/dev/null
 if [ "$NFT_OK" = 1 ]; then
   wait_for 300 sender_ready && pass "1b. arm64 Sender comes up with /data and /appdata" || { fail "1b. arm64 Sender comes up"; docker logs "$SENDER" 2>&1 | tail -10 | sed 's/^/      | /'; }

@@ -26,6 +26,7 @@ docker network create "$NET" >/dev/null
 GATEWAY="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$NET")"
 for v in data app; do docker volume create "$ID-$v" >/dev/null; done
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/docs && for i in 1 2 3 4; do head -c 20000 /dev/urandom > /data/docs/f$i.bin; done && echo hello > /data/docs/note.txt'
+init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -p "$GATEWAY:$HOSTPORT:51820/udp" \
   -e SENDER_ENDPOINT="$GATEWAY:$HOSTPORT" -e TZ=Europe/Berlin \

@@ -3,6 +3,20 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.5]
+
+### Added
+- **Rebuild a lost Sender from its recovery kit.** On the web page, choose **Rebuild from your
+  recovery kit**, give it `recovery-kit.txt` (or paste its text), and the Sender checks the kit
+  and carries on with the same encryption keys. Add each Keeper again with a new code: it accepts
+  the Sender and continues its backup history, copying only what changed.
+
+### Changed
+- A new Sender no longer makes encryption keys by itself. Everything else starts, and the web
+  page asks you to choose **Start fresh** or **Rebuild from your recovery kit**. It then opens the
+  encrypted view without a restart. Until you choose, Add a Keeper is not offered. Existing
+  Senders are not affected.
+
 ## [0.1.4]
 
 ### Added

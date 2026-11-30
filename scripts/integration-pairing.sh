@@ -25,6 +25,7 @@ fi
 docker network create "$NET" >/dev/null
 for v in data app; do docker volume create "$ID-$v" >/dev/null; done
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/docs /data/photos && for i in 1 2 3 4 5 6 7 8; do head -c 20000 /dev/urandom > /data/docs/f$i.bin; done && echo hello > /data/photos/note.txt'
+init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin \
   -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
@@ -269,6 +270,7 @@ OLD_SUM="$(kfind)"; OLD_SNAPS="$(ksnaps sender)"
 docker stop -t 30 "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
 docker volume create "$ID-app2" >/dev/null
 SENDER_PW="integration-test-password-1"
+init_keys app2
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$SENDER_PW" \
   -v "$ID-data:/data:ro" -v "$ID-app2:/appdata" "$SIMG" >/dev/null
@@ -293,6 +295,14 @@ tool -v "$ID-app2:/appdata" --entrypoint sh "$SIMG" -c 'rm -f /appdata/gocryptfs
 docker start "$SENDER" >/dev/null
 web_ready_twice() { [ "$(docker logs "$SENDER" 2>&1 | grep -c "The web page is ready")" -ge 2 ]; }
 wait_for 90 web_ready_twice || note "the Sender did not come back as expected"
+sleep 3
+# With no keys the Sender waits for the owner's choice (its health stays fine); "Start fresh" then opens it.
+connects "$SENDER" 10.254.0.1 445 && fail "11m2. with no keys the file share waits for a choice" || pass "11m2. with no keys the file share waits for a choice"
+sx rbs-sender health | grep -q '"view": "waiting"' && pass "11m3. its health says it is waiting, not failing" || fail "11m3. its health says it is waiting"
+docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
+sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /login "password=$SENDER_PW" >/dev/null 2>&1
+sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /setup/fresh --token-from / 2>&1 | grep -q "^STATUS 303" && pass "11m4. 'Start fresh' on the page opens the share without a restart" || fail "11m4. 'Start fresh' on the page"
+wait_for 60 sender_ready || note "the file share did not open"
 sleep 3
 [ "$(shares)" = 0 ] && pass "11n. the share is withheld: the Sender offers no share" || fail "11n. the share is withheld"
 [ "$(smbusers)" = 1 ] && [ "$(keeper_count)" = 1 ] && pass "11o. the Keeper stays paired (entry and login kept)" || fail "11o. the Keeper stays paired"

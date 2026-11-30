@@ -72,6 +72,7 @@ os.makedirs("/data/My Documents/empty one", exist_ok=True)
 for name in ["report final (v2).txt", "Fotos (2019) é/Ünï côdé ñ 日本.txt", "n" * 251 + ".txt"]:
     open(os.path.join("/data/My Documents", name), "w").write("awkward name\n")
 os.utime("/data/My Documents/report final (v2).txt", (946684800, 946684800))'
+init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$PW" \
   -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null

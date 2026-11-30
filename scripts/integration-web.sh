@@ -24,6 +24,7 @@ JAR="$WORK/jar"
 
 start_sender() { # [docker env options...]: (re)start the Sender on the same volumes
   docker stop -t 30 "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
+  init_keys app
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e RBS_TEST_LOCKOUT_SECONDS=$LOCK -e RBS_TEST_SILENT_SECONDS=$SILENT "$@" \
     -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null

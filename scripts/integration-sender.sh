@@ -60,6 +60,11 @@ sx() { docker exec -i "$SENDER" "$@"; }
 tool() { # image args...: a throw-away container with the usual limits
   docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 "$@"
 }
+init_keys() { # appdata-volume-name (like app): make the encryption keys, as "Start fresh" does.
+  # A fresh Sender waits for the owner's choice on its web page; this script is not about that choice.
+  tool -v "$ID-data:/data:ro" -v "$ID-$1:/appdata" --entrypoint python "$SIMG" -c \
+    'from pathlib import Path; from rbs.sender import start; start.init_view(Path("/appdata"))'
+}
 wait_for() { # seconds command...
   local n="$1"; shift
   for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
@@ -80,6 +85,7 @@ handshake() { # container: has it completed a WireGuard handshake?
   [ -n "$t" ] && [ "$t" != 0 ]
 }
 start_sender() {
+  init_keys app
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin \
     -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null

@@ -145,6 +145,9 @@ changing the Sender's address or port later means pairing each Keeper again.
 
 1. Start the Sender and open its web page (`http://<your machine>:8080`). Log in with
    `SENDER_PASSWORD`, then remove that setting and restart the container.
+   A new Sender asks how to set up first: click **Start fresh** (the Sender makes your
+   encryption keys). If you are rebuilding a lost Sender, see
+   [If your Sender is lost or rebuilt](#if-your-sender-is-lost-or-rebuilt) instead.
 2. Download the **recovery kit** and keep it away from this machine (print it too if you like).
    Click "I've saved it somewhere safe". Without it, nobody can unlock your backups.
 3. Click **Add a Keeper**, give it a name, and copy the **pairing code**. It works once and runs
@@ -183,6 +186,9 @@ Set these as environment variables (or the matching fields in the Unraid templat
 
 Open it on your home network only (it uses plain HTTP, and a Keeper cannot reach it).
 
+- **Set up this Sender:** shown instead of the list on a Sender that has no encryption keys yet,
+  with **Start fresh** and **Rebuild from your recovery kit**. Nothing else works until you
+  choose, and the Sender never makes keys on its own.
 - **Your Keepers:** one line each in plain words ("Backing up normally. Last copy 3 hours ago.",
   "Waiting for you to set up email.", "Can't reach this Keeper since 28 Nov, 14:05.").
 - **Add a Keeper** makes a pairing code. Codes not used yet are listed with a Cancel button.
@@ -204,6 +210,23 @@ Lost your NAS? Follow [How to get your files back](docs/restore.md). The same gu
 Sender's web page ("Getting files back", open without a login) and inside the downloaded
 `recovery-kit.txt`. You need Docker, one dated backup folder copied from your friend's Keeper, and
 your recovery kit.
+
+## If your Sender is lost or rebuilt
+
+If the Sender (or its settings folder) is gone but your files and your Keepers' copies are fine,
+you can carry on with the same backup history:
+
+1. Set up a new Sender with the same files in `/data` (and a new, empty settings folder). Log in
+   to its web page. It asks how to set up: choose **Rebuild from your recovery kit**.
+2. Choose your `recovery-kit.txt` file, or paste its text, and click **Rebuild this Sender**.
+   The Sender checks the kit before it saves anything. It needs the whole file, not only the
+   master key.
+3. Click **Add a Keeper** for each Keeper again and send each friend a new code. They pair as
+   before. Their backups continue where they left off, and only the changes are copied.
+
+Never click **Start fresh** for this: it makes new keys, and the old backups can no longer be
+continued with them. If you keep a copy of the Sender's settings folder (`/appdata`), restoring
+it is even simpler: the Keepers stay paired and nothing has to be done on the page.
 
 ## Updating
 

@@ -18,6 +18,10 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   recovery kit, the email step, the remote screen, safety-stop names, the silent notice):
   `scripts/integration-web.sh` (about 20 minutes; one Sender and up to two Keepers). The three
   integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
+- Test rebuilding a lost Sender from its recovery kit (the first-run choice, refused kits, the
+  Keeper added again, only changed files copied): `scripts/integration-rebuild.sh` (about 10
+  minutes). A fresh Sender waits for that choice, so the other scripts make the keys first with
+  `init_keys` from `scripts/integration-lib.sh` (the same code "Start fresh" runs).
 - Build the Sender image (as `rbs-sender:dev`): `scripts/build-sender.sh`. gocryptfs 2.7.0 is built
   from its official source release (pinned by checksum, with its Go dependencies included, so the
   build needs no network after the download) in a pinned Go image on the build machine, static and
@@ -82,6 +86,12 @@ scripts can shorten waits.
   different `SENDER_PASSWORD` later replaces it and logs everyone out. Five wrong passwords in a
   row lock the login for 15 minutes (kept across restarts). A session ends after 2 hours without
   use or 12 hours in all.
+- **First run:** with no `gocryptfs.conf` and no `gocryptfs.pass` in `/appdata` the Sender makes
+  no keys. It starts the tunnel, the pairing service and the web page, and waits (health reports
+  `waiting`, not a failure). "Start fresh" (`init_view`) or "Rebuild" (`rebuild.check`, then
+  `rebuild.save`) is run by `start.Starter`, which then works out the key fingerprint and opens
+  the encrypted view and Samba on the running container. A master-key-only kit is refused:
+  gocryptfs cannot make a settings file for a given master key and a password file together.
 - **Keeper list:** one plain-words line per Keeper, checked in the background every minute.
 - **Remote screen:** a terminal in the browser that runs `ssh` to the Keeper with that Keeper's
   key and pinned host key; the Keeper's forced command allows nothing but its backup screen. It

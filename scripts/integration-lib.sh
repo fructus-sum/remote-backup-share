@@ -60,6 +60,12 @@ handshake() {
   t="$(docker exec "$1" wg show wg0 latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')"
   [ -n "$t" ] && [ "$t" != 0 ]
 }
+init_keys() { # appdata-volume-name (like app): make the encryption keys, as "Start fresh" does.
+  # A fresh Sender waits for the owner's choice on its web page; scripts that are not about that
+  # choice make the keys the same way before they start it (the existing keys are never touched).
+  tool -v "$ID-data:/data:ro" -v "$ID-$1:/appdata" --entrypoint python "$SIMG" -c \
+    'from pathlib import Path; from rbs.sender import start; start.init_view(Path("/appdata"))'
+}
 sender_ready() { docker logs "$SENDER" 2>&1 | grep -q "The pairing service is ready" && connects "$SENDER" 10.254.0.1 445; }
 kname() { echo "$ID-k$1"; }
 kvol() { # keeper-name: its five volumes as docker options
