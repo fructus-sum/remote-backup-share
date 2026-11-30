@@ -62,6 +62,8 @@ def test_ssh_files(state):
         "KbdInteractiveAuthentication no",
         "PermitRootLogin no",
         "AllowUsers rbs-remote",
+        "DisableForwarding yes",
+        "PermitUserEnvironment no",
     ):
         assert line in cfg.splitlines()
     assert render.render_authorized_keys(state) == (

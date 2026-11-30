@@ -3,6 +3,20 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.7]
+
+### Changed
+- **The Keeper finds its way back to the Sender on its own.** It checks the tunnel every 30
+  seconds. If the Sender has been silent for 3 minutes it logs "Lost contact with the Sender",
+  looks the Sender's name up again, and if that is not enough sets the tunnel up again (and
+  starts the built-in WireGuard again if it had stopped), waiting longer between tries but never
+  giving up. It logs "Back in contact" when it works. A name that cannot be looked up no longer
+  holds anything up: the Keeper keeps the last address and says so once.
+- The watcher that does this is restarted if it ever stops.
+- The Sender starts the built-in WireGuard again if it has stopped, without restarting.
+- The Keeper's remote-screen login is stricter: it allows no forwarding of any kind and ignores
+  environment settings from the login.
+
 ## [0.1.6]
 
 ### Added

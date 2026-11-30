@@ -70,6 +70,12 @@ scripts can shorten waits.
 | --- | --- | --- |
 | `RBS_TEST_LOCKOUT_SECONDS` | Sender | Length of the login lock-out (default 15 minutes). |
 | `RBS_TEST_SILENT_SECONDS` | Sender | When a Keeper counts as silent (default 2 days). |
+| `RBS_TEST_TUNNEL_CHECK_SECONDS` | both | How often the tunnel is checked (default 30). |
+| `RBS_TEST_TUNNEL_HEALTHY_SECONDS` | Keeper | Handshake age that counts as lost contact (default 180). |
+| `RBS_TEST_TUNNEL_REFRESH_SECONDS` | Keeper | How often the Sender's name is looked up while healthy (default 300). |
+| `RBS_TEST_TUNNEL_REAPPLY_SECONDS` | Keeper | Silence before the whole peer is set up again (default 180). |
+| `RBS_TEST_TUNNEL_BACKOFF_SECONDS`, `RBS_TEST_TUNNEL_BACKOFF_MAX_SECONDS` | Keeper | First and longest wait between recovery rounds (default 30 and 300). |
+| `RBS_TEST_TUNNEL_LOG_GAP_SECONDS` | Keeper | Least time between two logged recovery lines of one kind (default 300). |
 | `RBS_APPDATA` | Sender | Where the Sender keeps its settings (default `/appdata`). |
 | `RBS_STATE_DIR` | Keeper | Where the Keeper keeps its pairing state (default `/var/lib/rbs`). |
 | `SENDER_WG_PORT` | Sender | The Sender's WireGuard port inside the container (default `51820`). Users change the host side of the port mapping instead; changing this needs the mapping changed to match. |
@@ -77,6 +83,19 @@ scripts can shorten waits.
 | `RBS_LINKS_POSIX` | Keeper | `1` mounts the share with the `posix` option (off by default). |
 | `RBS_XTERM_DIR` | Sender | Where the xterm.js files are (default `third_party/xterm/` in the image). |
 | `RBS_RESTORE_GUIDE` | Sender | Where the restore guide is read from (default `/usr/share/rbs/restore.md`). |
+
+### The tunnel watcher (Keeper)
+
+`src/rbs/keeper/watch.py`. Start-up leaves a small supervisor (`python -m rbs.keeper watch-tunnel`,
+its own session) next to the backup program; it runs the worker (`watch-tunnel-worker`) and starts
+it again after 5 seconds or more whenever it ends. The worker looks at `wg show wg0
+latest-handshakes` every 30 s. Under 3 minutes old is healthy (and the name is looked up again
+every 5 minutes). Otherwise, in rounds with a doubling wait (30 s up to 5 minutes): look the name up
+(5 s limit, last good address kept on failure) and set `address:port`; after 3 minutes of silence
+also `wg setconf` again; with the built-in WireGuard and a dead process, clear `wg0`, start
+`wireguard-go` and apply everything again. The Sender dials nobody: it only restarts a dead built-in
+WireGuard (a thread in `sender/start.py`); a Keeper's new address is followed by WireGuard itself.
+`scripts/integration-reconnect.sh` tests it with no container restarted.
 
 ### The Sender's web page
 

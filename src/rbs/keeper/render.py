@@ -217,6 +217,8 @@ PubkeyAuthentication yes
 UsePAM no
 X11Forwarding no
 AllowTcpForwarding no
+DisableForwarding yes
+PermitUserEnvironment no
 PermitTunnel no
 PrintMotd no
 StrictModes yes

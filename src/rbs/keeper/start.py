@@ -12,8 +12,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from rbs import proc
 from rbs import state as st
-from rbs.keeper import render
+from rbs.keeper import render, watch
 from rbs.proc import run, wg_interface_create
 from rbs.version import banner
 
@@ -22,7 +23,6 @@ NOT_PAIRED = (
     "to the container settings and start it again."
 )
 EMAIL_FREEZE_REASON = "Waiting for the owner to confirm the email address"
-ENDPOINT_REFRESH_SECONDS = 300
 BC_CONFIG = Path("/etc/backup-controller/config.yaml")
 NAMES_KEY = Path("/etc/backup-controller/names-endpoint.key")
 
@@ -105,21 +105,30 @@ def wait_for_handshake(seconds: int = 20) -> bool:
     return False
 
 
+def set_endpoint_to(state: st.KeeperState, target: str, runner: Callable = run) -> int:
+    """Point the peer at `target` (`address:port`, never a name, so `wg` cannot wait on DNS)."""
+    return runner(["wg", "set", "wg0", "peer", state.sender_pub, "endpoint", target], check=False)
+
+
 def set_endpoint(state: st.KeeperState, runner: Callable = run) -> int:
-    return runner(
-        ["wg", "set", "wg0", "peer", state.sender_pub, "endpoint", state.endpoint], check=False
+    """Look the Sender's name up (with a time limit) and point the peer at the answer. When the
+    name cannot be looked up the peer keeps its last address; the watcher tries again later."""
+    address = watch.resolve(state.host, watch.Timing.from_env().dns_timeout)
+    if address is None:
+        log("The Sender's name could not be looked up yet; the tunnel will try again.")
+        return 1
+    return set_endpoint_to(
+        state, watch.with_port(address, state.endpoint.rpartition(":")[2]), runner
     )
 
 
-def keep_endpoint_fresh(directory: Path) -> None:
-    """Runs on its own: sets the Sender's endpoint again every 5 minutes, so a home
-    address that changes is followed."""
-    while True:
-        time.sleep(ENDPOINT_REFRESH_SECONDS)
-        try:
-            set_endpoint(st.load(directory))
-        except st.StateError:
-            pass
+def restart_tunnel(state: st.KeeperState, directory: Path, speed: int | None) -> None:
+    """The built-in WireGuard has died: clear what it left, start it again and put the
+    tunnel, its address, route and speed limit back."""
+    run(["ip", "link", "del", "wg0"], check=False)
+    proc.WG_SOCKET.unlink(missing_ok=True)
+    wireguard_up(state, directory, True)
+    apply_speed_limit(speed)
 
 
 def apply_firewall(state: st.KeeperState, runner: Callable = run, pairing: bool = False) -> None:
@@ -286,7 +295,7 @@ def start(directory: Path) -> int:
     hold_until_email_confirmed()
     start_sshd(state)
     subprocess.Popen(
-        [sys.executable, "-m", "rbs.keeper", "keep-endpoint"],
+        [sys.executable, "-m", "rbs.keeper", "watch-tunnel"],
         start_new_session=True,
     )
     log("Starting the backup program.")
@@ -301,8 +310,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     directory = Path(os.environ.get("RBS_STATE_DIR", str(st.DEFAULT_DIR)))
     try:
-        if args == ["keep-endpoint"]:
-            keep_endpoint_fresh(directory)
+        if args == ["watch-tunnel"]:
+            watch.supervise_worker()
+            return 0
+        if args == ["watch-tunnel-worker"]:
+            watch.run_worker(directory)
             return 0
         return start(directory)
     except st.StateError as exc:

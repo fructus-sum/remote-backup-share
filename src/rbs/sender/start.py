@@ -335,6 +335,36 @@ def watch_endpoints(directory: Path, stop: threading.Event) -> None:
             log(f"Could not save the Keepers' addresses: {exc}")
 
 
+WIREGUARD_EVERY_SECONDS = 30
+
+
+def wireguard_alive(runner: Callable = subprocess.run) -> bool:
+    return runner(["wg", "show", "wg0"], capture_output=True, check=False).returncode == 0
+
+
+def restart_wireguard(directory: Path, net: store.Network, runner: Callable = run) -> None:
+    """The built-in WireGuard has died: clear what it left, start it again and put the tunnel,
+    its address and all Keepers back (their last addresses are in the settings)."""
+    runner(["ip", "link", "del", "wg0"], check=False)
+    proc.WG_SOCKET.unlink(missing_ok=True)
+    wireguard_up(directory, net, True)
+    apply_keepers(directory, net, reload_samba=False)
+
+
+def watch_wireguard(directory: Path, net: store.Network, stop: threading.Event) -> None:
+    """Runs on its own thread, only with the built-in WireGuard: if it has died, starts it again.
+    (A thread, not `supervise`: that one ends the container, and a new tunnel needs no restart.)"""
+    interval = float(os.environ.get("RBS_TEST_TUNNEL_CHECK_SECONDS") or WIREGUARD_EVERY_SECONDS)
+    while not stop.wait(interval):
+        try:
+            if not wireguard_alive():
+                log("The built-in WireGuard had stopped. Starting it again.")
+                restart_wireguard(directory, net)
+                log("The private tunnel is back.")
+        except Exception as exc:  # keep watching whatever happens
+            log(f"Could not start the built-in WireGuard again; will retry ({type(exc).__name__}).")
+
+
 def write_wg_conf(directory: Path, net: store.Network, keepers: list[store.Keeper]) -> None:
     waiting, _ = pairing.live_entries(directory, time.time())
     conf = render.render_wg_conf(
@@ -639,6 +669,8 @@ def start() -> int:
     stop = threading.Event()
     threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
+    if mode == "userspace":
+        threading.Thread(target=watch_wireguard, args=(directory, net, stop), daemon=True).start()
     start_pairing(directory, net, stop)
     start_web(directory, net, stop, starter)
     if waiting:

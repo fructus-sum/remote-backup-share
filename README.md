@@ -309,6 +309,10 @@ For those, do one of these:
 
 - **The Keeper cannot connect:** check that the UDP port is forwarded to the Sender and that
   `SENDER_ENDPOINT` is a name or address and port your friend can reach.
+- **The Keeper says "Lost contact with the Sender":** it checks the tunnel every 30 seconds and tries
+  again by itself (looking the Sender's name up again, then setting the tunnel up again), so a
+  Sender whose home address changed is found again within a few minutes. "Back in contact" in the
+  log means it worked. If it never does, check that the Sender is running and its UDP port is open.
 - **"Paired" and the Keeper stopped:** that is normal. Remove `RBS_PAIRING_CODE` and start it again.
 - **"Your encryption keys are not the ones ... backups were made with" (Sender's web page):** the
   Sender now has other encryption keys than when this Keeper's backups were made, so it no longer

@@ -186,6 +186,7 @@ write_state "$ID-rbs" || { echo "could not write the Keeper state"; exit 1; }
 
 echo "== 9. not paired"
 out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-rbs0:/var/lib/rbs" "$IMG" 2>&1)"; rc=$?
+out="$(printf '%s\n' "$out" | grep -v '^Remote Backup Share ')"  # the version line comes first
 if [ "$rc" = 2 ] && [ "$out" = "This Keeper is not paired yet. Add the pairing code from your friend's Sender to the container settings and start it again." ]; then
   pass "9. no state and no code: exit 2 with the plain message"
 else
@@ -369,6 +370,7 @@ if wait_for 90 sh -c "[ -z \"\$(docker ps -aq --filter name=$KEEPER)\" ]" && sta
 else fail "C4. the Keeper starts with the built-in WireGuard and a limit"; klog | tail -10 | sed 's/^/      | /'; fi
 stop_keeper
 out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-rbs:/var/lib/rbs" -e MAX_TRANSFER_SPEED_MBPS=fast "$IMG" 2>&1)"; rc=$?
+out="$(printf '%s\n' "$out" | grep -v '^Remote Backup Share ')"
 if [ "$rc" = 2 ] && [ "$out" = "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, such as 20, or empty for no limit." ]; then pass "C3. a bad speed stops with the plain message"; else fail "C3. a bad speed stops with the plain message"; note "$rc $out"; fi
 
 echo "== bad limit"
