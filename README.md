@@ -32,7 +32,7 @@ services:
     devices:
       - /dev/fuse:/dev/fuse
       - /dev/net/tun:/dev/net/tun
-    # Only on hosts that use AppArmor (Debian, Ubuntu, probably UGOS; not Unraid).
+    # Only on hosts that use AppArmor (for example Debian and Ubuntu; Unraid does not use it).
     # Docker's default profile would block the encrypted view. Remove the '#' marks there.
     # security_opt:
     #   - apparmor=unconfined
@@ -43,7 +43,7 @@ services:
       # The web page, for your home network only. Never forward this port on your router.
       - "8080:8080"
     environment:
-      TZ: "Europe/London"
+      TZ: "Etc/UTC"  # your time zone, for example Europe/Berlin
       # The public name and WireGuard port that the Keepers connect to. Needed to add a Keeper.
       SENDER_ENDPOINT: "backup.example.org:51820"
       # First start only. At least 10 characters. Remove this line after the first start.
@@ -78,12 +78,12 @@ services:
       - DAC_READ_SEARCH
     devices:
       - /dev/net/tun:/dev/net/tun
-    # Only on hosts that use AppArmor (Debian, Ubuntu, probably UGOS; not Unraid).
+    # Only on hosts that use AppArmor (for example Debian and Ubuntu; Unraid does not use it).
     # Docker's default profile would block the share. Remove the '#' marks there.
     # security_opt:
     #   - apparmor=unconfined
     environment:
-      TZ: "Europe/London"
+      TZ: "Etc/UTC"  # your time zone, for example Europe/Berlin
       # First start only: the pairing code from the Sender. The Keeper pairs, says "Paired" and
       # stops. Then remove this line and start the container again.
       RBS_PAIRING_CODE: "RBS1-paste-the-code-here"
@@ -119,53 +119,6 @@ Then open the Docker tab, choose "Add Container" and pick `rbs-sender` or `rbs-k
 the fields and press Apply. Unraid does not use AppArmor, so the templates leave that line out.
 The same rules apply: the password and the pairing code are for the first start only, and
 changing the Sender's address or port later means pairing each Keeper again.
-
-## Development
-
-You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Controller).
-
-- Set up: `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
-- Checks: `.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest`
-- Build the Keeper image (Backup Controller v0.5.0, as `rbs-keeper:dev`): `scripts/build-keeper.sh`
-- Test the Keeper end to end against a stand-in Sender: `scripts/integration-keeper.sh`.
-  It starts short-lived containers, needs `NET_ADMIN` and the right to mount shares, and removes
-  everything when it ends.
-- Test pairing (real Sender, real Keepers, one-time codes, forced failures and roll-backs):
-  `scripts/integration-pairing.sh`. `scripts/integration-sender.sh` pairs its Keepers the same way.
-- Test the Sender's web page (password, lock-out, Add, Cancel, Remove, the Keeper list, the
-  recovery kit, the email step, the remote screen, safety-stop names, the silent notice):
-  `scripts/integration-web.sh` (about 20 minutes; one Sender and up to two Keepers). The three
-  integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
-- Build the Sender image (as `rbs-sender:dev`): `scripts/build-sender.sh`. gocryptfs 2.7.0 is built
-  from its official source release (pinned by checksum, with its Go dependencies included, so the
-  build needs no network after the download) in a pinned Go image on the build machine, static and
-  without OpenSSL, the same way for both architectures.
-- Both images build for amd64 and arm64 from the same Dockerfiles: `scripts/build-sender.sh --arch arm64`
-  and `scripts/build-keeper.sh --arch arm64` make `rbs-sender:dev-arm64` and `rbs-keeper:dev-arm64`
-  (the default is this machine's, tagged `:dev`). They are loaded into the local Docker only; nothing
-  is pushed.
-- Run everything before a merge (there is no CI): `scripts/check-all.sh`. It runs ruff, pytest, the
-  image builds and then each integration script one after another, waits while the machine load is
-  over 4, stops early on a lint or unit-test failure, and ends with one table (script, passed,
-  failed, minutes, log file). Add `--arm64` to include the arm64 checks (slow, off by default).
-- arm64 on an x86 machine: install `qemu-user-static` (`sudo apt-get install -y qemu-user-static`;
-  it only registers the arm64 handler), then `scripts/integration-arm64.sh`. It checks that both
-  arm64 images start, that gocryptfs, `gocryptfs-xray`, `wg`, `wireguard-go`, `smbd`, `rsync` and
-  `backupctl` run, and that `rbs-sender restore` opens a folder and kit made by the amd64 Sender.
-  The pairing and backup checks between the two architectures need a real arm64 machine: under
-  emulation the firewall can't start, so the script skips them and says why. Emulation is slow, so
-  it is not the whole suite.
-- Test the Sender end to end with two real Keepers: `scripts/integration-sender.sh`. It makes a test
-  folder (nested folders, 200 small files, a 50 MB file, unusual names), backs it up through the
-  encrypted view, decrypts the copy and compares it, renames folders, and checks the firewall,
-  removal and a restart. It needs about 1 GB of free disk and removes everything when it ends.
-- Test a WireGuard port that is not 51820 (the install files' `<host port>:51820/udp`):
-  `scripts/integration-port.sh` (about 1 minute). The Sender's port 51820 is published as 51999 on the
-  test network's own address only (never `0.0.0.0`), `SENDER_ENDPOINT` uses 51999, and a Keeper
-  pairs and makes one backup through it.
-- Test getting files back (`rbs-sender restore`): `scripts/integration-restore.sh`. One Sender with
-  awkward file names, one Keeper, one backup; then each kit form, the refusals, and the restore
-  guide's Linux options on a copy of one dated folder (about 10 minutes, needs about 500 MB).
 
 ## Getting files back
 
@@ -272,10 +225,8 @@ again until it runs out. Starting again with the same code set is refused; a dif
 a new pairing (the older settings are first copied to `previous/` in `/var/lib/rbs`).
 
 At its first normal start a Keeper holds its backups ("Waiting for the owner to confirm the email
-address") until the email address is set up and confirmed. Until the Sender web UI does this, use
-the Keeper's own screen: open the remote screen, go to More > Settings > Email, set the address,
-choose "Confirm this address", type in the code from the mailbox, then clear the hold with
-`docker exec -it keeper backupctl resume --all` (type `yes`).
+address") until its email address is set up and confirmed. The Sender's web page walks you through
+it: save the recovery kit, then "Set up email" on the Keeper's row (see "The Sender's web page").
 
 Other commands: `rbs-sender keeper list` (also shows waiting codes), `rbs-sender keeper remove <id or name>` (this also
 deletes the Keeper's remote-screen key, pinned host key and names key). The older way, a tar file
@@ -292,3 +243,50 @@ that port only to a Keeper whose code is waiting or in the middle of pairing.
 `tests/test_repo_hygiene.py` fails if a tracked file holds a private key, a personal email address,
 a public IP address or a tool name. To also guard personal names, list them one per line in the
 untracked file `.git/info/personal-words`.
+
+## Development
+
+You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Controller).
+
+- Set up: `python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
+- Checks: `.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest`
+- Build the Keeper image (Backup Controller v0.5.0, as `rbs-keeper:dev`): `scripts/build-keeper.sh`
+- Test the Keeper end to end against a stand-in Sender: `scripts/integration-keeper.sh`.
+  It starts short-lived containers, needs `NET_ADMIN` and the right to mount shares, and removes
+  everything when it ends.
+- Test pairing (real Sender, real Keepers, one-time codes, forced failures and roll-backs):
+  `scripts/integration-pairing.sh`. `scripts/integration-sender.sh` pairs its Keepers the same way.
+- Test the Sender's web page (password, lock-out, Add, Cancel, Remove, the Keeper list, the
+  recovery kit, the email step, the remote screen, safety-stop names, the silent notice):
+  `scripts/integration-web.sh` (about 20 minutes; one Sender and up to two Keepers). The three
+  integration scripts that use a Sender and real Keepers share `scripts/integration-lib.sh`.
+- Build the Sender image (as `rbs-sender:dev`): `scripts/build-sender.sh`. gocryptfs 2.7.0 is built
+  from its official source release (pinned by checksum, with its Go dependencies included, so the
+  build needs no network after the download) in a pinned Go image on the build machine, static and
+  without OpenSSL, the same way for both architectures.
+- Both images build for amd64 and arm64 from the same Dockerfiles: `scripts/build-sender.sh --arch arm64`
+  and `scripts/build-keeper.sh --arch arm64` make `rbs-sender:dev-arm64` and `rbs-keeper:dev-arm64`
+  (the default is this machine's, tagged `:dev`). They are loaded into the local Docker only; nothing
+  is pushed.
+- Run everything before a merge (there is no CI): `scripts/check-all.sh`. It runs ruff, pytest, the
+  image builds and then each integration script one after another, waits while the machine load is
+  over 4, stops early on a lint or unit-test failure, and ends with one table (script, passed,
+  failed, minutes, log file). Add `--arm64` to include the arm64 checks (slow, off by default).
+- arm64 on an x86 machine: install `qemu-user-static` (`sudo apt-get install -y qemu-user-static`;
+  it only registers the arm64 handler), then `scripts/integration-arm64.sh`. It checks that both
+  arm64 images start, that gocryptfs, `gocryptfs-xray`, `wg`, `wireguard-go`, `smbd`, `rsync` and
+  `backupctl` run, and that `rbs-sender restore` opens a folder and kit made by the amd64 Sender.
+  The pairing and backup checks between the two architectures need a real arm64 machine: under
+  emulation the firewall can't start, so the script skips them and says why. Emulation is slow, so
+  it is not the whole suite.
+- Test the Sender end to end with two real Keepers: `scripts/integration-sender.sh`. It makes a test
+  folder (nested folders, 200 small files, a 50 MB file, unusual names), backs it up through the
+  encrypted view, decrypts the copy and compares it, renames folders, and checks the firewall,
+  removal and a restart. It needs about 1 GB of free disk and removes everything when it ends.
+- Test a WireGuard port that is not 51820 (the install files' `<host port>:51820/udp`):
+  `scripts/integration-port.sh` (about 1 minute). The Sender's port 51820 is published as 51999 on the
+  test network's own address only (never `0.0.0.0`), `SENDER_ENDPOINT` uses 51999, and a Keeper
+  pairs and makes one backup through it.
+- Test getting files back (`rbs-sender restore`): `scripts/integration-restore.sh`. One Sender with
+  awkward file names, one Keeper, one backup; then each kit form, the refusals, and the restore
+  guide's Linux options on a copy of one dated folder (about 10 minutes, needs about 500 MB).
