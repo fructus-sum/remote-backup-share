@@ -362,7 +362,7 @@ def test_every_reply_has_the_safety_headers(site):
                                ("POST", "/login", {"password": "x"})):  # fmt: skip
         reply, _ = site.go(method, path, form)
         assert reply.getheader("X-Content-Type-Options") == "nosniff"
-        assert reply.getheader("Referrer-Policy") == "no-referrer"
+        assert reply.getheader("Referrer-Policy") == "same-origin"
         assert reply.getheader("Cache-Control") == "no-store"
         csp = reply.getheader("Content-Security-Policy")
         assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
