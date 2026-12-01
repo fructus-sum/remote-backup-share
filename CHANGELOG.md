@@ -3,6 +3,18 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.12]
+
+### Added
+- **A list of files to skip.** Common junk (`.DS_Store`, `Thumbs.db`, `*.tmp`, recycle bins and
+  similar; the full list is in the README) is no longer backed up, in any folder and on any
+  Keeper. The list is edited on the Sender's web page under **Files to skip**, with a **Restore
+  the defaults** button. It applies to existing installs too. A change starts when no Keeper has
+  files open (at most about three hours later) and shows "Waiting to apply" until then. Files you
+  start skipping look deleted to the Keepers, so a safety stop may ask you to approve.
+- When the list changes, the Sender opens its encrypted view and file share again. The Keepers'
+  shares are mounted again by their next folder check (every 10 minutes).
+
 ## [0.1.11]
 
 ### Changed

@@ -155,7 +155,9 @@ class Opened:
         monkeypatch.setattr(start, "init_view", lambda d: self.calls.append("init") or True)
         monkeypatch.setattr(keyid, "compute", lambda d: "0123456789abcdef")
         monkeypatch.setattr(keyid, "save", lambda value: self.calls.append(f"save {value}"))
-        monkeypatch.setattr(start, "mount_view", lambda d: self.calls.append("mount") or "view")
+        monkeypatch.setattr(
+            start, "mount_view", lambda d, p=None: self.calls.append("mount") or "view"
+        )
         monkeypatch.setattr(start, "apply_keepers", lambda *a, **k: self.calls.append("apply"))
         monkeypatch.setattr(start, "store_removed_shares", lambda s: set())
         monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: "smbd")
@@ -204,7 +206,7 @@ def test_only_one_choice_is_ever_taken(app, monkeypatch):
 def test_a_failed_opening_ends_the_start_so_docker_tries_again(app, monkeypatch):
     Opened(monkeypatch, app)
 
-    def broken(d):
+    def broken(d, p=None):
         raise st.StateError("Could not open the encrypted view of /data.")
 
     monkeypatch.setattr(start, "mount_view", broken)

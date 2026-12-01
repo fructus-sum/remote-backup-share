@@ -40,6 +40,7 @@ from rbs.sender import (
     pairing,
     rebuild,
     render,
+    skip,
     store,
     web,
     web_auth,
@@ -162,8 +163,11 @@ def ensure_reader() -> tuple[int, int]:
     return entry.pw_uid, entry.pw_gid
 
 
-def mount_view(directory: Path) -> subprocess.Popen:
+def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess.Popen:
+    """Open the encrypted view, leaving out the files on the skip list (`patterns`, or the saved
+    list)."""
     uid, gid = ensure_reader()
+    options = skip.mount_options(skip.load(directory) if patterns is None else patterns)
     Path(render.ENC_DIR).mkdir(exist_ok=True)
     web_stops.SOCKET.unlink(missing_ok=True)  # one left by an earlier run of the container
     child = subprocess.Popen(
@@ -171,7 +175,7 @@ def mount_view(directory: Path) -> subprocess.Popen:
             "gocryptfs", "-reverse", "-ro", "-fg", "-nosyslog", "-allow_other",
             "-force_owner", f"{uid}:{gid}", "-config", str(directory / CONF_NAME),
             "-passfile", str(directory / PASS_NAME), "-ctlsock", str(web_stops.SOCKET),
-            render.DATA_DIR, render.ENC_DIR,
+            *options, render.DATA_DIR, render.ENC_DIR,
         ],
         start_new_session=True,
     )  # fmt: skip
@@ -183,6 +187,10 @@ def mount_view(directory: Path) -> subprocess.Popen:
         time.sleep(0.2)
     child.terminate()
     raise st.StateError("Could not open the encrypted view of /data.")
+
+
+def start_smbd() -> subprocess.Popen:
+    return subprocess.Popen(["smbd", "--foreground", "--no-process-group", "--debug-stdout"])
 
 
 def view_is_healthy() -> bool:
@@ -255,21 +263,39 @@ def supervise(
     *,
     stop: threading.Event | None = None,
     unmount: Callable = run,
+    current: Callable[[], tuple[subprocess.Popen, subprocess.Popen]] | None = None,
+    guard: threading.Lock | None = None,
 ) -> int:
     """Wait until the encrypted view or Samba ends, or a stop is asked for, then stop both.
 
     Samba stops first, so nothing is reading the view; then the view is unmounted. Returns 0
-    after a requested stop and 1 when a child ended on its own (so Docker restarts it)."""
+    after a requested stop and 1 when a child ended on its own (so Docker restarts it).
+
+    The skip list can open the view and Samba again (`Starter.remount`). It does that while
+    holding `guard`, and `current` then gives the two new children."""
     stop = stop or threading.Event()
+    guard = guard or threading.Lock()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     while not stop.wait(0.5):
-        if view.poll() is not None:
-            log("The encrypted view stopped. Stopping the file share; Docker will start it again.")
-            break
-        if smbd.poll() is not None:
-            log("The file share stopped. Closing the encrypted view; Docker will start it again.")
-            break
+        with guard:
+            if current:
+                view, smbd = current()
+            if view.poll() is not None:
+                log(
+                    "The encrypted view stopped. Stopping the file share; Docker will start it "
+                    "again."
+                )
+                break
+            if smbd.poll() is not None:
+                log(
+                    "The file share stopped. Closing the encrypted view; Docker will start it "
+                    "again."
+                )
+                break
+    with guard:  # a change of the skip list in progress finishes first
+        if current:
+            view, smbd = current()
     requested = stop.is_set()
     if requested:
         log("Stopping.")
@@ -591,6 +617,8 @@ def start_web(
             start_fresh=starter.start_fresh,
             rebuild=starter.rebuild,
             check_kit=lambda text: kitcheck.check(text, directory, check_conf),
+            skip_pending=starter.skip_pending,
+            skip_changed=starter.skip_wake.set,
         )
         server = web.make_server(ctx)
     except (st.StateError, OSError, ValueError) as exc:
@@ -599,6 +627,38 @@ def start_web(
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=monitor.run, args=(stop, log), daemon=True).start()
     log(f"The web page is ready on port {web.PORT}.")
+
+
+# --- the skip list ----------------------------------------------------------------------------
+
+SKIP_CHECK_SECONDS = 30
+SKIP_MAX_WAIT_SECONDS = 3 * 3600  # then the view is opened again even if files are open
+
+
+def watch_skip(
+    starter: Starter,
+    stop: threading.Event,
+    *,
+    busy: Callable[[], bool] = skip.files_open,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Runs on its own thread: a changed skip list is applied (the view opened again) as soon as
+    no Keeper has files open, or after at most a few hours."""
+    since: float | None = None
+    pause = float(os.environ.get("RBS_TEST_SKIP_SECONDS") or SKIP_CHECK_SECONDS)
+    while not stop.is_set():
+        try:
+            if starter.skip_pending():
+                since = clock() if since is None else since
+                if clock() - since >= SKIP_MAX_WAIT_SECONDS or not busy():
+                    starter.remount()
+                    since = None
+            else:
+                since = None
+        except (OSError, st.StateError, subprocess.SubprocessError) as exc:
+            log(f"Could not apply the list of files to skip: {exc}")
+        starter.skip_wake.wait(pause)
+        starter.skip_wake.clear()
 
 
 # --- start ------------------------------------------------------------------------------------
@@ -618,6 +678,35 @@ class Starter:
         self.closed = False  # a stop was asked for: no new choice is taken
         self.view: subprocess.Popen | None = None
         self.smbd: subprocess.Popen | None = None
+        self.applied: list[str] = []  # the skip list the open view uses
+        self.guard = threading.Lock()  # held while the view and Samba are opened again
+        self.skip_wake = threading.Event()
+        self.after_remount: Callable[[], None] = lambda: None  # e.g. look at the folders again
+
+    def children(self) -> tuple[subprocess.Popen, subprocess.Popen]:
+        return self.view, self.smbd
+
+    def skip_pending(self) -> bool:
+        """The saved skip list is not the one the open view uses yet."""
+        return self.ready.is_set() and skip.load(self.directory) != self.applied
+
+    def remount(self) -> None:
+        """Open the encrypted view again with the saved skip list, and Samba with it (so it
+        serves the new view). The Keepers' shares go stale for a moment; they mount them again
+        by themselves at their next folder check."""
+        with self.guard:
+            patterns = skip.load(self.directory)
+            log("Applying the new list of files to skip: closing the encrypted view.")
+            stop_child(self.smbd, 10)
+            run(["fusermount3", "-u", render.ENC_DIR], check=False)
+            stop_child(self.view, 10)
+            if os.path.ismount(render.ENC_DIR):
+                run(["fusermount3", "-u", "-z", render.ENC_DIR], check=False)
+            self.view = mount_view(self.directory, patterns)
+            self.applied = patterns
+            self.smbd = start_smbd()
+            log("The encrypted view and the file share are open again with the new list.")
+        self.after_remount()
 
     def waiting(self) -> bool:
         return not self.ready.is_set() and keys_missing(self.directory)
@@ -628,16 +717,16 @@ class Starter:
         keyid.save(current)
         for name in record_key_ids(self.directory, current):
             log(f"Recorded the encryption keys now in use for {name!r}.")
-        self.view = mount_view(self.directory)
+        patterns = skip.load(self.directory)
+        self.view = mount_view(self.directory, patterns)
+        self.applied = patterns
         log("The encrypted view of /data is open (read-only).")
 
     def share(self) -> None:
         kept = store.load(self.directory)
         store_removed_shares({k.share for k in kept if k.id not in withheld_keepers(kept)})
         log("Starting the file share.")
-        self.smbd = subprocess.Popen(
-            ["smbd", "--foreground", "--no-process-group", "--debug-stdout"]
-        )
+        self.smbd = start_smbd()
         self.ready.set()
 
     def _open_late(self) -> None:
@@ -724,13 +813,17 @@ def start() -> int:
     folder_list = start_folders(directory, net, stop)
     start_pairing(directory, net, stop, folder_list)
     start_web(directory, net, stop, starter, folder_list)
+    starter.after_remount = folder_list.wake.set
+    threading.Thread(target=watch_skip, args=(starter, stop), daemon=True).start()
     if waiting:
         log("No encryption keys yet. Waiting for the owner to choose on the web page.")
         outcome = starter.wait(stop)
         if outcome != "ready":
             log("Stopping.")
             return 0 if outcome == "stop" else 1
-    return supervise(starter.view, starter.smbd, stop=stop)
+    return supervise(
+        starter.view, starter.smbd, stop=stop, current=starter.children, guard=starter.guard
+    )
 
 
 # --- Keeper commands --------------------------------------------------------------------------

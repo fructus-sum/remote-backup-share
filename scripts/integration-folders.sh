@@ -7,8 +7,9 @@
 #   3. a Keeper with the old single job switches over and keeps /backups/sender
 #   4. a new folder and a renamed folder; the folder list is refused for others
 #   5. a backup of one folder is restored with `rbs-sender restore --name`
-# Not covered here: the skip list (a later step) and a lowered copy count on the remote screen
-# (Backup Controller's own menu; by hand).
+#   6. the master skip list (0.1.12): defaults, a change on the web page waits while a Keeper has a
+#      file open, the view is opened again, and the Keepers' shares recover by themselves
+# Not covered here: a lowered copy count on the remote screen (Backup Controller's own menu; by hand).
 # usage: scripts/integration-folders.sh   (builds the images first if they are missing)
 set -uo pipefail
 
@@ -26,6 +27,7 @@ sender_run() { # [extra docker options...]
   docker rm -f "$SENDER" >/dev/null 2>&1
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e RBS_TEST_FOLDER_SCAN_SECONDS=10 \
+    -e SENDER_PASSWORD=skip-test-password -e RBS_TEST_SKIP_SECONDS=5 \
     -v "$ID-base:/data:ro" -v "$ID-img:/data/images:ro" -v "$ID-docs:/data/docs:ro" \
     -v "$ID-app:/appdata" "$@" "$SIMG" >/dev/null
 }
@@ -38,6 +40,52 @@ cfg() { # keeper-letter python-expression on the settings (as `c`)
   kx "$1" python -c "import yaml; c = yaml.safe_load(open('/etc/backup-controller/config.yaml')); print($2)"
 }
 jobs_of() { cfg "$1" "' '.join(sorted(c['jobs']))"; }
+view_plain() { # the plain names of the files in one folder of the view, decrypted by the view itself
+  sx python - "$1" <<'PY'
+import os, sys
+from rbs.sender import web_stops
+root = "/enc/" + sys.argv[1]
+names = []
+with web_stops.Decryptor() as dec:
+    for here, _dirs, files in os.walk(root):
+        for f in files:
+            if not f.startswith("gocryptfs."):
+                rel = os.path.relpath(os.path.join(here, f), "/enc")
+                names.append((dec.decrypt(rel) or "?").split("/", 1)[-1])
+print(" ".join(sorted(names)))
+PY
+}
+skipweb() { # get | set TEXT | defaults : the "Files to skip" page, through the web page's own login
+  sx python - "$@" <<'PY'
+import http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
+base = "http://127.0.0.1:8080"
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def go(path, form=None):
+    data = urllib.parse.urlencode(form).encode() if form is not None else None
+    try:
+        reply = opener.open(base + path, data, timeout=30)
+        return reply.status, reply.read().decode()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode()
+go("/login", {"password": "skip-test-password"})
+status, page = go("/skip")
+token = re.search(r'name="token" value="([^"]+)"', page)[1]
+if sys.argv[1] == "set":
+    status, page = go("/skip", {"skip": sys.argv[2], "token": token})
+elif sys.argv[1] == "defaults":
+    status, page = go("/skip/defaults", {"token": token})
+print(status)
+print(page)
+PY
+}
+keeper_view() { # keeper-letter folder-enc-name: the encrypted names the Keeper's share shows, one line
+  kx "$1" sh -c "ls -1 /mnt/sources/sender/$2 2>&1 | grep -v '^gocryptfs' | sort | tr '\n' ' '"
+}
+newest_files() { # keeper-letter folder-enc-name: the encrypted names in the newest dated backup, one line
+  kx "$1" sh -c "d=/backups/$2/snapshots/\$(ls -1 /backups/$2/snapshots | grep -v latest | sort | tail -1); ls -1 \$d | grep -v '^gocryptfs' | sort | tr '\\n' ' '"
+}
+in_sync() { [ "$(keeper_view "$1" "$2")" = "$(sender_view "$2")" ]; }
+sender_view() { sx sh -c "ls -1 /enc/$1 | grep -v '^gocryptfs' | sort | tr '\n' ' '"; }
 unhold() {
   printf "yes\n" | docker exec -i "$(kname "$1")" backupctl resume --all >/dev/null 2>&1
   sleep 8
@@ -184,6 +232,53 @@ out="$(timeout 300 docker run --rm "${LIMITS[@]}" "${FOPTS[@]}" -v "$ID-locked:/
 a="$(tool -v "$ID-img:/r:ro" --entrypoint sh "$SIMG" -c 'cd /r && find . -type f -exec sha256sum {} + | sort')"
 b="$(tool -v "$ID-restored:/r:ro" --entrypoint sh "$SIMG" -c 'cd /r/images && find . -type f -exec sha256sum {} + | sort')"
 [ -n "$a" ] && [ "$a" = "$b" ] && pass "5c. the restored files are the same as the original images folder" || fail "5c. restored files match"
+
+# --- 6. the master skip list -------------------------------------------------------------------
+
+echo "== 6. the master skip list"
+tool -v "$ID-img:/i" --entrypoint sh "$SIMG" -c 'echo junk > /i/Thumbs.db; echo junk > /i/x.tmp; echo normal > /i/keep.txt'
+NORMAL="keep.txt note.txt photo1.jpg photo2.jpg photo3.jpg"
+[ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && pass "6a. the defaults leave Thumbs.db and x.tmp out of the view and keep a normal file" || { fail "6a. the defaults apply"; note "got: $(view_plain "$IMG_ENC")"; }
+sx sh -c 'test ! -e /appdata/skip.txt' && pass "6b. no list was ever saved, so this is the built-in defaults (as on an install from before)" || fail "6b. no saved list yet"
+unhold A
+kx A backupctl run "$IMG_JOB" >"$WORK/run.log" 2>&1
+[ "$(newest_files A "$IMG_ENC" | wc -w)" = 5 ] && pass "6c. Keeper A's newest backup has the 5 normal files and neither junk file" || { fail "6c. the junk is not in the Keeper's backup"; newest_files A "$IMG_ENC"; }
+out="$(skipweb get)"
+[ "${out%%$'\n'*}" = 200 ] && grep -q "Files to skip" <<<"$out" && grep -q "Thumbs.db" <<<"$out" && grep -q '\\#recycle' <<<"$out" && grep -q "Restore the defaults" <<<"$out" && grep -q "look deleted to the Keepers, so a safety stop may ask you to approve" <<<"$out" && pass "6d. the page lists the defaults, has the Restore button and the safety-stop warning" || fail "6d. the Files to skip page"
+# A Keeper has a file open: a change waits.
+kx A sh -c "nohup tail -f /mnt/sources/sender/$IMG_ENC/\$(ls /mnt/sources/sender/$IMG_ENC | grep -v '^gocryptfs' | head -1) >/dev/null 2>&1 &"
+sleep 3
+SMBD_BEFORE="$(sx pgrep -o smbd | tr -d '\r')"
+VIEW_BEFORE="$(sx pgrep -o gocryptfs | tr -d '\r')"
+out="$(skipweb set $'*.tmp\nkeep.txt\n# a note\n')"
+[ "${out%%$'\n'*}" = 200 ] && grep -q "Waiting to apply" <<<"$out" && pass "6e. saving a change shows Waiting to apply" || { fail "6e. Waiting to apply is shown"; echo "${out%%$'\n'*}"; }
+sleep 25
+[ "$(sx pgrep -o gocryptfs | tr -d '\r')" = "$VIEW_BEFORE" ] && [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && out="$(skipweb get)" && grep -q "Waiting to apply" <<<"$out" && pass "6f. while a Keeper has a file open the view is not touched and the page keeps waiting" || fail "6f. a change waits for open files"
+kx A pkill tail
+wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -q 'open again with the new list'" && pass "6g. once the file is closed the Sender opens its view again" || fail "6g. the view is opened again"
+sleep 3
+[ "$(view_plain "$IMG_ENC")" = "Thumbs.db note.txt photo1.jpg photo2.jpg photo3.jpg" ] && pass "6h. the control socket works after the remount and the view follows the new list (Thumbs.db back, keep.txt and x.tmp out)" || { fail "6h. the view follows the new list"; note "got: $(view_plain "$IMG_ENC")"; }
+out="$(skipweb get)"; grep -q "Waiting to apply" <<<"$out" && fail "6i. the waiting note is gone once applied" || pass "6i. the waiting note is gone once applied"
+tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/afterskip && echo a > /data/afterskip/a.txt'
+wait_for 60 sender_listed afterskip && pass "6j. the folder scan works after the remount (a new folder is found)" || fail "6j. the folder scan works after the remount"
+[ "$(sx pgrep -o smbd | tr -d '\r')" != "$SMBD_BEFORE" ] && pass "6k. Samba was started again for the new view" || fail "6k. Samba was started again"
+# The Keepers' shares: they must show the new view by themselves (stale or not), without any help.
+for k in A B; do
+  wait_for 120 in_sync "$k" "$IMG_ENC" && pass "6l. Keeper $k's share shows the new view again by itself" || { fail "6l. Keeper $k's share recovers"; note "$(keeper_view $k "$IMG_ENC")"; docker logs "$(kname $k)" 2>&1 | tail -5 | sed 's/^/      | /'; }
+done
+for k in A B; do
+  note "Keeper $k: $(docker logs "$(kname $k)" 2>&1 | grep -c 'share is being opened again') time(s) the log said the share was opened again"
+done
+unhold A
+kx A backupctl run "$IMG_JOB" >"$WORK/run.log" 2>&1
+[ "$(newest_files A "$IMG_ENC")" = "$(sender_view "$IMG_ENC")" ] && pass "6m. the next backup follows the new list" || { fail "6m. the next backup follows the new list"; tail -5 "$WORK/run.log" | sed 's/^/      | /'; }
+out="$(skipweb defaults)"
+[ "${out%%$'\n'*}" = 200 ] && grep -q "The defaults are back" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6n. Restore the defaults removes the saved list" || fail "6n. Restore the defaults"
+wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -c 'open again with the new list' | grep -qx 2"; sleep 3
+[ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && pass "6o. after the defaults are back the view skips Thumbs.db and x.tmp again" || { fail "6o. defaults applied again"; note "got: $(view_plain "$IMG_ENC")"; }
+wait_for 120 in_sync A "$IMG_ENC" && pass "6p. Keeper A's share recovers a second time" || fail "6p. Keeper A's share recovers a second time"
+out="$(skipweb set $'ok\nbad\x01line\n')"
+[ "${out%%$'\n'*}" = 400 ] && grep -q "Line 2 has a character" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6q. a list with a bad character is refused and nothing is saved" || fail "6q. a bad list is refused"
 
 echo
 echo "folders: $PASSES passed, $FAILS failed"

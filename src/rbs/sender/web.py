@@ -33,6 +33,7 @@ from rbs.sender import (
     kitcheck,
     pairing,
     render,
+    skip,
     store,
     web_auth,
     web_guide,
@@ -290,6 +291,40 @@ def folders_section(ready: bool, scan: object, record: object) -> str:
     return body
 
 
+def skip_page(
+    patterns: list[str], pending: bool, csrf: str, notices: list[str], message: str = "",
+    good: str = "", text: str | None = None,
+) -> str:  # fmt: skip
+    """The list of files that are never backed up (on every Keeper), and how to change it."""
+    body = ""
+    if message:
+        body += f'<div class="notice error">{esc(message)}</div>'
+    if good:
+        body += f'<div class="notice good">{esc(good)}</div>'
+    if pending:
+        body += (
+            '<div class="notice">Waiting to apply&hellip; The new list starts when no Keeper is '
+            "copying files, usually within a few minutes.</div>"
+        )
+    shown = "\n".join(patterns) if text is None else text
+    token = f'<input type="hidden" name="token" value="{esc(csrf)}">'
+    body += (
+        "<p>Files with these names are left out of every backup, in all your folders and on "
+        "all your Keepers. Write one name on each line. A <code>*</code> stands for any "
+        "letters, for example <code>*.tmp</code>. A line that starts with <code>#</code> is a "
+        "note; to skip a name that really starts with #, write <code>\\#</code> first.</p>"
+        f'<div class="notice">{esc(skip.WARNING)}</div>'
+        f'<form method="post" action="/skip">{token}'
+        f'<label for="skip">Files to skip (at most {skip.MAX_PATTERNS} lines)</label>'
+        f'<textarea id="skip" name="skip" rows="12" spellcheck="false">{esc(shown)}</textarea>'
+        '<p><button class="primary" type="submit">Save</button></p></form>'
+        f'<form method="post" action="/skip/defaults">{token}'
+        '<p><button type="submit">Restore the defaults</button></p></form>'
+        '<p><a class="btn" href="/">Back</a></p>'
+    )
+    return layout("Files to skip", body, csrf=csrf, notices=notices)
+
+
 def waiting_card(w: store.Waiting, csrf: str) -> str:
     if w.state == "waiting":
         text = f"Waiting for {w.name} to pair."
@@ -388,6 +423,7 @@ def home_page(
     body += (
         '<p><a class="btn" href="/kit">Recovery kit</a> '
         '<a class="btn" href="/kit/check">Check my recovery kit</a> '
+        '<a class="btn" href="/skip">Files to skip</a> '
         '<a class="btn" href="/restore-help">Getting files back</a> '
         '<a class="btn" href="/password">Change password</a></p>'
     )
@@ -720,6 +756,8 @@ class Context:
     start_fresh: Callable[[], None] = lambda: None
     rebuild: Callable[[str], None] = lambda text: None
     check_kit: Callable[[str], kitcheck.Result] | None = None
+    skip_pending: Callable[[], bool] = lambda: False  # the saved skip list is not applied yet
+    skip_changed: Callable[[], None] = lambda: None  # tells the Sender to look at it now
     checks: dict[str, list[float]] = field(default_factory=dict)  # kit checks per session
     checks_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -895,7 +933,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if method == "POST":
                 if not self._origin_ok():
                     return self._send(403, error_page("That request did not come from this page."))
-                big = path in ("/setup/rebuild", "/kit/check")
+                big = path in ("/setup/rebuild", "/kit/check", "/skip")
                 form = self._form(MAX_KIT_BODY if big else MAX_BODY)
                 if form is None:
                     return self._send(400, error_page("That request was not understood."))
@@ -1007,6 +1045,11 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, kit_ask_page(csrf, ctx.notices()))
             if path == "/kit/check":
                 return self._send(200, kit_check_page(csrf, ctx.notices(), self.nonce))
+            if path == "/skip":
+                return self._send(
+                    200,
+                    skip_page(skip.load(ctx.directory), ctx.skip_pending(), csrf, ctx.notices()),
+                )
             if path == "/add":
                 return self._send(200, add_page(csrf, ctx.notices()))
             match = re.fullmatch(r"/remove/([0-9a-f]{6})", path)
@@ -1179,6 +1222,27 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._setup_page(csrf, str(exc), 400)
             self._send(303, "", location="/?done=rebuilt" if path == "/setup/rebuild" else "/")
 
+        def _skip(self, path: str, form: dict[str, str], csrf: str) -> None:
+            try:
+                if path == "/skip":
+                    skip.save(ctx.directory, form.get("skip", ""))
+                else:
+                    skip.reset(ctx.directory)
+            except (st.StateError, OSError) as exc:
+                text = form.get("skip", "")
+                page = skip_page(
+                    skip.load(ctx.directory), ctx.skip_pending(), csrf, ctx.notices(),
+                    str(exc) if isinstance(exc, st.StateError) else "Could not save the list.",
+                    text=text,
+                )  # fmt: skip
+                return self._send(400, page)
+            ctx.skip_changed()
+            page = skip_page(
+                skip.load(ctx.directory), ctx.skip_pending(), csrf, ctx.notices(),
+                good="Saved." if path == "/skip" else "The defaults are back.",
+            )  # fmt: skip
+            self._send(200, page)
+
         def _post(self, path: str, form: dict[str, str], token: str, csrf: str) -> None:
             if path in ("/setup/fresh", "/setup/rebuild"):
                 return self._setup(path, form, csrf)
@@ -1198,6 +1262,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if path == "/logout":
                 ctx.auth.end(token)
                 return self._send(303, "", cookie=self._cookie("", end=True), location="/")
+            if path in ("/skip", "/skip/defaults"):
+                return self._skip(path, form, csrf)
             if path == "/add":
                 name = form.get("name", "").strip()
                 try:

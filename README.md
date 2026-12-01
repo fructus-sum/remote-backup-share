@@ -328,6 +328,18 @@ file's last-changed date.
 - **Hard links:** every name comes back as its own ordinary file. The link between them is lost.
 - **Special files** (devices, sockets, named pipes): not kept.
 
+## Skipped on purpose
+
+A short list of common junk files is left out of every backup, in all folders and on all
+Keepers: `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, `.Trash-*`, `.Trashes`, `$RECYCLE.BIN`,
+`#recycle` (written `\#recycle` in the list), `@eaDir`, `*.tmp`, `~$*`, `*.part` and
+`*.crdownload`. To change the list, open the Sender's web page and choose **Files to skip**. Write
+one name on each line (a `*` stands for any letters). **Restore the defaults** brings the list
+above back. A change starts when no Keeper is copying files (usually within a few minutes, at
+most about three hours). Files you start skipping look deleted to the Keepers, so a safety stop
+may ask you to approve. The recovery kit and restoring are not affected: a skipped file is simply
+not in the backup.
+
 ## Files that change during a backup
 
 The Sender shows your files exactly as they are at the moment they are read. It does not take a
