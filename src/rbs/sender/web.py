@@ -311,8 +311,10 @@ def skip_page(
     body += (
         "<p>Files with these names are left out of every backup, in all your folders and on "
         "all your Keepers. Write one name on each line. A <code>*</code> stands for any "
-        "letters, for example <code>*.tmp</code>. A line that starts with <code>#</code> is a "
-        "note; to skip a name that really starts with #, write <code>\\#</code> first.</p>"
+        "letters, for example <code>*.tmp</code>, and a <code>?</code> for any one letter. A "
+        "line that starts with <code>#</code> is a note; to skip a name that really starts "
+        "with #, write <code>\\#</code> first. "
+        "These characters can't be used: ( ) [ ] { } + | ^ and \\ (except in \\# at the start).</p>"
         f'<div class="notice">{esc(skip.WARNING)}</div>'
         f'<form method="post" action="/skip">{token}'
         f'<label for="skip">Files to skip (at most {skip.MAX_PATTERNS} lines)</label>'

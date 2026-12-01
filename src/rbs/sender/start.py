@@ -650,7 +650,15 @@ def watch_skip(
         try:
             if starter.skip_pending():
                 since = clock() if since is None else since
-                if clock() - since >= SKIP_MAX_WAIT_SECONDS or not busy():
+                timed_out = clock() - since >= SKIP_MAX_WAIT_SECONDS
+                files_open = busy()
+                if timed_out or not files_open:
+                    if files_open:
+                        log(
+                            "A Keeper still had files open after 3 hours, so the new list of files "
+                            "to skip is applied now; a backup running at this moment may need "
+                            "to run again."
+                        )
                     starter.remount()
                     since = None
             else:

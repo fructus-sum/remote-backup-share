@@ -57,6 +57,12 @@ def parse(text: str) -> list[str]:
             raise st.StateError(f"Line {number} has a character that cannot be used.")
         if not line or line.startswith("#"):
             continue
+        pattern = line[1:] if line.startswith("\\#") else line
+        for char in pattern:
+            if char in "()[]{}+|^\\":
+                raise st.StateError(
+                    f"Line {number} has a character that cannot be used here: {char}"
+                )
         if len(line) > MAX_LENGTH:
             raise st.StateError(f"Line {number} is too long (at most {MAX_LENGTH} characters).")
         if line not in patterns:

@@ -32,6 +32,19 @@ def test_too_many_lines_a_long_line_and_control_characters_are_refused():
             skip.parse(bad)
 
 
+@pytest.mark.parametrize("char", list("()[]{}+|^\\"))
+def test_regex_characters_are_refused(char):
+    with pytest.raises(st.StateError) as error:
+        skip.parse(f"ok\na{char}b^")
+    assert str(error.value) == f"Line 2 has a character that cannot be used here: {char}"
+
+
+def test_supported_patterns_and_defaults_are_accepted():
+    patterns = [r"\#recycle", "$RECYCLE.BIN", "~$*", "*.tmp", "?.txt"]
+    assert skip.parse("\n".join(patterns)) == patterns
+    assert skip.parse("\n".join(skip.DEFAULTS)) == list(skip.DEFAULTS)
+
+
 def test_a_saved_list_replaces_the_defaults_and_reset_brings_them_back(app):
     assert skip.save(app, "*.bak\n") == ["*.bak"]
     assert skip.load(app) == ["*.bak"]
@@ -137,15 +150,26 @@ def test_a_change_waits_while_files_are_open_then_applies(monkeypatch):
     assert starter.remounts == 1
 
 
-def test_a_change_is_applied_after_the_longest_wait_even_with_files_open():
+@pytest.mark.parametrize("still_open", [True, False])
+def test_a_change_applies_at_the_deadline_and_logs_only_if_files_are_open(monkeypatch, still_open):
     starter, now = FakeStarter(True), [0.0]
+    messages = []
+    monkeypatch.setattr(start, "log", messages.append)
 
     def clock():
         now[0] += start.SKIP_MAX_WAIT_SECONDS / 2
         return now[0]
 
-    run_watch(starter, lambda: True, clock, 4)
+    run_watch(starter, lambda: now[0] < start.SKIP_MAX_WAIT_SECONDS * 1.5 or still_open, clock, 4)
     assert starter.remounts == 1
+    assert messages == (
+        [
+            "A Keeper still had files open after 3 hours, so the new list of files "
+            "to skip is applied now; a backup running at this moment may need to run again."
+        ]
+        if still_open
+        else []
+    )
 
 
 def test_nothing_is_done_when_the_list_is_applied():
@@ -190,6 +214,11 @@ def test_a_bad_list_is_refused_and_kept_on_screen(site):
     reply, text = site.go("POST", "/skip", {"skip": "ok\nbad\x01line", "token": token})
     assert reply.status == 400 and "Line 2 has a character" in text and "ok" in text
     assert skip.load(site.ctx.directory) == list(skip.DEFAULTS)
+    skip.save(site.ctx.directory, "*.bak")
+    reply, text = site.go("POST", "/skip", {"skip": "ok\nzzz|b", "token": token})
+    assert reply.status == 400
+    assert "Line 2 has a character that cannot be used here: |" in text
+    assert "zzz|b" in text and skip.load(site.ctx.directory) == ["*.bak"]
     big = "\n".join(f"{i:0200d}" for i in range(200))
     assert site.go("POST", "/skip", {"skip": big, "token": token})[0].status == 200
     assert site.go("POST", "/skip", {"skip": "x", "token": "bad"})[0].status == 403
