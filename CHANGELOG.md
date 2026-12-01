@@ -3,6 +3,29 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.11]
+
+### Changed
+- **One backup for each folder.** Every folder directly inside `/data` is now its own backup job
+  on every Keeper, named after the folder (for example `photos`), with the usual copies (7 daily,
+  4 weekly, 12 monthly). Map each folder as `/data/<name>`. The Sender's web page lists the
+  folders, what is not backed up (loose files in `/data`, hidden and recycle-bin folders) and
+  folders that were renamed or removed. How many copies are kept, or snapshot or mirror, is
+  changed per folder on a Keeper's remote screen (More, Settings, the folder's name).
+- **Your friend can see the names of these top folders** (not what is inside them).
+- **Updating an existing install is automatic.** The Keeper adds the new jobs and takes the old
+  single `sender` job out of its settings. The old backups are kept (not deleted) in the Keeper's
+  backup folder. The first backup of each folder after the update is a full copy.
+- If the Sender's container is created again (for example after an update), its files get new
+  internal numbers and a Keeper's share would show "stale file handle". The Keeper now notices
+  this at its next folder check (every 10 minutes) and opens the share again by itself.
+- Restore: `rbs-sender restore --name photos` puts the files in `/restored/photos`.
+
+### Added
+- The Sender tells its Keepers which folders exist through the tunnel (port 7481, only for paired
+  Keepers whose share is offered). A Keeper checks the list strictly and refuses all of it if
+  anything looks wrong.
+
 ## [0.1.10]
 
 ### Changed

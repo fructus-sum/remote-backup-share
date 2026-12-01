@@ -34,6 +34,7 @@ CONF = "gocryptfs.conf"
 PASSWORD = "password.txt"
 MASTERKEY = "masterkey.txt"
 
+_FOLDER_NAME = re.compile(r"^[^/\\\x00-\x1f]{1,80}$")
 _DATED = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{6}$")
 _HEADING = re.compile(
     r"^(PASSWORD|MASTER KEY|SETTINGS FILE \(gocryptfs\.conf\)|RESTORE INSTRUCTIONS)\r?\n", re.M
@@ -520,10 +521,14 @@ def restore(
     runner: Callable = subprocess.run,
     fuse_device: Path = Path("/dev/fuse"),
     status_file: Path = Path("/proc/self/status"),
+    name: str | None = None,
 ) -> int:
-    """Run the restore. Returns the exit code (0 only when everything came back and was checked)."""
+    """Run the restore. Returns the exit code (0 only when everything came back and was checked).
+
+    With `name` the files go into a folder of that name inside `restored` (one folder's backup
+    is one job's dated folder, and the name says which folder it was)."""
     try:
-        return _restore(locked, kit_dir, restored, runner, fuse_device, status_file)
+        return _restore(locked, kit_dir, restored, runner, fuse_device, status_file, name)
     except RestoreError as exc:
         complain(str(exc))
         return 1
@@ -534,10 +539,28 @@ def restore(
         return 130
 
 
-def _restore(locked, kit_dir, restored, runner, fuse_device, status_file) -> int:
+def target_folder(restored: Path, name: str | None) -> Path:
+    """`restored` itself, or the new folder `name` inside it. The name is one plain folder name."""
+    if name is None:
+        return restored
+    if not _FOLDER_NAME.match(name) or name in (".", ".."):
+        raise RestoreError(
+            "The name for the restored folder must be one plain folder name, without slashes."
+        )
+    target = restored / name
+    if target.exists():
+        raise RestoreError(f"There is already a folder called {name} in the restored folder.")
+    return target
+
+
+def _restore(locked, kit_dir, restored, runner, fuse_device, status_file, name=None) -> int:
     kit = read_kit(kit_dir)
     check_fuse(fuse_device, status_file)
     check_restored(restored)
+    target = target_folder(restored, name)
+    if target != restored:
+        target.mkdir()
+    restored = target
     cipher = find_cipher(locked)
 
     for sig in (signal.SIGTERM, signal.SIGHUP):

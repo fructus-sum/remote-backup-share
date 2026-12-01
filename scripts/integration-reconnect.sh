@@ -52,7 +52,7 @@ keeper_up() { # name: wait until it has started its backup program
 backup_now() { # Keeper K: one real backup
   printf "yes\n" | kx K backupctl resume --all >/dev/null 2>&1
   sleep 10; wait_for 120 sh -c "! docker exec $(kname K) pgrep -x rsync"
-  kx K backupctl run sender >"$WORK/k.log" 2>&1
+  kx K backupctl run "$(jid)" >"$WORK/k.log" 2>&1
 }
 screen_ok() { # the Sender's web page opens the remote screen of Keeper K
   local out
@@ -79,7 +79,7 @@ init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$PW" \
   -e RBS_WG_USERSPACE=1 -e RBS_TEST_TUNNEL_CHECK_SECONDS=3 \
-  -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+  -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 wait_for 90 sender_ready && pass "0b. the Sender starts (built-in WireGuard)" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
 docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
 wcl POST /login "password=$PW" >/dev/null

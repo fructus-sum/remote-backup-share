@@ -281,6 +281,7 @@ class Context:
     genpsk: Callable[[], str] = proc.wg_genpsk
     screen_key: Callable[[Path], str] | None = None
     key_id: Callable[[], str] = lambda: ""  # this start's key fingerprint ("" = unknown)
+    folders: Callable[[], list[dict]] | None = None  # the folders to back up, for the first config
 
 
 @dataclass
@@ -397,6 +398,7 @@ def handle_start(ctx: Context, body: dict, client: str) -> Reply:
             "smb_password": smb_password,
             "share": keeper.share,
             "key_id": keeper.key_id,
+            "folders": {"format": 1, "folders": ctx.folders() if ctx.folders else []},
         },
         after,
     )

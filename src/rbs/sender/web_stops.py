@@ -10,12 +10,14 @@ decrypts to something odd) shows as `UNREADABLE`, and everything is escaped when
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rbs import folderlist as fl
 from rbs.sender import pairing, store
 
 SOCKET = Path("/run/rbs/gocryptfs.sock")
@@ -103,9 +105,17 @@ class Decryptor:
         return result if plain_ok(result) else None
 
 
-def clean(data: object, decrypt: Callable[[str], str | None]) -> list[Stop]:
+def clean(
+    data: object,
+    decrypt: Callable[[str], str | None],
+    folders: dict[str, str] | None = None,
+) -> list[Stop]:
     """Check a `/v1/stops` answer and make the list to show. Raises `Unreadable` when the
-    answer is not a stop list at all."""
+    answer is not a stop list at all.
+
+    A Keeper's paths start inside the job's folder, but the view's names are only readable from
+    its top, so `folders` (job id -> the folder's encrypted name) gives the part to put in front.
+    The plain name then starts with the folder's own name."""
     if not isinstance(data, dict) or not isinstance(data.get("stops"), list):
         raise Unreadable
     stops: list[Stop] = []
@@ -138,7 +148,9 @@ def clean(data: object, decrypt: Callable[[str], str | None]) -> list[Stop]:
                 stop.more += 1
                 continue
             budget -= 1
-            plain = decrypt(item) if encrypted_ok(item) else None
+            front = (folders or {}).get(stop.job)
+            full = f"{front}/{item}" if front and isinstance(item, str) else item
+            plain = decrypt(full) if encrypted_ok(item) else None
             if plain is not None and not plain_ok(plain):
                 plain = None
             stop.names.append(plain if plain is not None else UNREADABLE)
@@ -146,6 +158,16 @@ def clean(data: object, decrypt: Callable[[str], str | None]) -> list[Stop]:
         stop.names.sort(key=lambda n: (n == UNREADABLE, n.lower()))
         stops.append(stop)
     return stops
+
+
+def folder_encs() -> dict[str, str]:
+    """Job id -> the encrypted name of its folder, from the Sender's list of folders."""
+    from rbs.sender import folders
+
+    record = folders.load_record(Path(os.environ.get("RBS_APPDATA", "/appdata")))
+    return {fl.job_id(f.enc): f.enc for f in [*record.folders]} | {
+        fl.job_id(g.enc): g.enc for g in record.gone
+    }
 
 
 def fetch(keeper: store.Keeper, decryptor: Decryptor | None = None) -> list[Stop]:
@@ -156,4 +178,4 @@ def fetch(keeper: store.Keeper, decryptor: Decryptor | None = None) -> list[Stop
     except ValueError as exc:
         raise Unreadable from exc
     with decryptor or Decryptor() as dec:
-        return clean(data, dec.decrypt)
+        return clean(data, dec.decrypt, folder_encs())

@@ -342,5 +342,18 @@ def test_size_wording():
 
 def test_command_line_runs_restore_without_any_sender_state(monkeypatch):
     seen = []
-    monkeypatch.setattr(rs, "restore", lambda: seen.append(1) or 0)
+    monkeypatch.setattr(rs, "restore", lambda **kw: seen.append(1) or 0)
     assert start.main(["restore"]) == 0 and seen == [1]
+
+
+def test_a_folder_name_for_the_restored_files_must_be_one_plain_name(tmp_path):
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    assert rs.target_folder(restored, None) == restored
+    assert rs.target_folder(restored, "images") == restored / "images"
+    for bad in ("..", ".", "a/b", "", "x" * 81, "a\nb"):
+        with pytest.raises(rs.RestoreError):
+            rs.target_folder(restored, bad)
+    (restored / "images").mkdir()
+    with pytest.raises(rs.RestoreError):
+        rs.target_folder(restored, "images")

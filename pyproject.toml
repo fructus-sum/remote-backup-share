@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rbs"
-version = "0.1.10"
+version = "0.1.11"
 description = "Remote Backup Share: the Keeper and Sender container programs."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "pyyaml>=6"]
 
 [project.scripts]
 rbs-keeper = "rbs.keeper.__main__:main"

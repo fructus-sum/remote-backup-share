@@ -16,8 +16,9 @@ new state and switch to the new keys, run the Keeper's tests, send them to the S
 Encryption keys: the Sender's reply carries a fingerprint of its encryption keys; it is saved
 in `/var/lib/rbs/key-id`. When this Keeper already holds backups and the saved fingerprint is
 another one, the pairing is refused (as a failed test, so both sides roll back) unless
-`RBS_START_NEW_HISTORY=1` is set: then the backup job's folder is changed to a new one next to
-the old one (`sender-2`), which stays untouched. A Keeper with no saved fingerprint is let
+`RBS_START_NEW_HISTORY=1` is set: then the jobs made for the old keys' folders are taken out
+of the settings (their backups stay untouched in /backups) and the new keys' folders get new
+jobs. A Keeper with no saved fingerprint is let
 through (it cannot be told) and records the new one.
 
 The tests are on the permanent keys. The Keeper's firewall lets every connection out to the
@@ -46,10 +47,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import yaml
+
+from rbs import folderlist as fl
 from rbs import pairing_code as pc
 from rbs import proc
 from rbs import state as st
-from rbs.keeper import render, start
+from rbs.keeper import folders, render, start
 
 USED_FILE = "pairing-used"
 PREVIOUS = "previous"
@@ -62,9 +66,9 @@ PAIRED = "Paired. Remove the pairing settings and start the container again."
 PAIRED_NEW_HISTORY_SETTING = (
     " Remove RBS_START_NEW_HISTORY as well, so a later pairing does not start another new history."
 )
-PAIRED_NEW_FOLDER = (
-    "New backups go to the folder '{new}'. The older backups in '{old}' are kept until you "
-    "remove them."
+PAIRED_NEW_HISTORY = (
+    "New backups start fresh in their own folders. The older backups are kept in '/backups' "
+    "until you remove them."
 )
 DIFFERENT_KEYS = (
     "This Sender's encryption keys are different from the ones the backups here were made with. "
@@ -120,7 +124,7 @@ def record_used(directory: Path, text: str) -> None:
 
 # --- the older state --------------------------------------------------------------------------
 
-_STATE_FILES = ("keeper.json", "smb.credentials", "mount-mode", KEY_ID_FILE)
+_STATE_FILES = ("keeper.json", "smb.credentials", "mount-mode", KEY_ID_FILE, folders.SEED)
 
 
 def backup_previous(directory: Path, names_key: Path) -> None:
@@ -171,45 +175,44 @@ def set_names_listen(text: str, addr: str) -> str:
     return new
 
 
-_JOB_DESTINATION = re.compile(
-    r"(^jobs:\n(?:[ \t]+[^\n]*\n)*?[ \t]+sender:\n(?:[ \t]+[^\n]*\n)*?[ \t]+destination:[ \t]*)"
-    r"([^\n]+)",
-    re.M,
-)
+def load_config(text: str) -> dict:
+    config = yaml.safe_load(text)
+    if not isinstance(config, dict):
+        raise st.StateError("The backup settings could not be read.")
+    return config
 
 
-def job_destination(text: str) -> str:
-    """The backup folder (under /backups) the settings give the Sender's backup job."""
-    found = _JOB_DESTINATION.search(text)
-    if not found:
-        raise st.StateError("The backup settings have no folder for the Sender's backups.")
-    return found.group(2).split("#")[0].strip().strip("\"'")
-
-
-def set_job_destination(text: str, folder: str) -> str:
-    new, count = _JOB_DESTINATION.subn(lambda m: m.group(1) + json.dumps(folder), text, count=1)
-    if count != 1:
-        raise st.StateError("The backup settings have no folder for the Sender's backups.")
-    return new
-
-
-def next_folder(current: str, exists: Callable[[str], bool]) -> str:
-    """The next free folder name after `current`: sender -> sender-2 -> sender-3 ..."""
-    found = re.match(r"^(.*?)-(\d+)$", current)
-    stem, number = (found.group(1), int(found.group(2))) if found else (current, 1)
-    number += 1
-    while exists(f"{stem}-{number}"):
-        number += 1
-    return f"{stem}-{number}"
+def backup_folders(config_text: str) -> list[str]:
+    """The backup folders (under /backups) the settings give the jobs."""
+    jobs = load_config(config_text).get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    return [j["destination"] for j in jobs.values() if isinstance(j, dict) and j.get("destination")]
 
 
 def holds_backups(config_text: str, root: Path | None = None) -> bool:
-    """True when the Sender's backup job already has a snapshot (or a partly copied first one)."""
+    """True when any backup job already has a snapshot (or a partly copied first one)."""
     try:
-        folder = (root or BACKUPS_ROOT) / job_destination(config_text) / "snapshots"
-        return any(folder.iterdir())
-    except (OSError, st.StateError):
+        base = root or BACKUPS_ROOT
+        return any(any((base / d / "snapshots").iterdir()) for d in backup_folders(config_text))
+    except (OSError, st.StateError, yaml.YAMLError):
         return False  # no such job or folder: nothing to protect
+
+
+def start_new_history(config_text: str) -> str:
+    """The settings for a new backup history: the jobs made for the old keys' folders are taken
+    out (their backups stay in /backups, untouched) and the place holder job is put back. The
+    new keys give the folders new encrypted names, so the Keeper makes new jobs and new folders
+    for them at its next start."""
+    config = load_config(config_text)
+    jobs = config.get("jobs")
+    kept = {
+        k: v
+        for k, v in (jobs.items() if isinstance(jobs, dict) else [])
+        if not k.startswith(fl.JOB_PREFIX) and k != folders.OLD_JOB
+    }
+    config["jobs"] = {folders.OLD_JOB: folders.placeholder(), **kept}
+    return folders.dump(config)
 
 
 def keys_verdict(old: str, new: str, has_backups: bool, new_history: bool) -> str:
@@ -325,8 +328,7 @@ class Pairing:
         self.old_key_id = read_key_id(directory)
         self.sender_key_id = ""
         self.config_before: str | None = None  # the settings before the folder was changed
-        self.new_folder = ""
-        self.old_folder = ""
+        self.new_history_done = False
 
     def _provisional(self) -> st.KeeperState:
         # Only the tunnel fields matter until the Sender has answered.
@@ -384,6 +386,9 @@ class Pairing:
                 raise st.StateError("The Sender's answer was not usable.")
             st.save(state, private, reply["preshared_key"], reply["smb_password"], d)
             self.sender_key_id = key_id
+            seed = reply.get("folders")
+            if isinstance(seed, dict):
+                st.write_atomic(d / folders.SEED, json.dumps(seed))
             if key_id:
                 st.write_atomic(d / KEY_ID_FILE, key_id + "\n")
             else:
@@ -488,13 +493,11 @@ class Pairing:
             text = start.BC_CONFIG.read_text(encoding="utf-8")
             verdict = keys_verdict(old, new, holds_backups(text), self.new_history_wanted)
             if verdict == "new":
-                self.old_folder = job_destination(text)
-                folder = next_folder(self.old_folder, lambda n: (BACKUPS_ROOT / n).exists())
                 self.config_before = text
-                st.write_atomic(start.BC_CONFIG, set_job_destination(text, folder), 0o640)
+                st.write_atomic(start.BC_CONFIG, start_new_history(text), 0o640)
                 proc.run(["chown", "root:backup-controller", str(start.BC_CONFIG)])
-                self.new_folder = folder
-        except (OSError, st.StateError):
+                self.new_history_done = True
+        except (OSError, st.StateError, yaml.YAMLError):
             return False, NEW_FOLDER_FAILED
         if verdict == "refuse":
             return False, DIFFERENT_KEYS
@@ -551,7 +554,7 @@ def run(directory: Path, text: str, now: Callable[[], float] = time.time) -> int
         raise
     attempt.stop_helpers()
     record_used(directory, text)
-    if attempt.new_folder:
-        print(PAIRED_NEW_FOLDER.format(new=attempt.new_folder, old=attempt.old_folder))
+    if attempt.new_history_done:
+        print(PAIRED_NEW_HISTORY)
     print(PAIRED + (PAIRED_NEW_HISTORY_SETTING if attempt.new_history_wanted else ""))
     return 0

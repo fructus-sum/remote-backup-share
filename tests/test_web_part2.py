@@ -861,3 +861,20 @@ def test_the_key_bar_bytes_match_what_the_terminal_sends(site2):
     assert web_screen.KEYS["redraw"] == "\x0c"
     names = {n for n, _, _ in web_screen.KEY_BUTTONS}
     assert names - {"keyboard"} == set(web_screen.KEYS)
+
+
+def test_names_are_decrypted_with_the_jobs_folder_in_front():
+    from rbs import folderlist as fl
+
+    seen = []
+
+    def decrypt(path):
+        seen.append(path)
+        return "files/" + path.split("/", 1)[1]
+
+    data = {"stops": [{"id": "s1", "job": fl.job_id("ENCF"), "paths": ["aaa/bbb"]}]}
+    (stop,) = web_stops.clean(data, decrypt, {fl.job_id("ENCF"): "ENCF"})
+    assert seen == ["ENCF/aaa/bbb"] and stop.names == ["files/aaa/bbb"]
+    seen.clear()
+    web_stops.clean(data, decrypt, {})  # an unknown job: the path as it came
+    assert seen == ["aaa/bbb"]

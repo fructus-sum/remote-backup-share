@@ -70,9 +70,20 @@ services:
       # another value.
       MAX_TRANSFER_SPEED_MBPS: ""
     volumes:
-      - /path/to/your/files:/data:ro
+      # One line for each folder you want backed up, as a folder directly inside /data.
+      # Each one is backed up on its own, under its own name.
+      - /path/to/your/files:/data/files:ro
+      # Add one line for each more folder, for example /path/to/photos:/data/photos:ro
       - /path/to/rbs-sender-settings:/appdata
 ```
+
+- **Folders:** every folder directly inside `/data` is its own backup, with its own copies on the
+  Keeper (you can keep, say, more copies of `documents` than of `videos`). Map each folder as
+  `/data/<name>` as above. Files that sit loose directly in `/data` are **not** backed up (the
+  web page tells you how many); put them in a folder. Folders whose name starts with `.`, `@` or
+  `#`, and `lost+found`, are left out (system and recycle-bin folders). Names can be up to 80
+  characters. **Your friend can see the names of these top folders** (for example `photos`), but
+  not the names of anything inside them. Pick folder names you are happy to share.
 
 - **Router:** forward the WireGuard port (UDP) to this machine. Do not forward the web page.
 - **Web page:** open `http://<your machine>:8080` and log in with `SENDER_PASSWORD`. After the
@@ -207,6 +218,10 @@ Open it on your home network only (it uses plain HTTP, and a Keeper cannot reach
   On the remote screen you can also set how much change each backup job may make before it
   stops to ask you: **More > Settings > (the job) > Safety stop limits**. A job can use its own
   limits, or go back to the usual ones.
+- **Your folders:** which folders in `/data` are backed up, which files and folders are not (and
+  why), and a note when a folder was renamed or removed ("'photos' was renamed to 'pictures'.
+  Its backups stay on each Keeper. To stop the warnings, remove the old job on each Keeper's
+  remote screen"). Each Keeper's line lists its folders one by one.
 - **See the files:** when a Keeper has stopped a backup for safety, this lists the file names
   involved so you can see what changed.
 - **Change password:** asks for the current password and the new one twice (at least 10
@@ -250,6 +265,14 @@ Pull the new images and start the containers again, for example `docker compose 
 containers with a restart policy (`restart: unless-stopped`, as above). What changed in each
 version is in the [changelog](CHANGELOG.md).
 
+**Updating from before 0.1.11:** the Keeper used to back up everything as one job called
+`sender`. From 0.1.11 it makes one job for each folder directly inside `/data`. A Keeper that is
+updated does this by itself: it adds the new jobs and takes the old `sender` job out of its
+settings. The old backups are **not deleted**; they stay in the Keeper's backup folder
+(`sender`) until your friend removes them. The first backup of each folder after the update is a
+full copy, so it takes as long as the very first backup did. If you used the old single job and
+mapped your files straight to `/data`, move them into a folder, for example `/data/files`.
+
 Every image comes with three kinds of tag:
 
 - `latest` is always the newest release.
@@ -266,7 +289,8 @@ start the containers again. To see which version is running, look at the first l
 
 - Your friend's Keeper holds only encrypted data. File names and contents are scrambled, and the
   keys never leave your side.
-- Your friend can see how much is backed up and when, but not what is in it.
+- Your friend can see how much is backed up and when, and the names of the folders directly
+  inside `/data`, but not what is in them or what anything inside is called.
 - The pairing code, the recovery kit and `/appdata` are secrets. Keep them safe.
 
 ### Network security
@@ -278,8 +302,9 @@ start the containers again. To see which version is running, look at the first l
   needs forwarding on your friend's side.
 - **The Keeper publishes no ports.** It connects out to the Sender. Through the tunnel it
   accepts connections only from its own paired Sender, and only for two things: the remote
-  screen and the status and file names the Sender's web page shows. Everything else is refused,
-  and the Keeper does not pass traffic on to any other network.
+  screen and the status and file names the Sender's web page shows. The Keeper itself asks the
+  Sender, through the tunnel, which folders there are (a short list), and nothing else.
+  Everything else is refused, and the Keeper does not pass traffic on to any other network.
 - **What a Keeper can reach on your side:** only its own read-only share of the encrypted view.
   The Sender lets a paired Keeper in through the tunnel for that one purpose.
 

@@ -53,6 +53,9 @@ You need Python 3.11 or newer, Docker and a signed-in `gh` (to fetch Backup Cont
   Sender and one Keeper: the limit on the tunnel, a 20 MB copy at 8 Mbit/s, a restart with another
   value or none, a bad value, the lower of the two sides' limits winning, and the limit coming back
   after the built-in WireGuard is started again.
+- Test one backup job per folder (`scripts/integration-folders.sh`, about 15 minutes): gocryptfs with
+  several bind mounts, the switch from the old single job, a new and a renamed folder, the port 7481
+  refusal, copies lowered on the remote screen, restoring one folder.
 - Test getting files back (`rbs-sender restore`): `scripts/integration-restore.sh`. One Sender with
   awkward file names, one Keeper, one backup; then each kit form, the refusals, and the restore
   guide's Linux options on a copy of one dated folder (about 10 minutes, needs about 500 MB).
@@ -76,6 +79,8 @@ scripts can shorten waits.
 | `RBS_TEST_SILENT_SECONDS` | Sender | When a Keeper counts as silent (default 2 days). |
 | `RBS_TEST_TUNNEL_CHECK_SECONDS` | both | How often the tunnel is checked (default 30). |
 | `RBS_TEST_TUNNEL_HEALTHY_SECONDS` | Keeper | Handshake age that counts as lost contact (default 180). |
+| `RBS_TEST_FOLDER_SCAN_SECONDS` | Sender | How often `/data` is looked at for folders (default 60). |
+| `RBS_TEST_FOLDERS_SECONDS` | Keeper | How often the Sender's folder list is looked at (default 600). |
 | `RBS_TEST_TUNNEL_REFRESH_SECONDS` | Keeper | How often the Sender's name is looked up while healthy (default 300). |
 | `RBS_TEST_TUNNEL_REAPPLY_SECONDS` | Keeper | Silence before the whole peer is set up again (default 180). |
 | `RBS_TEST_TUNNEL_BACKOFF_SECONDS`, `RBS_TEST_TUNNEL_BACKOFF_MAX_SECONDS` | Keeper | First and longest wait between recovery rounds (default 30 and 300). |
@@ -100,6 +105,33 @@ also `wg setconf` again; with the built-in WireGuard and a dead process, clear `
 `wireguard-go` and apply everything again. The Sender dials nobody: it only restarts a dead built-in
 WireGuard (a thread in `sender/start.py`); a Keeper's new address is followed by WireGuard itself.
 `scripts/integration-reconnect.sh` tests it with no container restarted.
+
+### One job per folder
+
+`src/rbs/folderlist.py` (shared) holds the job id (`f-` and the first 10 hex digits of the SHA-256 of
+the encrypted name: Backup Controller's ids cannot hold plain names), the name rules and the Keeper's
+checks of the list. Sender, `sender/folders.py`: every 60 s it lists the top level of `/enc`, decrypts
+each name through the control socket (`web_stops.Decryptor`) and keeps `/appdata/folders.json` (plain
+name, encrypted name, `st_dev`/`st_ino`, first seen; folders that went away, told apart as renamed by
+the inode). A small server on the tunnel address, port 7481, answers `GET /v1/folders` with
+`{"format":1,"folders":[{"enc":"...","name":"images"}]}`; the caller is its tunnel address in
+`keepers.json`, and a withheld Keeper (0.1.4) gets 403. The `/pair/start` reply carries the same list
+(saved as `/var/lib/rbs/folders-seed.json`, used only until a list has been applied). Keeper,
+`keeper/folders.py`: at start (after the mount) and every 10 min from a supervised child
+(`watch-folders`, the same supervisor as the tunnel watcher) it fetches the list, checks it (at most
+64 KB and 200 folders, `enc` one name that exists in the Keeper's own mount listing, name 1-80 characters
+without control characters, no duplicates; any failure refuses the whole list) and edits
+`/etc/backup-controller/config.yaml` with `yaml.safe_load`/`safe_dump`: new folder, new job (snapshot,
+7/4/12); display name only re-set while it is still the one this program set; a job the owner removed
+is not added again (`/var/lib/rbs/folders-applied.json`); `f-` jobs are never removed by us; the old
+`sender` job is removed once a folder job exists. The result is checked with `backupctl --file <tmp>
+config validate` and written only when it changed (a write cancels a change waiting for BC's emailed
+code). Backup Controller refuses `jobs: {}`, so a Keeper with no folders yet keeps a switched-off
+`sender` job as a place holder. A new history (`RBS_START_NEW_HISTORY`) takes the `f-` and `sender`
+jobs out of the settings (backups stay) and puts the place holder back; the new keys give new
+encrypted names, so new jobs follow. `rbs-sender restore --name images` restores into
+`/restored/images`. `scripts/integration-folders.sh` tests all of it. Not done yet: the master skip
+list (a separate step).
 
 ### The Sender's web page
 

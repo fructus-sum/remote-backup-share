@@ -14,6 +14,7 @@ WG_INTERFACE = "wg0"
 NAMES_PORT = 8091
 SOURCES_ROOT = "/mnt/sources"
 SOURCE_DIR = f"{SOURCES_ROOT}/sender"
+FOLDERS_PORT = 7481  # the Sender's folder list
 SMB_CREDENTIALS = "/var/lib/rbs/smb.credentials"
 BACKUPCTL = "/usr/local/bin/backupctl"
 REMOTE_USER = "rbs-remote"
@@ -56,7 +57,10 @@ def speed_limit_commands(mbps: int | None) -> list[list[str]]:
 
 
 def render_bc_config(state: KeeperState, timezone: str = "Europe/London") -> str:
-    """Backup Controller's settings for a first start. JSON strings are valid YAML."""
+    """Backup Controller's settings for a first start. JSON strings are valid YAML.
+
+    Backup Controller needs at least one job, so the settings start with a switched-off place
+    holder, `sender`. The jobs for the Sender's folders replace it (keeper/folders.py)."""
     q = json.dumps
     return f"""\
 version: 1
@@ -114,8 +118,8 @@ safety_defaults:
   new_files_warning: {{percent: 20, minimum_files: 1000, bytes_percent: 20}}
 jobs:
   sender:
-    enabled: true
-    display_name: Sender
+    enabled: false
+    display_name: "Waiting for folders"
     source: {SOURCE_DIR}
     destination: sender
     mode: snapshot
@@ -166,7 +170,8 @@ def render_nft(state: KeeperState, pairing: bool = False) -> str:
     s = state.sender_addr
     w = WG_INTERFACE
     to_sender = (
-        f'oifname "{w}" ip daddr {s} tcp dport 445 accept'
+        f'oifname "{w}" ip daddr {s} tcp dport 445 accept\n'
+        f'    oifname "{w}" ip daddr {s} tcp dport {FOLDERS_PORT} accept'
         if not pairing
         else f'oifname "{w}" ip daddr {s} accept'
     )

@@ -10,7 +10,7 @@ Want to carry on backing up with a new Sender, not only get files back? See "If 
 
 ## Part 1: for the friend who keeps the copy
 
-1. Open the folder you gave the Keeper for backups. Inside is one folder per backup job, for example `photos`.
+1. Open the folder you gave the Keeper for backups. Inside is one folder for each folder you back up (each of your top folders in `/data` is its own backup). The folder names look like random letters (the real name, such as `photos`, is the job's name on the Keeper's screen), so copy the one for the folder the owner asked for.
 2. Open that job's `snapshots` folder. Each folder in it is one backup, named by date and time, for example `2026-11-27_020000`. The newest is also linked as `latest`.
 3. Copy **only the dated folder you were asked for** to a USB disk, or share it with your friend another way.
    - Don't copy the whole `snapshots` folder. Backups share unchanged files to save space, and a plain copy of all of them can be many times bigger than one.
@@ -38,6 +38,7 @@ You will unlock the copy, then copy your files out into a new folder. Never unlo
    ```
 
    `locked` can hold the dated folder itself, or one folder that holds exactly that one dated folder.
+   Each backed-up folder has its own dated folders, and the kit unlocks any of them on its own. Restore one folder at a time. To put the files in a folder with a name you choose (for example the folder's real name), add `--name photos` after `restore`; they then appear in `restored/photos`.
 3. When it says "Restore finished", your files are in `restored`, with their real names and dates, and the copy has been checked against the backup.
 4. Delete your kit files from `kit` when you are done.
 

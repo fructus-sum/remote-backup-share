@@ -75,7 +75,7 @@ os.utime("/data/My Documents/report final (v2).txt", (946684800, 946684800))'
 init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$PW" \
-  -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+  -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 sender_ready_web() { docker logs "$SENDER" 2>&1 | grep -q "The web page is ready" && connects "$SENDER" 10.254.0.1 445; }
 wait_for 90 sender_ready_web && pass "0b. the Sender starts, with its web page" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
 SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
@@ -96,18 +96,19 @@ kx A backupctl container run-now >"$WORK/a1.log" 2>&1
 # Rename folders after a first backup, then back up again: the second run is the awkward one.
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mv /data/projects/team/deep /data/projects/team/deep-new && mv /data/projects /data/projects-2025 && sync' && pass "1d. a top folder and a nested folder are renamed" || fail "1d. folders renamed"
 kx A backupctl container run-now >"$WORK/a2.log" 2>&1
-incid="$(kx A backupctl incidents 2>&1 | awk '$2 == "sender" && $3 == "open" {print $1; exit}')"
+job_id="$(jid)"
+incid="$(kx A backupctl incidents 2>&1 | awk -v j="$job_id" '($2 == j || $2 == "files") && $3 == "open" {print $1; exit}')"
 if [ -n "$incid" ]; then
   kx A backupctl approve "$incid" >/dev/null 2>&1
   kx A backupctl container run-now >"$WORK/a2.log" 2>&1
 fi
-snapname="$(kx A sh -c 'ls -1 /backups/sender/snapshots | sort | tail -1' | tr -d '\r')"
+snapname="$(kx A sh -c "ls -1 /backups/$(denc)/snapshots | sort | tail -1" | tr -d '\r')"
 [[ "$snapname" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}$ ]] && pass "1e. the newest dated folder is $snapname" || { fail "1e. a dated folder exists"; tail -8 "$WORK/a2.log" | sed 's/^/      | /'; exit 1; }
 # Copy ONLY that one dated folder out of the Keeper's backups volume: once inside a wrapper folder
 # (snap), once as the dated folder itself (snap2).
 tool -v "$ID-kA-backups:/backups:ro" -v "$ID-snap:/snap" -v "$ID-snap2:/snap2" --entrypoint sh "$SIMG" -c '
 set -e
-d=/backups/sender/snapshots/'"$snapname"'
+d=/backups/'"$(denc)"'/snapshots/'"$snapname"'
 mkdir /snap/'"$snapname"' && cp -a "$d"/. /snap/'"$snapname"'/
 cp -a "$d"/. /snap2/' && pass "1f. the dated folder is copied out of the Keeper" || fail "1f. the dated folder is copied"
 tool -v "$ID-snap2:/s:ro" --entrypoint sh "$SIMG" -c 'find /s -type f | wc -l' | sed 's/^/      encrypted files copied: /'

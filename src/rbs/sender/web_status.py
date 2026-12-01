@@ -13,10 +13,11 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from rbs import folderlist as fl
 from rbs import state as st
 from rbs.sender import keyid, pairing, store
 
@@ -40,6 +41,7 @@ class Row:
     level: str = "ok"  # "ok", "busy", "warn", "bad", "wait"
     stops: int = 0  # open safety stops
     email_step: bool = False  # the owner still has to do the email step (and clear the pause)
+    folders: list[tuple[str, str, str]] = field(default_factory=list)  # (folder, text, level)
 
 
 # --- words ------------------------------------------------------------------------------------
@@ -173,12 +175,47 @@ def describe(
             "warn",
             stops=stops,
         )
-    job = next((j for j in jobs if j.get("id") == SENDER_JOB), jobs[0] if jobs else None)
+    folder_jobs = [j for j in jobs if str(j.get("id", "")).startswith(fl.JOB_PREFIX)]
+    shown = folder_jobs or jobs
     running = status.get("running")
+    running_id = running.get("job") if isinstance(running, dict) else None
+    paused = bool(status.get("globally_paused"))
+    rows = [(_job_name(j), _one(j, now, extra, paused, running_id)) for j in shown]
     if running:
-        return Row("Copying now.", " ".join(extra), "busy")
-    if job is None:
+        top = Row("Copying now.", " ".join(extra), "busy")
+    elif not rows:
         return Row("No backup is set up yet.", " ".join(extra), "warn")
+    elif _only_place_holder(shown):
+        return Row(
+            "Nothing to back up yet.",
+            "Put your files in a folder inside /data. " + " ".join(extra),
+            "wait",
+        )
+    else:
+        top = max((r for _, r in rows), key=lambda r: LEVEL_RANK.get(r.level, 0))
+        if len(rows) > 1 and top.level == "ok":
+            top = Row("Backing up normally.", top.detail, "ok")
+    if folder_jobs:
+        top = Row(top.text, top.detail, top.level, folders=[(n, r.text, r.level) for n, r in rows])
+    return top
+
+
+LEVEL_RANK = {"ok": 0, "wait": 1, "busy": 2, "warn": 3, "bad": 4}
+
+
+def _only_place_holder(jobs: list[dict]) -> bool:
+    return len(jobs) == 1 and jobs[0].get("id") == SENDER_JOB and jobs[0].get("enabled") is False
+
+
+def _job_name(job: dict) -> str:
+    name = job.get("name")
+    if isinstance(name, str) and fl.name_ok(name):
+        return name
+    return "A folder"
+
+
+def _one(job: dict, now: float, extra: list[str], paused: bool, running_id: object) -> Row:
+    """One job's status in plain words."""
     last = parse_time(job.get("last_success"))
     later = parse_time(job.get("next_run"))
     facts = []
@@ -187,7 +224,9 @@ def describe(
     if later and job.get("status") in ("ok", "warning"):
         facts.append(f"Next copy {clock(later)}.")
     detail = " ".join(facts + extra)
-    if status.get("globally_paused"):
+    if running_id is not None and job.get("id") == running_id:
+        return Row("Copying now.", detail, "busy")
+    if paused:
         return Row("Paused.", detail, "warn")
     kind = job.get("status")
     if kind == "running":

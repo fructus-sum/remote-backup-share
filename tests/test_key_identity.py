@@ -172,16 +172,25 @@ def test_backups_are_found_in_the_jobs_folder(tmp_path):
     (tmp_path / "sender" / "snapshots" / "2026-11-29_020000").mkdir()
     assert kp.holds_backups(CONFIG, tmp_path)
     assert not kp.holds_backups("jobs: {}\n", tmp_path)
+    assert not kp.holds_backups("jobs: [", tmp_path)
 
 
-def test_the_new_folder_is_the_next_free_one_and_only_the_destination_changes():
-    assert kp.job_destination(CONFIG) == "sender"
-    assert kp.next_folder("sender", lambda n: False) == "sender-2"
-    assert kp.next_folder("sender-2", lambda n: False) == "sender-3"
-    assert kp.next_folder("sender", lambda n: n == "sender-2") == "sender-3"
-    new = kp.set_job_destination(CONFIG, "sender-2")
-    assert kp.job_destination(new) == "sender-2"
-    assert new == CONFIG.replace("destination: sender", 'destination: "sender-2"')
+def test_a_new_history_takes_out_the_folder_jobs_and_keeps_other_settings():
+    from rbs import folderlist as fl
+
+    jid = fl.job_id("abc")
+    config = (
+        "names_endpoint:\n  enabled: true\njobs:\n"
+        f"  {jid}:\n    enabled: true\n    display_name: images\n"
+        "    source: /mnt/sources/sender/abc\n    destination: abc\n    mode: snapshot\n"
+        "    retention: {daily: 7, weekly: 4, monthly: 12}\n"
+        "  mine:\n    enabled: true\n    display_name: Mine\n    source: /mnt/sources/x\n"
+        "    destination: x\n    mode: mirror\n"
+    )
+    new = kp.yaml.safe_load(kp.start_new_history(config))
+    assert set(new["jobs"]) == {"sender", "mine"}
+    assert new["jobs"]["sender"]["enabled"] is False
+    assert new["names_endpoint"] == {"enabled": True}
 
 
 def test_the_fingerprint_is_kept_with_the_pairing_and_put_back_on_a_failure(tmp_path):
@@ -237,14 +246,13 @@ def test_the_same_key_or_no_backups_or_no_record_go_through(tmp_path, monkeypatc
         assert a.config.read_text() == CONFIG
 
 
-def test_a_new_history_moves_the_job_to_a_new_folder_and_a_failure_puts_it_back(
-    tmp_path, monkeypatch
-):
+def test_a_new_history_takes_the_old_jobs_out_and_a_failure_puts_them_back(tmp_path, monkeypatch):
     a = Attempt(tmp_path, monkeypatch, OLD, NEW, wanted=True)
     assert a.pairing._check_keys() == (True, "")
-    assert kp.job_destination(a.config.read_text()) == "sender-2"
+    config = kp.yaml.safe_load(a.config.read_text())
+    assert config["jobs"]["sender"]["enabled"] is False  # the place holder
     assert (a.root / "sender" / "snapshots" / "2026-11-29_020000").is_dir()  # untouched
-    assert (a.pairing.old_folder, a.pairing.new_folder) == ("sender", "sender-2")
+    assert a.pairing.new_history_done
     a.pairing.had_previous = False
     a.pairing.undo()
     assert a.config.read_text() == CONFIG
@@ -252,7 +260,7 @@ def test_a_new_history_moves_the_job_to_a_new_folder_and_a_failure_puts_it_back(
 
 def test_the_paired_message_mentions_removing_the_setting(tmp_path, monkeypatch, capsys):
     class Done:
-        new_folder, old_folder, new_history_wanted = "sender-2", "sender", True
+        new_history_done, new_history_wanted = True, True
 
         def __init__(self, *a):
             pass
@@ -274,7 +282,7 @@ def test_the_paired_message_mentions_removing_the_setting(tmp_path, monkeypatch,
     monkeypatch.setattr(kp, "Pairing", Done)
     assert kp.run(tmp_path, pc.encode(code)) == 0
     out = capsys.readouterr().out
-    assert "RBS_START_NEW_HISTORY" in out and "'sender-2'" in out and "'sender'" in out
+    assert "RBS_START_NEW_HISTORY" in out and "start fresh" in out and "'/backups'" in out
 
 
 def test_the_refusal_message_fits_what_the_sender_accepts_as_a_step():

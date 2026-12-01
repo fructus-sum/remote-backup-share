@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rbs import proc, speed
 from rbs import state as st
-from rbs.keeper import render, watch
+from rbs.keeper import folders, render, watch
 from rbs.proc import run, wg_interface_create
 from rbs.version import banner
 
@@ -339,6 +339,10 @@ def start(directory: Path) -> int:
     mount_share(state, directory)
     write_first_config(state)
     ensure_allowed_sources()
+    for attempt in range(4):  # the Sender may still be looking at its folders
+        if folders.sync(directory, state, BC_CONFIG) or attempt == 3:
+            break
+        time.sleep(5)
     if not NAMES_KEY.exists():
         run(["backupctl", "names-endpoint", "new-key"])
     run(["backupctl", "storage", "set-limit", limit])
@@ -346,6 +350,10 @@ def start(directory: Path) -> int:
     start_sshd(state)
     subprocess.Popen(
         [sys.executable, "-m", "rbs.keeper", "watch-tunnel"],
+        start_new_session=True,
+    )
+    subprocess.Popen(
+        [sys.executable, "-m", "rbs.keeper", "watch-folders"],
         start_new_session=True,
     )
     log("Starting the backup program.")
@@ -362,6 +370,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args == ["watch-tunnel"]:
             watch.supervise_worker()
+            return 0
+        if args == ["watch-folders"]:
+            watch.supervise_worker(worker="watch-folders-worker", what="folder list")
+            return 0
+        if args == ["watch-folders-worker"]:
+            folders.run_worker(directory, BC_CONFIG)
             return 0
         if args == ["watch-tunnel-worker"]:
             watch.run_worker(directory)

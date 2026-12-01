@@ -132,10 +132,12 @@ sx chmod 0600 /root/remote_key
 sx sh -c "
 set -e
 umask 077
-mkdir -p /enc/docs
+mkdir -p /enc/data/docs /srv/f/v1
 echo rbs-marker > /enc/marker.txt
-echo hello > /enc/docs/a.txt
-head -c 20000 /dev/urandom > /enc/docs/big.bin
+echo rbs-marker > /enc/data/marker.txt
+echo hello > /enc/data/docs/a.txt
+head -c 20000 /dev/urandom > /enc/data/docs/big.bin
+echo '{\"format\":1,\"folders\":[{\"enc\":\"data\",\"name\":\"data\"}]}' > /srv/f/v1/folders
 chmod -R a+rX /enc
 cat > /etc/wg0.conf <<CONF
 [Interface]
@@ -165,6 +167,7 @@ cat > /etc/samba/smb.conf <<CONF
 CONF
 smbd -D
 nohup python -m http.server 9999 --bind 10.254.0.1 >/dev/null 2>&1 &
+nohup python -m http.server 7481 --bind 10.254.0.1 --directory /srv/f >/dev/null 2>&1 &
 " || { echo "stand-in set-up failed"; exit 1; }
 
 # The Keeper's saved state, written by hand through the image's own state code.
@@ -262,18 +265,18 @@ connects "$KEEPER" 10.254.0.1 9999 && fail "7b. tcp 9999 on the stand-in is bloc
 
 echo "== 8. backups"
 kx backupctl container run-now >"$WORK/run1.log" 2>&1; rc1=$?
-SNAP1="$(kx sh -c 'ls -d /backups/sender/* 2>/dev/null | head -5')"
+SNAP1="$(kx sh -c 'ls -d /backups/data/* 2>/dev/null | head -5')"
 note "run-now exit $rc1; folders: $(printf '%s' "$SNAP1" | tr '\n' ' ')"
 sleep 2
-kx backupctl run sender >"$WORK/run2.log" 2>&1 || kx backupctl container run-now >"$WORK/run2.log" 2>&1
-kx sh -c 'find /backups/sender -name marker.txt' >"$WORK/markers" 2>&1
+kx backupctl run "f-$(printf data | sha256sum | cut -c1-10)" >"$WORK/run2.log" 2>&1 || kx backupctl container run-now >"$WORK/run2.log" 2>&1
+kx sh -c 'find /backups/data -name marker.txt' >"$WORK/markers" 2>&1
 NM="$(wc -l <"$WORK/markers")"; note "second run: $(tr -s " \n" " " <"$WORK/run2.log" | cut -c1-300)"
 if [ "$NM" -ge 1 ]; then pass "8a. a snapshot of the share exists"; else fail "8a. a snapshot of the share exists"; tail -8 "$WORK/run1.log" | sed 's/^/      | /'; fi
 # Retention keeps one snapshot per day, so the first one is gone by now. Backup Controller's own
 # report says how many unchanged files the second snapshot linked to the first one.
 linked="$(sed -n 's/^ *hard-linked *: *\([0-9]*\).*/\1/p' "$WORK/run2.log" | head -1)"
 changed="$(sed -n 's/^ *new\/changed\/deleted *: *\(.*\)/\1/p' "$WORK/run2.log" | head -1)"
-links="$(kx sh -c 'stat -c %h /backups/sender/snapshots/*/marker.txt' 2>/dev/null | head -1)"
+links="$(kx sh -c 'stat -c %h /backups/data/snapshots/*/marker.txt' 2>/dev/null | head -1)"
 if [ "${linked:-0}" -ge 3 ] && [ "$changed" = "0 / 0 / 0" ]; then
   pass "8b. the second snapshot hard-links unchanged files ($linked linked, nothing copied)"
 else
@@ -289,7 +292,7 @@ last_event() { kx sh -c 'grep -E "snapshot_failed|backup_complete" /var/log/back
 bad=0
 for r in 1 2 3 4 5 6; do
   want=1
-  if [ "$r" -le 2 ]; then want=0; else sx sh -c "echo 'changed $r' > /enc/docs/a.txt; touch -d @$((1700000000 + r * 100)) /enc/docs/a.txt"; fi
+  if [ "$r" -le 2 ]; then want=0; else sx sh -c "echo 'changed $r' > /enc/data/docs/a.txt; touch -d @$((1700000000 + r * 100)) /enc/data/docs/a.txt"; fi
   kx backupctl container run-now >"$WORK/b2b.log" 2>&1
   ev="$(last_event)"
   case "$ev" in

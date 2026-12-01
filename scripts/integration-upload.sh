@@ -28,7 +28,7 @@ start_sender() { # [env options...]: (re)create the Sender, wait until it serves
   docker rm -f "$SENDER" >/dev/null 2>&1
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin "$@" \
-    -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+    -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
   wait_for 60 sender_ready && wait_for 60 handshake_any
 }
 handshake_any() { handshake "$(kname K)"; }
@@ -50,12 +50,12 @@ copy_secs() { # n (1 to 5): the share shows encrypted names, so the n-th big fil
 ready_for_copy() { [ "$(kx K sh -c "find /mnt/sources/sender -type f -size +10M | wc -l")" -ge 5 ]; }
 
 echo "== U1. pair a Keeper"
-sender_boot() { docker rm -f "$SENDER" >/dev/null 2>&1; docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null; wait_for 60 sender_ready; }
+sender_boot() { docker rm -f "$SENDER" >/dev/null 2>&1; docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null; wait_for 60 sender_ready; }
 sender_boot || { fail "U1a. the Sender starts"; slog | tail -15; exit 1; }
 CODE="$(invite K)" || { fail "U1b. invite"; exit 1; }
 pair K "$CODE"
 [ "$PAIR_RC" = 0 ] && pass "U1b. the Keeper pairs" || { fail "U1b. the Keeper pairs"; echo "$PAIR_OUT" | tail -10; exit 1; }
-run_keeper K
+run_keeper K -e RBS_TEST_FOLDERS_SECONDS=10
 wait_for 90 sh -c "docker logs $(kname K) 2>&1 | grep -q 'Starting the backup program'" && pass "U1c. the Keeper starts" || fail "U1c. the Keeper starts"
 # A new Keeper's backups are on hold until its owner confirms the email address (the share is
 # mounted after that); the owner's step is simulated by clearing the hold.
@@ -86,7 +86,7 @@ if [ "$rc" = 2 ] && [ "$out" = "MAX_TRANSFER_SPEED_MBPS must be a whole number o
 echo "== U5. both sides set a limit: the lower one wins"
 docker rm -f "$(kname K)" >/dev/null 2>&1
 start_sender -e MAX_TRANSFER_SPEED_MBPS=32 || true
-run_keeper K -e MAX_TRANSFER_SPEED_MBPS=8
+run_keeper K -e RBS_TEST_FOLDERS_SECONDS=10 -e MAX_TRANSFER_SPEED_MBPS=8
 wait_for 90 handshake_any && wait_for 60 ready_for_copy
 t=$(copy_secs 3); note "20 MB, Sender 32 and Keeper 8 Mbit/s, took $t s"
 if [ "$t" -ge 18 ] && [ "$t" -le 28 ]; then pass "U5. the lower limit (the Keeper's 8) applies"; else fail "U5. the lower limit (the Keeper's 8) applies"; fi

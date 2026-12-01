@@ -27,7 +27,7 @@ start_sender() { # [docker env options...]: (re)start the Sender on the same vol
   init_keys app
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e RBS_TEST_LOCKOUT_SECONDS=$LOCK -e RBS_TEST_SILENT_SECONDS=$SILENT "$@" \
-    -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+    -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
   wait_for 90 sender_ready_web
   SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
 }
@@ -248,7 +248,7 @@ web POST /kit/check "kit=$(cat "$WORK/kit/kit-typo.txt")" --token-from /kit/chec
 [ "$W_STATUS" = 200 ] && has "This kit does not match this Sender" && has "Not matching: the password." && pass "9w. one changed character in the password says the password is wrong" || fail "9w. one changed character in the password"
 MKTXT="$(tr -d '\n' < "$WORK/kit/masterkey.txt")"
 ! has "$MKTXT" && ! has "$(cat "$WORK/kit/password.txt")" && pass "9x. no secret is shown in the reply" || fail "9x. no secret is shown in the reply"
-docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it matched." && docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it did not match." && ! docker logs "$SENDER" 2>&1 | grep -q -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" && pass "9y. the log says only that a kit was checked" || fail "9y. the log"
+docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it matched." && docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it did not match." && ! docker logs "$SENDER" 2>&1 | grep -q -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" && pass "9y. the log says only that a kit was checked" || { fail "9y. the log"; for w in "it matched." "it did not match."; do docker logs "$SENDER" 2>&1 | grep -c "A recovery kit was checked: $w" | sed "s/^/      | lines with '$w': /"; done; docker logs "$SENDER" 2>&1 | grep -c -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" | sed 's/^/      | lines with a secret: /'; }
 sx sh -c 'ls -A /appdata | grep -q "gocryptfs.conf.check"' && fail "9z. no temp file is left" || pass "9z. no temp file is left"
 web GET /
 
@@ -312,7 +312,7 @@ done
 if wait_for 40 sh -c "docker exec $(kname A) backupctl incidents 2>&1 | grep -q ' open '"; then pass "11a. a real safety stop was raised on the Keeper"; else fail "11a. a real safety stop was raised"; head -8 "$WORK/r2.log" | sed 's/^/      | /'; kx A sh -c 'tail -n 4 /var/log/backup-controller/events-current.jsonl | cut -c1-250' | sed 's/^/      | /'; fi
 if page_has_soon 90 "See the files"; then pass "11b. the row says a safety stop needs you, with See the files"; else fail "11b. the row has See the files"; fi
 web GET "/stops/$AID"
-n="$(printf '%s\n' "$W_BODY" | grep -o '<li>many/stopfile-[0-9]*-ünï.txt</li>' | wc -l)"
+n="$(printf '%s\n' "$W_BODY" | grep -o '<li>files/many/stopfile-[0-9]*-ünï.txt</li>' | wc -l)"
 [ "$W_STATUS" = 200 ] && [ "$n" -ge 100 ] && has "Open the remote screen to look at it and approve or keep the stop." && pass "11c. the page shows the real, decrypted file names ($n of them)" || fail "11c. the page shows the decrypted names ($n)"
 printf '%s\n' "$W_BODY" | grep -q '<li>[A-Za-z0-9_-]\{20,\}' && fail "11d. no encrypted name is shown" || pass "11d. no encrypted name is shown"
 # A stand-in names service with bad paths: a Keeper entry on the Sender's own tunnel address.
@@ -341,9 +341,9 @@ PY
 [ "$(keeper_count)" = 1 ] && pass "11f. the stand-in is removed again" || fail "11f. the stand-in is removed again"
 # The kit opens a copy of the Keeper's backup (the restore guide's Linux steps).
 decrypt_kit() { # config|masterkey
-  tool "${SOPTS[@]}" -v "$ID-kA-backups:/backups:ro" -v "$WORK/kit:/kit:ro" -v "$ID-data:/data:ro" --entrypoint sh "$SIMG" -c '
+  tool "${SOPTS[@]}" -e "ENC=$(denc)" -v "$ID-kA-backups:/backups:ro" -v "$WORK/kit:/kit:ro" -v "$ID-data:/data:ro" --entrypoint sh "$SIMG" -c '
 set -e
-snap=$(ls -1d /backups/sender/snapshots/* | sort | tail -1)
+snap=$(ls -1d /backups/$ENC/snapshots/* | sort | tail -1)
 mkdir /plain
 if [ "$1" = config ]; then
   gocryptfs -ro -nosyslog -config /kit/gocryptfs.conf -passfile /kit/password.txt "$snap" /plain

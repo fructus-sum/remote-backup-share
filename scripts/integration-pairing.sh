@@ -28,7 +28,7 @@ tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/docs /data/p
 init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin \
-  -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+  -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 wait_for 60 sender_ready && pass "0b. the Sender starts, with its pairing service" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
 SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
 
@@ -62,11 +62,11 @@ kx A sh -c "grep -E ' /mnt/sources/sender cifs ro[ ,]' /proc/mounts" >/dev/null 
 echo "== 9. BC is frozen until the email is confirmed"
 kx A backupctl status >"$WORK/status.txt" 2>&1; grep -qi "Waiting for the owner to confirm the email address" "$WORK/status.txt" && pass "9a. BC on A is frozen with the email reason" || { fail "9a. BC on A is frozen with the email reason"; sed 's/^/      | /' "$WORK/status.txt" | head; }
 kx A backupctl container run-now >"$WORK/frozen.log" 2>&1
-kx A sh -c 'ls /backups/sender/snapshots 2>/dev/null | wc -l' | grep -qx 0 && pass "9b. no backup runs while frozen" || fail "9b. no backup runs while frozen"
+kx A sh -c "ls /backups/$(denc)/snapshots 2>/dev/null | wc -l" | grep -qx 0 && pass "9b. no backup runs while frozen" || fail "9b. no backup runs while frozen"
 printf "yes\n" | kx A backupctl resume --all >/dev/null 2>&1
 sleep 10; wait_for 120 sh -c "! docker exec $(kname A) pgrep -x rsync"
-kx A backupctl run sender >"$WORK/a1.log" 2>&1; rc=$?
-[ "$rc" = 0 ] && [ "$(kx A sh -c 'ls /backups/sender/snapshots | wc -l')" -ge 1 ] && pass "1p. after the owner clears the hold, A backs up through the share" || { fail "1p. A backs up through the share"; tail -8 "$WORK/a1.log" | sed 's/^/      | /'; }
+kx A backupctl run "$(jid)" >"$WORK/a1.log" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(kx A sh -c "ls /backups/$(denc)/snapshots | wc -l")" -ge 1 ] && pass "1p. after the owner clears the hold, A backs up through the share" || { fail "1p. A backs up through the share"; tail -8 "$WORK/a1.log" | sed 's/^/      | /'; }
 sx python -c 'import json;print(json.load(open("/appdata/keepers.json"))["keepers"][0]["names_key"])' >"$WORK/nk"
 curl_names() { kx A python -c "
 import sys, urllib.request
@@ -244,7 +244,7 @@ sx sh -c "! wg show wg0 peers | grep -q '$APUB'" && [ "$(smbusers)" = 2 ] && [ "
 
 echo "== 11. different encryption keys"
 KID_HEX='^[0-9a-f]{16}$'
-kfind() { tool -v "$ID-kK-backups:/backups:ro" --entrypoint sh "$KIMG" -c 'find /backups/sender -printf "%p %s %T@\n" 2>/dev/null | sort | md5sum'; }
+kfind() { tool -v "$ID-kK-backups:/backups:ro" --entrypoint sh "$KIMG" -c "find /backups/${1:-$OLD_ENC} -printf '%p %s %T@\n' 2>/dev/null | sort | md5sum"; }
 ksnaps() { tool -v "$ID-kK-backups:/backups:ro" --entrypoint sh "$KIMG" -c "ls /backups/$1/snapshots 2>/dev/null | grep -vc latest"; }
 back_up() { # Keeper K: start it, clear the email hold, back up once, stop it
   run_keeper K
@@ -252,7 +252,7 @@ back_up() { # Keeper K: start it, clear the email hold, back up once, stop it
   wait_for 30 handshake "$(kname K)" || return 1
   printf "yes\n" | kx K backupctl resume --all >/dev/null 2>&1
   sleep 10; wait_for 120 sh -c "! docker exec $(kname K) pgrep -x rsync"
-  kx K backupctl run sender >"$WORK/k.log" 2>&1
+  kx K backupctl run "$(jid)" >"$WORK/k.log" 2>&1
   local rc=$?
   docker stop -t 30 "$(kname K)" >/dev/null 2>&1; docker rm -f "$(kname K)" >/dev/null 2>&1
   return $rc
@@ -263,8 +263,10 @@ pair K "$CODE_K"
 KEEPER_KID="$(tool -v "$ID-kK-rbs:/var/lib/rbs:ro" --entrypoint cat "$KIMG" /var/lib/rbs/key-id 2>/dev/null)"
 [[ "$KEEPER_KID" =~ $KID_HEX ]] && [ "$KEEPER_KID" = "$(field K key_id)" ] && pass "11b. K and the Sender both recorded the same 16-character key fingerprint" || fail "11b. K and the Sender both recorded the same fingerprint"
 sx sh -c "! grep -rq \"\$(gocryptfs-xray -dumpmasterkey /appdata/gocryptfs.conf < /appdata/gocryptfs.pass 2>/dev/null)\" /appdata/keepers.json" && pass "11c. the master key is not in the Keeper's record" || fail "11c. the master key is not in the Keeper's record"
-back_up && [ "$(ksnaps sender)" -ge 1 ] && pass "11d. K backs up into the folder 'sender'" || { fail "11d. K backs up"; tail -6 "$WORK/k.log" | sed 's/^/      | /'; }
-OLD_SUM="$(kfind)"; OLD_SNAPS="$(ksnaps sender)"
+OLD_ENC="$(denc)"
+back_up && [ "$(ksnaps "$OLD_ENC")" -ge 1 ] && pass "11d. K backs up into the folder of its job" || { fail "11d. K backs up"; tail -6 "$WORK/k.log" | sed 's/^/      | /'; }
+kfolders() { tool -v "$ID-kK-backups:/backups:ro" --entrypoint sh "$KIMG" -c 'ls /backups | tr "\n" " "'; }
+OLD_SUM="$(kfind)"; OLD_SNAPS="$(ksnaps "$OLD_ENC")"; OLD_FOLDERS="$(kfolders)"
 
 # The Sender's keys are replaced: a new settings folder, the same /data.
 docker stop -t 30 "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
@@ -273,21 +275,22 @@ SENDER_PW="integration-test-password-1"
 init_keys app2
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$SENDER_PW" \
-  -v "$ID-data:/data:ro" -v "$ID-app2:/appdata" "$SIMG" >/dev/null
+  -v "$DATA_MOUNT" -v "$ID-app2:/appdata" "$SIMG" >/dev/null
 wait_for 60 sender_ready && pass "11e. a Sender with new encryption keys starts" || { fail "11e. a Sender with new encryption keys starts"; docker logs "$SENDER" 2>&1 | tail -10; }
 CODE_K2="$(invite K)"
 pair K "$CODE_K2"
 if [ "$PAIR_RC" = 2 ] && echo "$PAIR_OUT" | grep -q "encryption keys are different from the ones the backups here were made with" && echo "$PAIR_OUT" | grep -q "RBS_START_NEW_HISTORY=1"; then pass "11f. pairing K with the new keys is refused, with the plain message"; else fail "11f. pairing K with the new keys is refused"; echo "$PAIR_OUT" | tail -8 | sed 's/^/      | /'; fi
 sleep 3
-[ "$(kfind)" = "$OLD_SUM" ] && [ "$(ksnaps sender)" = "$OLD_SNAPS" ] && [ "$(ksnaps sender-2)" = 0 ] && pass "11g. K's backups are untouched and no new folder was made" || fail "11g. K's backups are untouched"
+[ "$(kfind)" = "$OLD_SUM" ] && [ "$(ksnaps "$OLD_ENC")" = "$OLD_SNAPS" ] && [ "$(kfolders)" = "$OLD_FOLDERS" ] && pass "11g. K's backups are untouched and no new folder was made" || fail "11g. K's backups are untouched"
 [ "$(keeper_count)" = 0 ] && [ "$(peers)" = 1 ] && [ "$(smbusers)" = 0 ] && [ "$(waiting_entries)" = 1 ] && pass "11h. the Sender rolled back and the code can be used again" || fail "11h. the Sender rolled back and the code can be used again"
 [ "$(tool -v "$ID-kK-rbs:/var/lib/rbs:ro" --entrypoint cat "$KIMG" /var/lib/rbs/key-id 2>/dev/null)" = "$KEEPER_KID" ] && pass "11i. K still holds its old fingerprint and pairing" || fail "11i. K still holds its old fingerprint and pairing"
 
 pair K "$CODE_K2" -e RBS_START_NEW_HISTORY=1
-if [ "$PAIR_RC" = 0 ] && echo "$PAIR_OUT" | grep -q "'sender-2'" && echo "$PAIR_OUT" | grep -q "Remove RBS_START_NEW_HISTORY"; then pass "11j. with RBS_START_NEW_HISTORY=1 the pairing goes ahead and names the new folder"; else fail "11j. with RBS_START_NEW_HISTORY=1 the pairing goes ahead"; echo "$PAIR_OUT" | tail -8 | sed 's/^/      | /'; fi
+if [ "$PAIR_RC" = 0 ] && echo "$PAIR_OUT" | grep -q "start fresh" && echo "$PAIR_OUT" | grep -q "Remove RBS_START_NEW_HISTORY"; then pass "11j. with RBS_START_NEW_HISTORY=1 the pairing goes ahead and says the new backups start fresh"; else fail "11j. with RBS_START_NEW_HISTORY=1 the pairing goes ahead"; echo "$PAIR_OUT" | tail -8 | sed 's/^/      | /'; fi
 [ "$(keeper_count)" = 1 ] && [ "$(field K key_id)" != "$KEEPER_KID" ] && pass "11k. the Sender holds K with the new fingerprint" || fail "11k. the Sender holds K with the new fingerprint"
 back_up && pass "11l. K backs up again" || { fail "11l. K backs up again"; tail -6 "$WORK/k.log" | sed 's/^/      | /'; }
-[ "$(ksnaps sender-2)" -ge 1 ] && [ "$(kfind)" = "$OLD_SUM" ] && [ "$(ksnaps sender)" = "$OLD_SNAPS" ] && pass "11m. the new backup is in 'sender-2'; the old history in 'sender' is unchanged" || fail "11m. the new backup is in 'sender-2'; the old history is unchanged"
+NEW_ENC="$(denc)"
+[ "$NEW_ENC" != "$OLD_ENC" ] && [ "$(ksnaps "$NEW_ENC")" -ge 1 ] && [ "$(kfind)" = "$OLD_SUM" ] && [ "$(ksnaps "$OLD_ENC")" = "$OLD_SNAPS" ] && pass "11m. the new backup is in a new folder; the old history is unchanged" || fail "11m. the new backup is in a new folder; the old history is unchanged"
 
 # The keys change under a Keeper that is still paired: remove the view's settings and password.
 docker stop -t 30 "$SENDER" >/dev/null 2>&1

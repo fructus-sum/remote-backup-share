@@ -98,7 +98,7 @@ def test_the_sender_example_has_what_the_sender_needs():
         "SENDER_PASSWORD",
         "MAX_TRANSFER_SPEED_MBPS",
     }
-    assert "/path/to/your/files:/data:ro" in svc["volumes"]
+    assert "/path/to/your/files:/data/files:ro" in svc["volumes"]
     assert any(v.endswith(":/appdata") for v in svc["volumes"])
     assert svc["restart"] == "unless-stopped"
     # the port line says what the left number is for, and that the endpoint must follow it

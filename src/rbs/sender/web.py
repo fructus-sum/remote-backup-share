@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from rbs import state as st
 from rbs.sender import (
+    folders,
     kitcheck,
     pairing,
     render,
@@ -226,10 +227,67 @@ def keeper_card(k: store.Keeper, row: web_status.Row | None, kit_saved: bool = T
                 '<div class="small">Save your recovery kit first. Then you can set up email.</div>'
             )
     buttons += f'<a class="btn" href="/remove/{esc(k.id)}">Remove</a>'
+    listing = ""
+    if row.folders:
+        listing = (
+            '<ul class="small">'
+            + "".join(f"<li>{esc(name)}: {esc(text)}</li>" for name, text, _level in row.folders)
+            + "</ul>"
+        )
     return (
         f'<div class="card {esc(row.level)}"><div><strong>{esc(k.name)}</strong>'
-        f'<div>{esc(row.text)}</div>{detail}</div><div class="actions">{buttons}</div></div>'
+        f"<div>{esc(row.text)}</div>{listing}{detail}</div>"
+        f'<div class="actions">{buttons}</div></div>'
     )
+
+
+def folders_section(ready: bool, scan: object, record: object) -> str:
+    """Which folders in /data are backed up, and what is not, in plain words."""
+    if not ready:
+        return ""
+    body = "<h2>Your folders</h2>"
+    names = [f.name for f in record.folders]
+    if names:
+        body += (
+            "<p>Each of these folders is backed up on its own:</p><ul>"
+            + "".join(f"<li>{esc(n)}</li>" for n in names)
+            + "</ul>"
+            '<p class="small">Your Keepers can see these folder names, but nothing inside them. '
+            "To change how many copies are kept, or snapshot or mirror, for a folder on one "
+            "Keeper: open its remote screen, then More, Settings, and the folder's name "
+            "(its safety stop limits are there too).</p>"
+        )
+    else:
+        body += (
+            "<p>Nothing to back up yet. Put your files in a folder inside /data, "
+            "one folder for each thing you want kept on its own.</p>"
+        )
+    if scan.files:
+        many = scan.files != 1
+        body += (
+            f'<div class="notice">{scan.files} file{"s" if many else ""} sit'
+            f"{'' if many else 's'} directly in /data and {'are' if many else 'is'} not "
+            "backed up. Put them in a folder.</div>"
+        )
+    for label, found in (("hidden", scan.hidden), ("name too long", scan.too_long)):
+        if found:
+            body += (
+                f'<p class="small">Not backed up ({label}): '
+                + ", ".join(esc(n) for n in found)
+                + "</p>"
+            )
+    for g in record.gone:
+        old = esc(g.name)
+        if g.renamed_to:
+            what = f"&#39;{old}&#39; was renamed to &#39;{esc(g.renamed_to)}&#39; (or is gone)."
+        else:
+            what = f"&#39;{old}&#39; is no longer in /data."
+        body += (
+            f'<div class="notice">{what} Its backups stay on each Keeper. To stop the warnings, '
+            "remove the old job on each Keeper's remote screen: More, Settings, "
+            f"{old}, Remove this job.</div>"
+        )
+    return body
 
 
 def waiting_card(w: store.Waiting, csrf: str) -> str:
@@ -302,6 +360,7 @@ def home_page(
     links: int = 0,
     kit_saved: bool = True,
     silent: list[str] | None = None,
+    folders_html: str = "",
 ) -> str:
     body = ""
     if done in DONE:
@@ -325,6 +384,7 @@ def home_page(
         when = f"Last checked {web_status.clock(checked)}." if checked else "Checking now..."
         body += f'<p class="small">{esc(when)} This page updates itself every minute.</p>'
     body += '<p><a class="btn primary" href="/add">Add a Keeper</a></p>'
+    body += folders_html
     body += (
         '<p><a class="btn" href="/kit">Recovery kit</a> '
         '<a class="btn" href="/kit/check">Check my recovery kit</a> '
@@ -411,6 +471,7 @@ def stops_page(
     stops: list[web_stops.Stop] | None,
     csrf: str,
     notices: list[str],
+    job_names: dict[str, str] | None = None,
 ) -> str:
     if stops is None:
         body = (
@@ -434,6 +495,9 @@ def stops_page(
             )
             when = web_status.parse_time(stop.created)
             title = f"Stopped {web_status.clock(when)}" if when else "A safety stop"
+            folder = (job_names or {}).get(stop.job)
+            if folder:
+                title += f" (folder: {folder})"
             body += f'<h2>{esc(title)}</h2><div class="small">{esc(facts)}</div>'
             body += "<ul>" + "".join(f"<li>{esc(n)}</li>" for n in stop.names) + "</ul>"
             if stop.more:
@@ -638,6 +702,7 @@ class Context:
     endpoint: Callable[[], str]  # the Sender's public name and port; raises StateError if unset
     reload: Callable[[], bool]
     links: Callable[[], int] = lambda: 0
+    folders: Callable[[], tuple] | None = None  # (ready, last scan, record) from sender/folders.py
     env_password: str = "none"  # what start-up did with SENDER_PASSWORD (see apply_env_password)
     now: Callable[[], float] = time.time
     # The terminal files (checked at start; {} switches the remote screen off).
@@ -927,6 +992,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     store.load(ctx.directory), store.load_waiting(ctx.directory), rows, checked,
                     csrf, ctx.home_notices(), done, ctx.links(),
                     kit_saved=bool(web_kit.saved_date(ctx.directory)), silent=ctx.silent(),
+                    folders_html=folders_section(*ctx.folders()) if ctx.folders else "",
                 )  # fmt: skip
                 return self._send(200, page)
             match = re.fullmatch(r"/static/([a-z.-]{1,30})", path)
@@ -961,7 +1027,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     stops = ctx.stops(keeper)
                 except (OSError, web_stops.Unreadable):
                     stops = None
-                return self._send(200, stops_page(keeper, stops, csrf, ctx.notices()))
+                return self._send(
+                    200,
+                    stops_page(
+                        keeper, stops, csrf, ctx.notices(), folders.job_names(ctx.directory)
+                    ),
+                )
             ticket = ctx.tickets.issue(self.session.sha, keeper.id) if available else ""
             if kind == "screen":
                 page = screen_page(keeper, csrf, ctx.notices(), ticket, available)

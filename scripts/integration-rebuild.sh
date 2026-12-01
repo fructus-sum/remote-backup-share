@@ -28,7 +28,7 @@ start_sender() { # app-volume: a Sender on the shared /data with that settings f
   docker volume create "$ID-$1" >/dev/null
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$PW" \
-    -v "$ID-data:/data:ro" -v "$ID-$1:/appdata" "$SIMG" >/dev/null
+    -v "$DATA_MOUNT" -v "$ID-$1:/appdata" "$SIMG" >/dev/null
   wait_for 90 sender_up || return 1
   docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
   wcl POST /login "password=$PW" >/dev/null
@@ -40,21 +40,23 @@ share_open() { connects "$SENDER" 10.254.0.1 445; }
 kit_form() { # the kit file as one form field: prints STATUS and the page
   wcl POST /setup/rebuild "kit=$1" --token-from /
 }
+kx_folders() { tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "ls /backups | grep -vc \"^$ENC\$\""; }
 kbackups() { echo "$ID-kK-backups"; }
 snaps() { tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "ls /backups/$1/snapshots 2>/dev/null | grep -v latest"; }
 snap_names() { # snapshot: every name in it
-  tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "cd /backups/sender/snapshots/$1 && find . -printf '%P\n' | LC_ALL=C sort"
+  tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "cd /backups/$ENC/snapshots/$1 && find . -printf '%P\n' | LC_ALL=C sort"
 }
 snap_inodes() { # snapshot: "name inode" for every file
-  tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "cd /backups/sender/snapshots/$1 && find . -type f -printf '%P %i\n' | LC_ALL=C sort"
+  tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "cd /backups/$ENC/snapshots/$1 && find . -type f -printf '%P %i\n' | LC_ALL=C sort"
 }
 back_up() { # Keeper K: start it, clear the email hold, back up once, stop it
+  ENC="${ENC:-$(denc)}"
   run_keeper K
   wait_for 90 sh -c "docker logs $(kname K) 2>&1 | grep -q 'Starting the backup program'" || return 1
   wait_for 30 handshake "$(kname K)" || return 1
   printf "yes\n" | kx K backupctl resume --all >/dev/null 2>&1
   sleep 10; wait_for 120 sh -c "! docker exec $(kname K) pgrep -x rsync"
-  kx K backupctl run sender >"$WORK/k.log" 2>&1
+  kx K backupctl run "$(jid "$ENC")" >"$WORK/k.log" 2>&1
   local rc=$?
   docker stop -t 30 "$(kname K)" >/dev/null 2>&1; docker rm -f "$(kname K)" >/dev/null 2>&1
   return $rc
@@ -103,8 +105,8 @@ CODE="$(invite K)"
 pair K "$CODE"
 [ "$PAIR_RC" = 0 ] && pass "2a. Keeper K pairs" || { fail "2a. Keeper K pairs"; echo "$PAIR_OUT" | tail -8 | sed 's/^/      | /'; }
 [ "$(field K key_id)" = "$KID1" ] && pass "2b. the Sender recorded the fingerprint for K" || fail "2b. the Sender recorded the fingerprint for K"
-back_up && [ "$(snaps sender | wc -l)" = 1 ] && pass "2c. K backs up once" || { fail "2c. K backs up once"; tail -6 "$WORK/k.log" | sed 's/^/      | /'; }
-OLD="$(snaps sender | head -1)"
+back_up && [ "$(snaps "$ENC" | wc -l)" = 1 ] && pass "2c. K backs up once" || { fail "2c. K backs up once"; tail -6 "$WORK/k.log" | sed 's/^/      | /'; }
+OLD="$(snaps "$ENC" | head -1)"
 snap_names "$OLD" >"$WORK/old.names"; snap_inodes "$OLD" >"$WORK/old.inodes"
 [ -s "$WORK/old.names" ] && note "$(wc -l <"$WORK/old.names") names, $(wc -l <"$WORK/old.inodes") files in the first snapshot"
 out="$(wcl POST /kit "password=$PW" --token-from /kit)"
@@ -158,11 +160,11 @@ refused "4e. an empty kit asks for one" " " "Choose your recovery kit file"
 # A kit from a different Sender is a good kit, so the page takes it; the Keeper then refuses the pairing.
 out="$(kit_form "$(cat "$WORK/other-kit.txt")")"
 [[ "$out" == *"STATUS 303"* ]] && wait_for 60 share_open && pass "4g. a good kit from another Sender is accepted by the page (it cannot know)" || { fail "4g. a good kit from another Sender is accepted"; echo "$out" | head -5 | sed 's/^/      | /'; }
-KFIND_BEFORE="$(snaps sender | wc -l)"
+KFIND_BEFORE="$(snaps "$ENC" | wc -l)"
 CODE_X="$(invite K)"
 pair K "$CODE_X"
 if [ "$PAIR_RC" = 2 ] && echo "$PAIR_OUT" | grep -q "encryption keys are different from the ones the backups here were made with"; then pass "4h. K refuses to pair with the other Sender's keys, with the plain message"; else fail "4h. K refuses the other Sender's keys"; echo "$PAIR_OUT" | tail -6 | sed 's/^/      | /'; fi
-[ "$(snaps sender | wc -l)" = "$KFIND_BEFORE" ] && [ -z "$(snaps sender-2)" ] && pass "4i. K's backups are untouched" || fail "4i. K's backups are untouched"
+[ "$(snaps "$ENC" | wc -l)" = "$KFIND_BEFORE" ] && [ "$(kx_folders)" = 0 ] && pass "4i. K's backups are untouched" || fail "4i. K's backups are untouched"
 
 # --- 5. the real kit ---------------------------------------------------------------------------
 
@@ -186,8 +188,8 @@ pair K "$CODE2"
 back_up && pass "5k. K backs up again" || { fail "5k. K backs up again"; tail -6 "$WORK/k.log" | sed 's/^/      | /'; }
 # BC's own retention may already have pruned the first snapshot (it is minutes old); the history is
 # the same folder 'sender', and the hard links below prove the new snapshot reused the old files.
-[ -n "$(snaps sender)" ] && [ -z "$(snaps sender-2)" ] && pass "5l. the backup continues the same history (folder 'sender', no new folder)" || { fail "5l. the same history continues"; note "snapshots in sender: $(snaps sender | tr '\n' ' ')| sender-2: $(snaps sender-2 | tr '\n' ' ')"; }
-NEW="$(snaps sender | tail -1)"
+[ -n "$(snaps "$ENC")" ] && [ "$(kx_folders)" = 0 ] && pass "5l. the backup continues the same history (folder 'sender', no new folder)" || { fail "5l. the same history continues"; note "snapshots in sender: $(snaps "$ENC" | tr '\n' ' ')| sender-2: $(snaps sender-2 | tr '\n' ' ')"; }
+NEW="$(snaps "$ENC" | tail -1)"
 snap_names "$NEW" >"$WORK/new.names"; snap_inodes "$NEW" >"$WORK/new.inodes"
 [ -z "$(comm -23 "$WORK/old.names" "$WORK/new.names")" ] && pass "5m. every encrypted name of the first snapshot is still there, unchanged" || fail "5m. the encrypted names match"
 ADDED="$(comm -13 "$WORK/old.names" "$WORK/new.names" | wc -l)"

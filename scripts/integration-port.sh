@@ -30,7 +30,7 @@ init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -p "$GATEWAY:$HOSTPORT:51820/udp" \
   -e SENDER_ENDPOINT="$GATEWAY:$HOSTPORT" -e TZ=Europe/Berlin \
-  -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+  -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 wait_for 60 sender_ready && pass "0b. the Sender starts, with its pairing service" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
 
 echo "== 1. the published port"
@@ -51,8 +51,8 @@ wait_for 30 handshake "$(kname K)" && pass "2e. the tunnel is up through the map
 kx K sh -c "grep -E ' /mnt/sources/sender cifs ro[ ,]' /proc/mounts" >/dev/null 2>&1 && pass "2f. the share is mounted read-only" || fail "2f. the share is mounted read-only"
 printf "yes\n" | kx K backupctl resume --all >/dev/null 2>&1
 sleep 10; wait_for 120 sh -c "! docker exec $(kname K) pgrep -x rsync"
-kx K backupctl run sender >"$WORK/run.log" 2>&1; rc=$?
-[ "$rc" = 0 ] && [ "$(kx K sh -c 'ls /backups/sender/snapshots | wc -l')" -ge 1 ] && pass "2g. one backup runs through the mapped port" || { fail "2g. one backup runs"; tail -8 "$WORK/run.log" | sed 's/^/      | /'; }
+kx K backupctl run "$(jid)" >"$WORK/run.log" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(kx K sh -c "ls /backups/$(denc)/snapshots | wc -l")" -ge 1 ] && pass "2g. one backup runs through the mapped port" || { fail "2g. one backup runs"; tail -8 "$WORK/run.log" | sed 's/^/      | /'; }
 
 echo
 echo "TOTAL: $PASSES passed, $FAILS failed"

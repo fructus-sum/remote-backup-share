@@ -34,6 +34,7 @@ from rbs import proc, speed
 from rbs import state as st
 from rbs.proc import run
 from rbs.sender import (
+    folders,
     keyid,
     kitcheck,
     pairing,
@@ -482,7 +483,9 @@ def reload(directory: Path, net: store.Network) -> bool:
 # --- pairing ----------------------------------------------------------------------------------
 
 
-def pairing_context(directory: Path, net: store.Network) -> pairing.Context:
+def pairing_context(
+    directory: Path, net: store.Network, folder_list: folders.Folders | None = None
+) -> pairing.Context:
     def apply() -> None:
         reload(directory, net)
 
@@ -493,6 +496,7 @@ def pairing_context(directory: Path, net: store.Network) -> pairing.Context:
         reload=apply,
         tests=lambda keeper: pairing.sender_tests(directory, keeper),
         key_id=keyid.load,
+        folders=(lambda: (folder_list.payload() or {}).get("folders", [])) if folder_list else None,
     )
 
 
@@ -508,11 +512,33 @@ def watch_pairing(directory: Path, net: store.Network, stop: threading.Event) ->
             log(f"Could not clean up the pairing codes: {exc}")
 
 
-def start_pairing(directory: Path, net: store.Network, stop: threading.Event) -> None:
+def start_folders(directory: Path, net: store.Network, stop: threading.Event) -> folders.Folders:
+    """Look at the folders in /data every minute and tell paired Keepers (on the tunnel address
+    only) which ones there are."""
+    folder_list = folders.Folders(directory, log)
+    threading.Thread(target=folder_list.run, args=(stop, view_is_healthy), daemon=True).start()
+    try:
+        server = folders.make_server(
+            folder_list,
+            folders.keeper_allowed(directory, withheld_keepers),
+            net.sender_addr,
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    except OSError as exc:
+        log(f"The folder list service is not started: {exc}")
+    return folder_list
+
+
+def start_pairing(
+    directory: Path,
+    net: store.Network,
+    stop: threading.Event,
+    folder_list: folders.Folders | None = None,
+) -> None:
     """The pairing service listens on the tunnel address only. Without SENDER_ENDPOINT no
     code can be made, so it is not started."""
     try:
-        ctx = pairing_context(directory, net)
+        ctx = pairing_context(directory, net, folder_list)
         server = pairing.make_server(ctx, net.sender_addr)
     except (st.StateError, OSError) as exc:
         log(f"The pairing service is not started: {exc}")
@@ -525,7 +551,13 @@ def start_pairing(directory: Path, net: store.Network, stop: threading.Event) ->
 # --- web page ---------------------------------------------------------------------------------
 
 
-def start_web(directory: Path, net: store.Network, stop: threading.Event, starter: Starter) -> None:
+def start_web(
+    directory: Path,
+    net: store.Network,
+    stop: threading.Event,
+    starter: Starter,
+    folder_list: folders.Folders | None = None,
+) -> None:
     """The web page. If it cannot start the Sender keeps running: backups never depend on it."""
     password = os.environ.pop("SENDER_PASSWORD", None)  # no program we start needs it
     try:
@@ -553,6 +585,7 @@ def start_web(directory: Path, net: store.Network, stop: threading.Event, starte
             endpoint=endpoint,
             reload=lambda: reload(directory, net),
             links=links_missed,
+            folders=folder_list.snapshot if folder_list else None,
             env_password=outcome,
             waiting=starter.waiting,
             start_fresh=starter.start_fresh,
@@ -688,8 +721,9 @@ def start() -> int:
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
     if mode == "userspace":
         threading.Thread(target=watch_wireguard, args=(directory, net, stop), daemon=True).start()
-    start_pairing(directory, net, stop)
-    start_web(directory, net, stop, starter)
+    folder_list = start_folders(directory, net, stop)
+    start_pairing(directory, net, stop, folder_list)
+    start_web(directory, net, stop, starter, folder_list)
     if waiting:
         log("No encryption keys yet. Waiting for the owner to choose on the web page.")
         outcome = starter.wait(stop)
@@ -805,7 +839,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("start")
     sub.add_parser("reload")
     sub.add_parser("health")
-    sub.add_parser("restore")
+    restore_cmd = sub.add_parser("restore")
+    restore_cmd.add_argument(
+        "--name",
+        help="put the files in a folder of this name inside /restored (for example the "
+        "folder's own name)",
+    )
     keeper = sub.add_parser("keeper").add_subparsers(dest="action", required=True)
     add = keeper.add_parser("add")
     add.add_argument("name")
@@ -821,7 +860,7 @@ def main(argv: list[str] | None = None) -> int:
         # Needs no Sender state, network or services: it only opens one copied backup folder.
         from rbs.sender import restore
 
-        return restore.restore()
+        return restore.restore(name=args.name)
     try:
         if args.cmd in (None, "start"):
             return start()

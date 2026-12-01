@@ -106,3 +106,14 @@ tamper() { # change one letter in the middle of a code
   [ "$ch" = A ] && new=B
   echo "${c:0:$n}$new${c:$((n + 1))}"
 }
+
+# --- one backup job per folder (0.1.10) -------------------------------------------------------
+# The scripts map their test data as ONE folder, /data/files, so the Sender makes one job per
+# Keeper. DATA_MOUNT is the Sender's option for it. `denc` is that folder's encrypted name (also
+# the Keeper's backup folder) and `jid` the job id (f- and 10 hex digits of the name's SHA-256).
+DATA_MOUNT="$ID-data:/data/files:ro"
+denc() { sx sh -c 'ls /enc | grep -v "^gocryptfs.diriv$" | head -1' | tr -d '\r'; }
+jid() { printf 'f-%s' "$(printf '%s' "${1:-$(denc)}" | sha256sum | cut -c1-10)"; }
+job_ready() { # keeper-letter: its settings hold the job for the folder
+  docker exec "$(kname "$1")" grep -q "$(jid)" /etc/backup-controller/config.yaml 2>/dev/null
+}

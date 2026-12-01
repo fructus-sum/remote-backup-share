@@ -44,6 +44,7 @@ class Timing:
     backoff_max: float = 300
     log_gap: float = 300  # one recovery line per step at most this often
     dns_timeout: float = 5  # a name lookup that takes longer counts as failed
+    folders: float = 600  # how often the Sender's folder list is looked at (keeper/folders.py)
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Timing:
@@ -56,6 +57,7 @@ class Timing:
             "backoff_first": "RBS_TEST_TUNNEL_BACKOFF_SECONDS",
             "backoff_max": "RBS_TEST_TUNNEL_BACKOFF_MAX_SECONDS",
             "log_gap": "RBS_TEST_TUNNEL_LOG_GAP_SECONDS",
+            "folders": "RBS_TEST_FOLDERS_SECONDS",
         }
         values: dict[str, float] = {}
         for field, name in names.items():
@@ -267,12 +269,15 @@ def supervise_worker(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     rounds: int | None = None,
+    worker: str = "watch-tunnel-worker",
+    what: str = "tunnel",
 ) -> None:
     """The supervisor: run the worker, and start it again (after 5 seconds, and up to a
-    minute when it keeps failing quickly) whenever it ends."""
+    minute when it keeps failing quickly) whenever it ends. Also used for the folder-list
+    watcher (`worker="watch-folders-worker"`)."""
 
     def launch() -> subprocess.Popen:
-        return subprocess.Popen([sys.executable, "-m", "rbs.keeper", "watch-tunnel-worker"])
+        return subprocess.Popen([sys.executable, "-m", "rbs.keeper", worker])
 
     start = start or launch
     wait = 5.0
@@ -282,8 +287,8 @@ def supervise_worker(
         began = clock()
         try:
             code = start().wait()
-            log(f"The tunnel watcher stopped (exit {code}). Starting it again.")
+            log(f"The {what} watcher stopped (exit {code}). Starting it again.")
         except OSError:
-            log("The tunnel watcher could not be started. Trying again.")
+            log(f"The {what} watcher could not be started. Trying again.")
         wait = 5.0 if clock() - began > 60 else min(wait * 2, 60.0)
         sleep(wait)

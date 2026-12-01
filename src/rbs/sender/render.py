@@ -12,6 +12,7 @@ SMB_PORT = 445
 REMOTE_SCREEN_PORT = 22
 NAMES_PORT = 8091
 PAIRING_PORT = 7480
+FOLDERS_PORT = 7481  # the folder list a paired Keeper asks for (see sender/folders.py)
 WEB_PORT = 8080  # the web page, reachable from the home network only (never from the tunnel)
 
 
@@ -143,7 +144,8 @@ def render_nft(
     withheld: frozenset[str] = frozenset(),
 ) -> str:
     """Nothing is forwarded. From the tunnel only a paired Keeper's own address may reach
-    SMB; towards the tunnel only the remote screen and the names service may be reached.
+    SMB and the folder list; towards the tunnel only the remote screen and the names service
+    may be reached.
     From other interfaces only the WireGuard port and the web page's port are open.
 
     `pairing_addrs` are the addresses of Keepers in the middle of pairing: only they may reach
@@ -154,6 +156,11 @@ def render_nft(
     smb_addrs = ", ".join(k.addr for k in keepers if k.id not in withheld)
     smb_rule = (
         f'iifname "{w}" ip saddr {{ {smb_addrs} }} tcp dport {SMB_PORT} accept' if smb_addrs else ""
+    )
+    folders_rule = (
+        f'iifname "{w}" ip saddr {{ {smb_addrs} }} tcp dport {FOLDERS_PORT} accept'
+        if smb_addrs
+        else ""
     )
     out_rule = (
         f'oifname "{w}" ip daddr {{ {addrs} }} tcp dport '
@@ -176,6 +183,7 @@ table inet rbs {{
     iifname != "{w}" udp dport {net.port} accept
     iifname != "{w}" tcp dport {WEB_PORT} accept
     {smb_rule}
+    {folders_rule}
     {pair_rule}
   }}
   chain forward {{

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The merge check (there is no CI): every local check, one after another, never in parallel.
 #   ruff check, ruff format --check, pytest, the image builds, then the integration scripts
-#   (Keeper, Sender, pairing, port, web, restore, rebuild, reconnect, upload). With --arm64 it also builds the arm64 images and runs
+#   (Keeper, Sender, pairing, folders, port, web, restore, rebuild, reconnect, upload). With --arm64 it also builds the arm64 images and runs
 #   scripts/integration-arm64.sh (slow, needs qemu-user-static).
 # It stops early on a lint or unit-test failure, waits while the machine load is over 4 before each
 # integration script, prints one summary table and exits non-zero if anything failed.
@@ -19,8 +19,8 @@ VENV_BIN="$REPO/.venv/bin"
 ROWS=()
 FAILED=0
 
-# A rough guide: lint and unit tests 1, builds 5, Keeper 10, Sender 15, pairing 10, port 5, web 20, restore 10, rebuild 10, reconnect 10, upload 5.
-EST=$((1 + 5 + 10 + 15 + 10 + 5 + 20 + 10 + 10 + 10 + 5))
+# A rough guide: lint and unit tests 1, builds 5, Keeper 10, Sender 15, pairing 10, port 5, web 20, restore 10, folders 15, rebuild 10, reconnect 10, upload 5.
+EST=$((1 + 5 + 10 + 15 + 10 + 15 + 5 + 20 + 10 + 10 + 10 + 5))
 [ "$ARM" = 1 ] && EST=$((EST + 60))
 echo "Expected to finish about $(date -d "+$EST minutes" +%H:%M)"
 
@@ -64,7 +64,7 @@ if [ "$ARM" = 1 ]; then
   run_step "build keeper arm64" scripts/build-keeper.sh --arch arm64 || finish
 fi
 
-for s in keeper sender pairing port web restore rebuild reconnect upload; do
+for s in keeper sender pairing folders port web restore rebuild reconnect upload; do
   wait_for_load
   run_step "integration-$s" "scripts/integration-$s.sh"
 done

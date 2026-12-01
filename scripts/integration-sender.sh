@@ -12,6 +12,8 @@ KA="$ID-ka"
 KB="$ID-kb"
 KC="$ID-kc"
 SIMG=rbs-sender:dev
+# One backup job per folder (0.1.10): the test data is mapped as the one folder /data/files.
+DATA_MOUNT="$ID-data:/data/files:ro"
 KIMG=rbs-keeper:dev
 mkdir -p "$REPO/.test-out"
 WORK="$(mktemp -d "$REPO/.test-out/sit.XXXXXX")"   # test keys and bundles live only here
@@ -57,12 +59,14 @@ fail() { FAILS=$((FAILS + 1)); echo "FAIL  $1"; }
 check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi; }
 note() { echo "      $*"; }
 sx() { docker exec -i "$SENDER" "$@"; }
+denc() { sx sh -c 'ls /enc | grep -v "^gocryptfs.diriv$" | head -1' | tr -d '\r'; }  # the folder's encrypted name
+jid() { printf 'f-%s' "$(printf '%s' "${1:-$(denc)}" | sha256sum | cut -c1-10)"; }
 tool() { # image args...: a throw-away container with the usual limits
   docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 "$@"
 }
 init_keys() { # appdata-volume-name (like app): make the encryption keys, as "Start fresh" does.
   # A fresh Sender waits for the owner's choice on its web page; this script is not about that choice.
-  tool -v "$ID-data:/data:ro" -v "$ID-$1:/appdata" --entrypoint python "$SIMG" -c \
+  tool -v "$DATA_MOUNT" -v "$ID-$1:/appdata" --entrypoint python "$SIMG" -c \
     'from pathlib import Path; from rbs.sender import start; start.init_view(Path("/appdata"))'
 }
 wait_for() { # seconds command...
@@ -88,13 +92,13 @@ start_sender() {
   init_keys app
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin \
-    -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+    -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 }
 sender_ready() { docker logs "$SENDER" 2>&1 | grep -q "Starting the file share" && connects "$SENDER" 10.254.0.1 445; }
 start_keeper() { # name (A|B|C) [extra docker run options]
   local c="$ID-k$(echo "$1" | tr A-Z a-z)"
   shift
-  docker run -d --name "$c" --network "$NET" "${LIMITS[@]}" "${KOPTS[@]}" "$@" \
+  docker run -d --name "$c" --network "$NET" "${LIMITS[@]}" "${KOPTS[@]}" -e RBS_TEST_FOLDERS_SECONDS=10 "$@" \
     -v "$c-cfg:/etc/backup-controller" -v "$c-state:/var/lib/backup-controller" \
     -v "$c-log:/var/log/backup-controller" -v "$c-backups:/backups" \
     -v "$c-rbs:/var/lib/rbs" "$KIMG" >/dev/null
@@ -125,17 +129,17 @@ pair_keeper() { # name (A|B|C) [extra docker run options]: invite, then pair a K
 }
 kx() { local c="$1"; shift; docker exec -i "$c" "$@"; }
 report_field() { sed -n "s|^ *$1 *: *\(.*\)|\1|p" "$2" | head -1; }
-newest_snapshot() { kx "$1" sh -c 'ls -1d /backups/sender/snapshots/* | sort | tail -1'; }
+newest_snapshot() { kx "$1" sh -c "ls -1d /backups/$(denc)/snapshots/* | sort | tail -1"; }
 
 # Unlock a snapshot folder of Keeper volume $1 (forward mode) and compare it with /data.
 # $2 = "config" (the saved settings and password) or "masterkey" (the master key alone).
 # $3 = "nolinks" (default; the Keeper mounted without POSIX links, so links are left out of
 # the comparison) or "links" (the 4 test links must be there, as links, with the same target).
 decrypt_check() {
-  tool "${FOPTS[@]}" -v "$1-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$ID-data:/data:ro" \
+  tool "${FOPTS[@]}" -e "ENC=$(denc)" -v "$1-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$ID-data:/data:ro" \
     --entrypoint sh "$SIMG" -c '
 set -e
-snap=$(ls -1d /backups/sender/snapshots/* | sort | tail -1)
+snap=$(ls -1d /backups/$ENC/snapshots/* | sort | tail -1)
 mkdir /plain
 if [ "$1" = config ]; then
   gocryptfs -ro -nosyslog -config /appdata/gocryptfs.conf -passfile /appdata/gocryptfs.pass "$snap" /plain
@@ -248,7 +252,8 @@ note "run 2 exit $rc: $(report_field 'new/changed/deleted' "$WORK/a2.log")"
 # A renamed folder looks like a mass delete plus a mass add, so Backup Controller stops and waits
 # for approval (backupctl approve <incident id>); the test approves it and runs again.
 inc="$(kx "$KA" backupctl incidents 2>&1)"
-incid="$(printf '%s\n' "$inc" | awk '$2 == "sender" && $3 == "open" {print $1; exit}')"
+job_id="$(jid)"
+incid="$(printf '%s\n' "$inc" | awk -v j="$job_id" '($2 == j || $2 == "files") && $3 == "open" {print $1; exit}')"
 if [ -n "$incid" ]; then
   note "a safety stop was raised ($incid): $(printf '%s' "$inc" | tr -s ' \n' ' ' | cut -c1-160)"
   kx "$KA" backupctl approve "$incid" >"$WORK/approve.log" 2>&1; note "approve: exit $?"
@@ -256,6 +261,7 @@ if [ -n "$incid" ]; then
   note "run 2 again exit $rc: $(report_field 'new/changed/deleted' "$WORK/a2.log")"
 else
   fail "5a2. the rename raised the expected safety stop"
+  head -6 "$WORK/a2.log" | sed 's/^/      | a2: /'; printf '%s\n' "$inc" | head -6 | sed 's/^/      | inc: /'
 fi
 out="$(decrypt_check "$ID-ka" config 2>&1)"; rc=$?
 [ "$rc" = 0 ] && pass "5b. the newest snapshot after the renames decrypts: identical to /data" || { fail "5b. the newest snapshot after the renames decrypts: identical to /data"; echo "$out" | tail -8 | sed 's/^/      | /'; }
@@ -265,7 +271,7 @@ note "$(echo "$out" | head -1)"
 
 echo "== 6. moved file"
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'cd /data/photos/2024 && f=$(ls | head -1) && i1=$(stat -c %i "$f") && cp -p "$f" "$f.new" && mv "$f.new" "$f" && [ "$i1" != "$(stat -c %i "$f")" ]' && pass "6a. a file is copied to a new inode (same content and date)" || fail "6a. a file is copied to a new inode"
-kx "$KA" backupctl run sender >"$WORK/a3.log" 2>&1; rc=$?
+kx "$KA" backupctl run "$(jid)" >"$WORK/a3.log" 2>&1; rc=$?
 ch="$(report_field 'new/changed/deleted' "$WORK/a3.log")"
 note "run exit $rc: $ch"
 # The folder's own 16-byte name file (gocryptfs.diriv) carries the folder's change date, and moving
@@ -311,7 +317,7 @@ echo "== 9. restart the Sender"
 # mount caches folder dates for up to a minute. So the change made in step 6 shows up in a
 # snapshot a little later; take that one now, so the run after the restart is the clean one.
 sleep 65
-kx "$KA" backupctl run sender >"$WORK/a3b.log" 2>&1
+kx "$KA" backupctl run "$(jid)" >"$WORK/a3b.log" 2>&1
 note "run before the restart: $(report_field 'new/changed/deleted' "$WORK/a3b.log")"
 hash_view() { sx sh -c 'cd /enc && find . -type f | sort | xargs -d "\n" sha256sum | sha256sum | cut -c1-16'; }
 H1="$(hash_view)"
@@ -326,13 +332,13 @@ if wait_for 60 sender_ready; then pass "9a. the Sender starts again"; else fail 
 sx sh -c 'wg show wg0 peers | wc -l' | grep -q '^2$' && pass "9d. both peers are back" || fail "9d. both peers are back"
 wait_for 90 handshake "$KA" && wait_for 90 handshake "$KB" && pass "9e. both Keepers reconnect" || fail "9e. both Keepers reconnect"
 wait_for 60 kx "$KA" sh -c 'ls /mnt/sources/sender | grep -q .' && wait_for 60 kx "$KB" sh -c 'ls /mnt/sources/sender | grep -q .' && pass "9f. both shares read again" || fail "9f. both shares read again"
-kx "$KA" backupctl run sender >"$WORK/a4.log" 2>&1; rc=$?
+kx "$KA" backupctl run "$(jid)" >"$WORK/a4.log" 2>&1; rc=$?
 ch="$(report_field 'new/changed/deleted' "$WORK/a4.log")"; note "run after restart: exit $rc, $ch"
 if [ "$ch" = "0 / 0 / 0" ] && [ "$rc" = 0 ]; then pass "9g. a new snapshot after the restart sends nothing"; else fail "9g. a new snapshot after the restart sends nothing"; tail -12 "$WORK/a4.log" | sed 's/^/      | /'
   bad="$(sed -n 's/.*first: \([^)]*\))/\1/p' "$WORK/a4.log" | head -1)"
   if [ -n "$bad" ]; then
-    note "reading $bad on A: $(kx "$KA" sh -c "ls -l '/mnt/sources/sender/$bad' 2>&1; wc -c < '/mnt/sources/sender/$bad' 2>&1" | tr '\n' ' ')"
-    note "reading it on the Sender: $(sx sh -c "ls -l '/enc/$bad' 2>&1; wc -c < '/enc/$bad' 2>&1" | tr '\n' ' ')"
+    note "reading $bad on A: $(kx "$KA" sh -c "ls -l '/mnt/sources/sender/$(denc)/$bad' 2>&1; wc -c < '/mnt/sources/sender/$(denc)/$bad' 2>&1" | tr '\n' ' ')"
+    note "reading it on the Sender: $(sx sh -c "ls -l '/enc/$(denc)/$bad' 2>&1; wc -c < '/enc/$(denc)/$bad' 2>&1" | tr '\n' ' ')"
   fi
   docker logs "$SENDER" 2>&1 | tail -8 | sed 's/^/      | sender: /'
 fi
@@ -345,7 +351,7 @@ for i in 1 2 3 4 5; do
   docker stop "$SENDER" >/dev/null 2>&1; docker rm -f "$SENDER" >/dev/null 2>&1
   start_sender
   wait_for 60 sender_ready || { note "restart $i: the Sender did not start"; bad=$((bad + 1)); continue; }
-  kx "$KA" backupctl run sender >"$WORK/r$i.log" 2>&1; rc=$?   # straight away, no waiting
+  kx "$KA" backupctl run "$(jid)" >"$WORK/r$i.log" 2>&1; rc=$?   # straight away, no waiting
   if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/r$i.log"; then note "restart $i: backup worked first time"; else bad=$((bad + 1)); note "restart $i: exit $rc: $(grep -E 'reason|failed' "$WORK/r$i.log" | head -2 | tr -s ' ' | tr '\n' ' ')"; fi
 done
 [ "$bad" = 0 ] && pass "11a. after each of 5 Sender restarts the next backup works first time" || fail "11a. after each of 5 Sender restarts the next backup works first time ($bad failed)"
@@ -356,9 +362,9 @@ echo "== 12. the Sender down for 2 minutes during a Keeper run"
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'head -c 300000000 /dev/urandom > /data/photos/outage-test.bin' || fail "12a. test file made"
 note "waiting 70 s so the Keeper's share sees the new file"
 sleep 70
-before="$(kx "$KA" sh -c 'ls /backups/sender/snapshots | wc -l')"
-before_files="$(kx "$KA" sh -c 'find /backups/sender/snapshots -type f | wc -l')"
-kx "$KA" backupctl run sender >"$WORK/o1.log" 2>&1 &
+before="$(kx "$KA" sh -c "ls /backups/$(denc)/snapshots | wc -l")"
+before_files="$(kx "$KA" sh -c "find /backups/$(denc)/snapshots -type f | wc -l")"
+kx "$KA" backupctl run "$(jid)" >"$WORK/o1.log" 2>&1 &
 runpid=$!
 wait_for 60 kx "$KA" pgrep -x rsync
 sleep 2
@@ -369,12 +375,12 @@ start_sender
 wait "$runpid"; rc=$?
 reason="$(sed -n 's/^ *reason *: *//p' "$WORK/o1.log" | head -1)"
 if [ "$rc" = 0 ]; then note "the run waited for the Sender and finished"; else note "the run failed cleanly (exit $rc): $reason"; fi
-after_files="$(kx "$KA" sh -c 'find /backups/sender/snapshots -type f | wc -l')"
+after_files="$(kx "$KA" sh -c "find /backups/$(denc)/snapshots -type f | wc -l")"
 # Either way nothing may have been deleted: the earlier snapshots are all still there, and the files in them.
-[ "$(kx "$KA" sh -c 'ls /backups/sender/snapshots | wc -l')" -ge "$before" ] && [ "$after_files" -ge "$before_files" ] && pass "12a. nothing was deleted by the run (snapshots $before -> $(kx "$KA" sh -c 'ls /backups/sender/snapshots | wc -l'), files $before_files -> $after_files)" || fail "12a. nothing was deleted by the run"
+[ "$(kx "$KA" sh -c "ls /backups/$(denc)/snapshots | wc -l")" -ge "$before" ] && [ "$after_files" -ge "$before_files" ] && pass "12a. nothing was deleted by the run (snapshots $before -> $(kx "$KA" sh -c "ls /backups/$(denc)/snapshots | wc -l"), files $before_files -> $after_files)" || fail "12a. nothing was deleted by the run"
 if [ "$rc" = 0 ] || { [ -n "$reason" ] && ! grep -q Traceback "$WORK/o1.log"; }; then pass "12b. the run finished or failed with a clear reason"; else fail "12b. the run finished or failed with a clear reason"; tail -8 "$WORK/o1.log" | sed 's/^/      | /'; fi
 wait_for 60 sender_ready; wait_for 90 handshake "$KA"
-kx "$KA" backupctl run sender >"$WORK/o2.log" 2>&1; rc=$?
+kx "$KA" backupctl run "$(jid)" >"$WORK/o2.log" 2>&1; rc=$?
 if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/o2.log"; then pass "12c. the next run succeeds"; else fail "12c. the next run succeeds"; tail -8 "$WORK/o2.log" | sed 's/^/      | /'; fi
 
 # --- 13. the Sender stops if gocryptfs or smbd stops ------------------------------------------
@@ -400,7 +406,7 @@ n0="$(ready_count)"
 sx pkill -x gocryptfs
 wait_for 60 sh -c "[ \$(docker logs $SENDER 2>&1 | grep -c 'Starting the file share') -gt $n0 ]" && pass "13c. gocryptfs stopped: the container restarts by itself" || fail "13c. gocryptfs stopped: the container restarts by itself"
 wait_for 60 sender_ready; wait_for 90 handshake "$KA"
-kx "$KA" backupctl run sender >"$WORK/e1.log" 2>&1; rc=$?
+kx "$KA" backupctl run "$(jid)" >"$WORK/e1.log" 2>&1; rc=$?
 if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/e1.log"; then pass "13d. the Keeper backs up fine after the restarts"; else fail "13d. the Keeper backs up fine after the restarts"; tail -6 "$WORK/e1.log" | sed 's/^/      | /'; fi
 # docker stop: clean, within 30 s, with the view unmounted and exit code 0.
 t0=$(date +%s)
@@ -442,7 +448,7 @@ wait_for 90 keeper_ready "$KC" && unhold "$KC" && wait_for 30 handshake "$KC" &&
 kx "$KC" sh -c 'cat /var/lib/rbs/mount-mode' | grep -qx posix && pass "14g. C records mount-mode posix" || fail "14g. C records mount-mode posix"
 [ "$(kx "$KC" sh -c 'find /mnt/sources/sender -type l | wc -l')" = 4 ] && pass "14h. C's share shows the 4 links as links" || fail "14h. C's share shows the 4 links as links"
 # Clearing the hold (see unhold) already ran C's first backup, as the scheduler's catch-up.
-[ "$(kx "$KC" sh -c 'ls /backups/sender/snapshots | wc -l')" -ge 1 ] && pass "14i. C's first backup works" || fail "14i. C's first backup works"
+[ "$(kx "$KC" sh -c "ls /backups/$(denc)/snapshots | wc -l")" -ge 1 ] && pass "14i. C's first backup works" || fail "14i. C's first backup works"
 snap="$(newest_snapshot "$KC")"
 [ "$(kx "$KC" sh -c "find '$snap' -type l | wc -l")" = 4 ] && pass "14j. C's snapshot holds the 4 links as links" || fail "14j. C's snapshot holds the 4 links as links"
 out="$(decrypt_check "$KC" config links 2>&1)"; rc=$?
