@@ -293,7 +293,7 @@ def folders_section(ready: bool, scan: object, record: object) -> str:
 
 def skip_page(
     patterns: list[str], pending: bool, csrf: str, notices: list[str], message: str = "",
-    good: str = "", text: str | None = None,
+    good: str = "", text: str | None = None, waiting_for: list[str] | None = None,
 ) -> str:  # fmt: skip
     """The list of files that are never backed up (on every Keeper), and how to change it."""
     body = ""
@@ -306,6 +306,8 @@ def skip_page(
             '<div class="notice">Waiting to apply&hellip; The new list starts when no Keeper is '
             "copying files, usually within a few minutes.</div>"
         )
+        for name in waiting_for or []:
+            body += f'<div class="notice">Waiting for the backup on {esc(name)} to finish.</div>'
     shown = "\n".join(patterns) if text is None else text
     token = f'<input type="hidden" name="token" value="{esc(csrf)}">'
     body += (
@@ -763,6 +765,7 @@ class Context:
     start_fresh: Callable[[], None] = lambda: None
     rebuild: Callable[[str], None] = lambda text: None
     check_kit: Callable[[str], kitcheck.Result] | None = None
+    skip_waiting: Callable[[], list[str]] = lambda: []  # Keepers whose running backup it awaits
     skip_pending: Callable[[], bool] = lambda: False  # the saved skip list is not applied yet
     skip_changed: Callable[[], None] = lambda: None  # tells the Sender to look at it now
     checks: dict[str, list[float]] = field(default_factory=dict)  # kit checks per session
@@ -1055,7 +1058,13 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if path == "/skip":
                 return self._send(
                     200,
-                    skip_page(skip.load(ctx.directory), ctx.skip_pending(), csrf, ctx.notices()),
+                    skip_page(
+                        skip.load(ctx.directory),
+                        ctx.skip_pending(),
+                        csrf,
+                        ctx.notices(),
+                        waiting_for=ctx.skip_waiting(),
+                    ),
                 )
             if path == "/add":
                 return self._send(200, add_page(csrf, ctx.notices()))
@@ -1239,13 +1248,17 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 text = form.get("skip", "")
                 page = skip_page(
                     skip.load(ctx.directory), ctx.skip_pending(), csrf, ctx.notices(),
-                    str(exc) if isinstance(exc, st.StateError) else "Could not save the list.",
+                    waiting_for=ctx.skip_waiting(),
+                    message=(
+                        str(exc) if isinstance(exc, st.StateError) else "Could not save the list."
+                    ),
                     text=text,
                 )  # fmt: skip
                 return self._send(400, page)
             ctx.skip_changed()
             page = skip_page(
                 skip.load(ctx.directory), ctx.skip_pending(), csrf, ctx.notices(),
+                waiting_for=ctx.skip_waiting(),
                 good="Saved." if path == "/skip" else "The defaults are back.",
             )  # fmt: skip
             self._send(200, page)

@@ -343,7 +343,7 @@ def test_monitor_says_a_backup_is_running_only_from_a_recent_answer(app):
     )  # fmt: skip
     assert not mon.backups_running()  # nothing asked yet
     mon.refresh()
-    assert mon.backups_running()
+    assert mon.backups_running() and mon.running_keepers() == ["A"]
     clock[0] += web_status.RUNNING_MAX_AGE + 1  # no newer answer: it does not count
     assert not mon.backups_running()
     answer[0] = {**status(), "running": None}
@@ -602,3 +602,9 @@ def test_change_password_wrong_current_locks_after_five(site):
             "again": "new password here"}  # fmt: skip
     statuses = [site.go("POST", "/password", form)[0].status for _ in range(5)]
     assert statuses == [401, 401, 401, 401, 429]
+
+
+def test_the_skip_page_names_the_keepers_it_waits_for():
+    page = web.skip_page(["*.tmp"], True, "tok", [], waiting_for=["Sam <b>"])
+    assert "Waiting for the backup on Sam &lt;b&gt; to finish." in page
+    assert "Waiting for the backup" not in web.skip_page(["*.tmp"], False, "tok", [])

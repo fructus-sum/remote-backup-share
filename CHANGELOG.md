@@ -5,19 +5,26 @@ All notable changes to this project are listed here, newest first. The format fo
 
 ## [0.1.13]
 
+### Added
+- A licence: Remote Backup Share is now free software under the GNU General Public License
+  v3.0 or later, the same as Backup Controller.
+
 ### Fixed
 - **A Keeper that already has backups is now always noticed** when it is paired with new
   encryption keys, also when one of its folders has no backup yet or is kept as a mirror copy.
-  You are asked about starting a new history first, as intended.
+  You are asked about starting a new history first, as intended. If a backup folder or the
+  settings cannot be read, the Keeper now refuses new keys rather than risk mixing histories,
+  and the "new history" change of its settings is saved the same careful way as the menu does.
 - **Pairing can finish even if the last reply is lost.** The Keeper asks again (up to three
   times) and the Sender answers again, so you no longer have to remove the Keeper and make a new
   code.
 - **A setting changed in the Keeper's menu while its folders are being checked is no longer
   lost.** The check now uses the same careful way of saving as the menu, and tries again 10
   minutes later if the settings changed at the same moment.
-- **A new list of files to skip waits for a running backup**, however long it takes, instead of
-  possibly starting in the middle of it. Files left open with no backup running still hold it
-  back for at most about three hours.
+- **A new list of files to skip waits for a running backup** (up to 24 hours), instead of
+  possibly starting in the middle of it, and the Files to skip page says which Keeper it is
+  waiting for. Files left open with no backup running still hold it back for at most about
+  three hours.
 
 ## [0.1.12]
 

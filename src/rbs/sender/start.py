@@ -619,6 +619,7 @@ def start_web(
             rebuild=starter.rebuild,
             check_kit=lambda text: kitcheck.check(text, directory, check_conf),
             skip_pending=starter.skip_pending,
+            skip_waiting=monitor.running_keepers,
             skip_changed=starter.skip_wake.set,
         )
         server = web.make_server(ctx)
@@ -634,6 +635,7 @@ def start_web(
 
 SKIP_CHECK_SECONDS = 30
 SKIP_MAX_WAIT_SECONDS = 3 * 3600  # then the view is opened again even if files are open
+SKIP_MAX_RUNNING_SECONDS = 24 * 3600  # the longest a running backup is waited for
 
 
 def watch_skip(
@@ -645,26 +647,33 @@ def watch_skip(
     backups_running: Callable[[], bool] | None = None,
 ) -> None:
     """Runs on its own thread: a changed skip list is applied (the view opened again) as soon as
-    no Keeper has files open and no Keeper says a backup is running. There is no time limit
-    while a backup is running; files left open when no backup is running (a stuck connection)
-    hold it back for at most a few hours."""
+    no Keeper has files open and no Keeper says a backup is running. A running backup is waited
+    for up to 24 hours; files left open when no backup is running (a stuck connection) hold it
+    back for at most 3 hours."""
     running_now = backups_running or starter.backups_running
     since: float | None = None
     pause = float(os.environ.get("RBS_TEST_SKIP_SECONDS") or SKIP_CHECK_SECONDS)
     while not stop.is_set():
         try:
-            if starter.skip_pending() and running_now():
-                since = None  # a backup is running: wait for it, however long it takes
-            elif starter.skip_pending():
+            if starter.skip_pending():
                 since = clock() if since is None else since
-                timed_out = clock() - since >= SKIP_MAX_WAIT_SECONDS
+                waited = clock() - since
+                running = running_now()
                 files_open = busy()
-                if timed_out or not files_open:
-                    if files_open:
+                if running:
+                    timed_out = waited >= SKIP_MAX_RUNNING_SECONDS
+                else:
+                    timed_out = waited >= SKIP_MAX_WAIT_SECONDS
+                if timed_out or not (running or files_open):
+                    if running or files_open:
+                        reason = (
+                            "A Keeper was still running a backup after 24 hours"
+                            if running
+                            else "A Keeper had files open for 3 hours with no backup running"
+                        )
                         log(
-                            "A Keeper still had files open after 3 hours with no backup running, "
-                            "so the new list of files to skip is applied now; a copy using those "
-                            "files at this moment may need to run again."
+                            f"{reason}, so the new list of files to skip is applied now; a copy "
+                            "using those files at this moment may need to run again."
                         )
                     starter.remount()
                     since = None

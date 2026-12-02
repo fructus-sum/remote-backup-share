@@ -190,4 +190,6 @@ Found a problem or have an idea? Open an issue.
 
 ## Licence
 
-No licence has been chosen yet.
+Remote Backup Share is free software, released under the
+[GNU General Public License v3.0 or later](LICENSE). It comes with no warranty: try a
+restore now and then.

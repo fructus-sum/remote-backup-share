@@ -339,7 +339,9 @@ if wait_for 90 page_has_row; then pass "11r. the home page row says the keys are
 echo "== 12. a lost last reply"
 BEFORE_KEEPERS="$(keeper_count)"; BEFORE_DONE="$(done_entries)"
 CODE_D="$(invite D)"
-pair D "$CODE_D" -e RBS_TEST_DROP_FIRST_RESULT=1
+# The Keeper is started through a test wrapper (docker/test) that loses the first answer to its
+# final call from outside the real code: the Sender handles the call, the Keeper never sees the reply.
+pair D "$CODE_D" --entrypoint /rbs-test/drop_first_result.sh -v "$REPO/docker/test:/rbs-test:ro"
 if [ "$PAIR_RC" = 0 ] && [[ "$PAIR_OUT" == *"Paired."* ]] && [[ "$PAIR_OUT" == *"did not answer; trying again"* ]]; then pass "12a. the first reply is lost, the Keeper asks again and pairing finishes (exit 0)"; else fail "12a. pairing finishes after a lost first reply"; echo "$PAIR_OUT" | tail -10 | sed 's/^/      | /'; fi
 sender_log="$(docker logs "$SENDER" 2>&1)"
 done_lines="$(grep -c "pairing 'D' is done" <<<"$sender_log")"; test_lines="$(grep -c "pairing 'D': the Sender's tests" <<<"$sender_log")"

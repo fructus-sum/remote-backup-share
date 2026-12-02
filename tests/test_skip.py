@@ -164,7 +164,7 @@ def test_a_change_applies_at_the_deadline_and_logs_only_if_files_are_open(monkey
     assert starter.remounts == 1
     assert messages == (
         [
-            "A Keeper still had files open after 3 hours with no backup running, "
+            "A Keeper had files open for 3 hours with no backup running, "
             "so the new list of files to skip is applied now; a copy using those "
             "files at this moment may need to run again."
         ]
@@ -173,21 +173,35 @@ def test_a_change_applies_at_the_deadline_and_logs_only_if_files_are_open(monkey
     )
 
 
+def test_a_running_backup_is_waited_for_past_three_hours_but_not_past_24(monkeypatch):
+    starter, now = FakeStarter(True), [0.0]
+    messages = []
+    monkeypatch.setattr(start, "log", messages.append)
+
+    def clock():
+        now[0] += 3600
+        return now[0]
+
+    run_watch(starter, lambda: False, clock, 40, lambda: True)
+    assert starter.remounts == 1
+    assert now[0] >= 24 * 3600  # it did not apply earlier than 24 hours
+    assert len(messages) == 1 and "24 hours" in messages[0] and "run again" in messages[0]
+
+
 def test_a_running_backup_is_waited_for_past_three_hours(monkeypatch):
     starter, now = FakeStarter(True), [0.0]
     looks = []
 
     def clock():
-        now[0] += start.SKIP_MAX_WAIT_SECONDS  # every look is another 3 hours
+        now[0] += start.SKIP_MAX_WAIT_SECONDS / 2
         return now[0]
 
     def still_running():
         looks.append(1)
-        return len(looks) <= 5  # many rounds, over 15 hours, with a backup running
+        return len(looks) <= 5
 
-    run_watch(starter, lambda: True, clock, 12, still_running)
-    assert len(looks) >= 6 and starter.remounts == 1
-    assert now[0] >= start.SKIP_MAX_WAIT_SECONDS  # it only applied after the backup was over
+    run_watch(starter, lambda: False, clock, 12, still_running)
+    assert len(looks) == 6 and starter.remounts == 1  # applied once the backup was over
 
 
 def test_with_nothing_running_and_no_files_open_it_applies_at_once():

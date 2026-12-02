@@ -48,7 +48,7 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 | A home-page notice "(name) has not been in touch for 3 days. Ask its owner to check that the NAS and the Keeper container are on." | The Keeper has been silent for over 2 days. Ask your friend to check it |
 | "N links in your files are not being backed up" | See [Limits](limitations.md#links) |
 | "'photos' was renamed to 'pictures' (or is gone)." | The old backups stay on each Keeper. To stop the warnings, remove the old job on each Keeper's remote screen: More, Settings, (old name), Remove this job |
-| A skip list shows "Waiting to apply" | It starts when no Keeper is copying files. A running backup is always waited for; files left open with no backup running hold it back for at most about 3 hours |
+| A skip list shows "Waiting to apply" | It starts when no Keeper is copying files. The page names the Keeper it is waiting for. A running backup is waited for up to 24 hours; files left open with no backup running hold it back for at most about 3 hours |
 | "Line N has a character that cannot be used here" in **Files to skip** | Remove that character. `( ) [ ] { } + | ^` and `\` can't be used |
 
 ## Pairing (on the Keeper)

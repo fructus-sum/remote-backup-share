@@ -68,4 +68,3 @@ For those, do one of these:
 
 - Nothing is emailed when a Keeper goes quiet. The Sender's page tells you if one has not answered for more than 2 days.
 - The Sender's address and port can't be updated over the tunnel yet, so a change needs a new pairing.
-- No licence has been chosen yet.

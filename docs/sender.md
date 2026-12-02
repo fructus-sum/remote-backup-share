@@ -140,7 +140,7 @@ To change it, choose **Files to skip**:
 - A line that starts with `#` is a note. To skip a name that really starts with `#`, write `\#` first.
 - These characters can't be used: `( ) [ ] { } + | ^` and `\` (except in `\#` at the start). The page says which line has one.
 - **Restore the defaults** brings the list above back.
-- A change starts when no Keeper is copying files, usually within a few minutes. The page shows "Waiting to apply" until then. It waits for as long as a backup is running. If a Keeper still has files open after 3 hours with no backup running (a stuck connection), it is applied anyway, and a copy using those files may have to run again.
+- A change starts when no Keeper is copying files, usually within a few minutes. The page shows "Waiting to apply" until then. The page names the Keeper whose backup it is waiting for. It waits for a running backup for up to 24 hours. If a Keeper still has files open after 3 hours with no backup running (a stuck connection), it is applied anyway. In both cases a copy using those files may have to run again.
 - When the list changes, the Sender opens its encrypted view and file share again. Keepers reconnect by themselves (their next folder check is every 10 minutes at most).
 - Files you start skipping look deleted to the Keepers, so a safety stop may ask you to approve.
 - A skipped file is simply not in the backup. The recovery kit and restoring are not affected.

@@ -172,7 +172,8 @@ def test_backups_are_found_in_the_jobs_folder(tmp_path):
     (tmp_path / "sender" / "snapshots" / "2026-11-29_020000").mkdir()
     assert kp.holds_backups(CONFIG, tmp_path)
     assert not kp.holds_backups("jobs: {}\n", tmp_path)
-    assert not kp.holds_backups("jobs: [", tmp_path)
+    assert kp.holds_backups("jobs: [", tmp_path)  # unreadable settings: fail safe
+    assert kp.holds_backups("- not a mapping\n", tmp_path)
 
 
 TWO_JOBS = (
@@ -248,6 +249,20 @@ class Attempt:
             (state / kp.KEY_ID_FILE).write_text(old + "\n")
         self.pairing = kp.Pairing(state, SimpleNamespace(sender_addr="10.254.0.1"), False)
         self.pairing.sender_key_id = new
+        self.pairing.edit = self.edit
+
+    def edit(self, path, change, runner, expect_hash):
+        """Stands in for Backup Controller's editor (same checks: file unchanged since read)."""
+        import hashlib
+
+        from rbs.keeper import folders
+
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expect_hash:
+            raise folders.EditRefused("The settings changed in the meantime.")
+        data = kp.yaml.safe_load(raw)
+        change(data)
+        path.write_text(kp.yaml.safe_dump(data, sort_keys=False))
 
 
 def test_a_different_key_with_backups_is_refused_and_nothing_changes(tmp_path, monkeypatch):
@@ -309,3 +324,55 @@ def test_the_paired_message_mentions_removing_the_setting(tmp_path, monkeypatch,
 def test_the_refusal_message_fits_what_the_sender_accepts_as_a_step():
     assert pairing._STEP.match(kp.DIFFERENT_KEYS)
     assert pairing._STEP.match(kp.NEW_FOLDER_FAILED)
+
+
+def test_an_unreadable_folder_counts_as_holding_backups(tmp_path, monkeypatch):
+    (tmp_path / "first").mkdir()
+    real = kp.Path.iterdir
+
+    def broken(self):
+        if self.name == "first":
+            raise PermissionError("no")
+        return real(self)
+
+    monkeypatch.setattr(kp.Path, "iterdir", broken)
+    assert kp.holds_backups(TWO_JOBS, tmp_path)
+
+
+def test_an_unreadable_snapshots_folder_counts_as_holding_backups(tmp_path, monkeypatch):
+    (tmp_path / "first" / "snapshots").mkdir(parents=True)
+    real = kp.Path.iterdir
+
+    def broken(self):
+        if self.name == "snapshots":
+            raise PermissionError("no")
+        return real(self)
+
+    monkeypatch.setattr(kp.Path, "iterdir", broken)
+    assert kp.holds_backups(TWO_JOBS, tmp_path)
+
+
+def test_odd_destinations_are_skipped():
+    assert kp.backup_folders("jobs:\n  a:\n    destination: 5\n  b:\n    destination: x\n") == ["x"]
+
+
+def test_a_settings_change_during_the_new_history_step_stops_the_pairing(tmp_path, monkeypatch):
+    a = Attempt(tmp_path, monkeypatch, OLD, NEW, wanted=True)
+    real = a.edit
+
+    def collide(path, change, runner, expect_hash):
+        path.write_text(CONFIG + "# the friend saved something\n")
+        real(path, change, runner, expect_hash)
+
+    a.pairing.edit = collide
+    ok, message = a.pairing._check_keys()
+    assert not ok and message == kp.NEW_FOLDER_FAILED
+    assert a.config.read_text() == CONFIG + "# the friend saved something\n"
+    assert not a.pairing.new_history_done
+
+
+def test_unreadable_settings_refuse_new_keys_without_crashing(tmp_path, monkeypatch):
+    a = Attempt(tmp_path, monkeypatch, OLD, NEW, wanted=True)
+    a.config.write_text("jobs: [")
+    ok, message = a.pairing._check_keys()
+    assert not ok and message == kp.NEW_FOLDER_FAILED

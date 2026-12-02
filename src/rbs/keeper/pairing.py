@@ -187,25 +187,41 @@ def backup_folders(config_text: str) -> list[str]:
     jobs = load_config(config_text).get("jobs")
     if not isinstance(jobs, dict):
         return []
-    return [j["destination"] for j in jobs.values() if isinstance(j, dict) and j.get("destination")]
+    return [
+        j["destination"]
+        for j in jobs.values()
+        if isinstance(j, dict) and isinstance(j.get("destination"), str) and j["destination"]
+    ]
 
 
 def holds_backups(config_text: str, root: Path | None = None) -> bool:
     """True when any backup job's folder holds a backup (a snapshot, a partly copied first
     one, or a mirror copy; an empty `snapshots` folder is not one). Each job is looked at on its
-    own: a folder that does not exist yet counts as no backups for that job only."""
+    own. This fails safe: only a folder that does not exist counts as no backups; a folder or
+    settings that cannot be read count as holding backups, so new keys are never taken by
+    mistake."""
     try:
-        base = root or BACKUPS_ROOT
         names = backup_folders(config_text)
     except (st.StateError, yaml.YAMLError):
-        return False
+        return True
+    base = root or BACKUPS_ROOT
     for name in names:
         try:
-            for entry in (base / name).iterdir():
-                if entry.name != "snapshots" or any(entry.iterdir()):
-                    return True  # a mirror copy, or at least one snapshot (even a partial one)
-        except OSError:
+            entries = list((base / name).iterdir())
+        except FileNotFoundError:
             continue  # no such folder yet: nothing to protect for this job
+        except OSError:
+            return True
+        for entry in entries:
+            if entry.name != "snapshots":
+                return True  # a mirror copy
+            try:
+                if any(entry.iterdir()):
+                    return True
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return True
     return False
 
 
@@ -275,13 +291,9 @@ def post_result(
     """Send the final result. When the Sender does not answer (its answer may have been lost,
     and it accepts a repeat), try again, up to three tries in all. Any other refusal is final."""
     send = post_fn or post
-    drop = os.environ.get("RBS_TEST_DROP_FIRST_RESULT") == "1"  # tests only: lose the first answer
     for attempt in range(RESULT_TRIES):
         try:
-            answer = send(url, payload, 90)
-            if drop and attempt == 0:
-                raise Failed(NO_ANSWER)
-            return answer
+            return send(url, payload, 90)
         except Failed as exc:
             if str(exc) != NO_ANSWER or attempt == RESULT_TRIES - 1:
                 raise
@@ -350,6 +362,7 @@ def write_is_refused(state: st.KeeperState, directory: Path, runner: Callable = 
 class Pairing:
     def __init__(self, directory: Path, code: pc.Code, userspace: bool):
         self.directory = directory
+        self.edit = folders.backup_controller_edit  # a test can replace it
         self.code = code
         self.userspace = userspace
         self.had_previous = st.has_state(directory)
@@ -523,14 +536,22 @@ class Pairing:
         if not old or not new or old == new:
             return True, ""
         try:
-            text = start.BC_CONFIG.read_text(encoding="utf-8")
+            raw = start.BC_CONFIG.read_bytes()
+            text = raw.decode("utf-8")
             verdict = keys_verdict(old, new, holds_backups(text), self.new_history_wanted)
             if verdict == "new":
                 self.config_before = text
-                st.write_atomic(start.BC_CONFIG, start_new_history(text), 0o640)
-                proc.run(["chown", "root:backup-controller", str(start.BC_CONFIG)])
+                fresh = yaml.safe_load(start_new_history(text))
+
+                def change(target: dict) -> None:
+                    target.clear()
+                    target.update(fresh)
+
+                # the same careful way of saving as the folder check: under Backup Controller's
+                # lock, and refused if the settings changed since they were read
+                self.edit(start.BC_CONFIG, change, proc.run, hashlib.sha256(raw).hexdigest())
                 self.new_history_done = True
-        except (OSError, st.StateError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, st.StateError, yaml.YAMLError, folders.EditRefused):
             return False, NEW_FOLDER_FAILED
         if verdict == "refuse":
             return False, DIFFERENT_KEYS

@@ -358,14 +358,20 @@ class Monitor:
         with self._lock:
             return dict(self.silent)
 
-    def backups_running(self) -> bool:
-        """True when a Keeper's latest answer (no older than 3 minutes) says a backup is running.
-        A Keeper that has not answered lately does not count."""
+    def running_keepers(self) -> list[str]:
+        """The names of Keepers whose latest answer (no older than 3 minutes) says a backup is
+        running. A Keeper that has not answered lately does not count."""
         now = self.now()
         with self._lock:
-            return any(
-                running and now - at < RUNNING_MAX_AGE for at, running in self._answered.values()
-            )
+            ids = {
+                k
+                for k, (at, running) in self._answered.items()
+                if running and now - at < RUNNING_MAX_AGE
+            }
+        return [k.name for k in store.load(self.directory) if k.id in ids]
+
+    def backups_running(self) -> bool:
+        return bool(self.running_keepers())
 
     def trigger(self) -> None:
         """Check again as soon as possible (after an Add or a Remove)."""
@@ -392,7 +398,7 @@ class Monitor:
             status = answers.get(k.id)
             if status is not None:
                 self._last_ok[k.id] = now
-                self._answered[k.id] = (now, bool(status.get("running")))
+                self._answered[k.id] = (now, isinstance(status.get("running"), dict))
                 email = status.get("email")
                 if (
                     isinstance(email, dict)
