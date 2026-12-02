@@ -259,7 +259,7 @@ page_has_soon 40 'href="/email/' && pass "10a. after the kit is saved, the row o
 web GET "/email/$AID"
 has "Confirm this address" && has "Resume all frozen jobs" && has "Waiting for the owner to confirm the email address" && has 'id="term"' && pass "10b. the email page has the numbered steps and the remote screen" || fail "10b. the email page"
 # The mailbox is set up with BC's mail catcher and Python API, as BC's own container test does.
-git -C "$HOME/code/BackupController" show v0.5.9:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.5.12:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
 docker cp "$WORK/mailsink.py" "$(kname A):/tmp/mailsink.py"
 kx A sh -c '
 mkdir -p /marks/mail

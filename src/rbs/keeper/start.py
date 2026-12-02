@@ -207,11 +207,17 @@ def write_first_config(state: st.KeeperState) -> None:
     log("Wrote the first backup settings.")
 
 
+# The remote screen: on, and only able to look after backups. Written at every start so it never
+# depends on Backup Controller's default; the settings screens cannot change it.
+REMOTE = {"enabled": True, "policy": "backup"}
+
+
 def ensure_allowed_sources(
     path: Path | None = None, runner: Callable[[list[str], Path], int] | None = None
 ) -> bool:
     """Make sure Backup Controller's settings only let a job back up the Sender's share folder
-    (`host.allowed_sources`). Checked at every start, since the settings screens cannot change
+    (`host.allowed_sources`), and that the remote screen is on with the backup policy only
+    (`remote`). Checked at every start, since the settings screens cannot change
     it. Returns True when the file was changed. A file that cannot be read is a plain error:
     nothing is guessed or overwritten."""
     import yaml
@@ -229,9 +235,10 @@ def ensure_allowed_sources(
         raise broken from exc
     if not isinstance(data, dict) or not isinstance(data.get("host"), dict):
         raise broken
-    if data["host"].get("allowed_sources") == wanted:
+    if data["host"].get("allowed_sources") == wanted and data.get("remote") == REMOTE:
         return False
     data["host"]["allowed_sources"] = wanted
+    data["remote"] = dict(REMOTE)
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     check = path.with_name(f".{path.name}.check")
     try:
@@ -241,13 +248,16 @@ def ensure_allowed_sources(
         check.unlink(missing_ok=True)
     if code != 0:
         raise st.StateError(
-            "The backup settings with the folder limit added did not pass the check, so they "
+            "The backup settings with these limits added did not pass the check, so they "
             "were left as they are."
         )
     st.write_atomic(path, text, info.st_mode & 0o7777)
     if os.geteuid() == 0:
         os.chown(path, info.st_uid, info.st_gid)
-    log("Limited the backup program to the Sender's share folder.")
+    log(
+        "Set the backup settings so only the Sender's share folder is backed up and the "
+        "remote screen can only look after backups."
+    )
     return True
 
 

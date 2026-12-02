@@ -98,6 +98,9 @@ notifications:
     enabled: false
     to: configured-during-install
     smtp_credentials_file: /etc/backup-controller/smtp.credentials
+remote:
+  enabled: true
+  policy: backup
 web:
   enabled: false
 names_endpoint:

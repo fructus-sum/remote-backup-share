@@ -9,6 +9,12 @@ All notable changes to this project are listed here, newest first. The format fo
 - A licence: Remote Backup Share is now free software under the GNU General Public License
   v3.0 or later, the same as Backup Controller.
 
+### Changed
+- The Keeper now comes with Backup Controller 0.5.12. On the Keeper's remote screen, a change
+  that needs an emailed code now works only once the email address is confirmed. The steps in
+  the guide already confirm it first. The Keeper also sets its remote screen to look after
+  backups only at every start, so it never depends on a default.
+
 ### Fixed
 - **A Keeper that already has backups is now always noticed** when it is paired with new
   encryption keys, also when one of its folders has no backup yet or is kept as a mirror copy.

@@ -76,3 +76,23 @@ def test_a_change_the_checker_refuses_is_not_written(tmp_path):
         start.ensure_allowed_sources(path, lambda *a: 1)
     assert path.read_text() == "host:\n  container: true\n"
     assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]
+
+
+def test_first_config_has_the_remote_screen_on_with_the_backup_policy(state):
+    import yaml
+
+    data = yaml.safe_load(render.render_bc_config(state))
+    assert data["remote"] == {"enabled": True, "policy": "backup"} == start.REMOTE
+
+
+@pytest.mark.parametrize(
+    "remote", ["", "remote:\n  enabled: false\n", "remote:\n  enabled: true\n  policy: full\n"]
+)
+def test_the_remote_setting_is_put_back_at_every_start(tmp_path, remote):
+    import yaml
+
+    path = tmp_path / "config.yaml"
+    path.write_text('host:\n  container: true\n  allowed_sources: ["/mnt/sources"]\n' + remote)
+    assert start.ensure_allowed_sources(path, OK) is True
+    assert yaml.safe_load(path.read_text())["remote"] == {"enabled": True, "policy": "backup"}
+    assert start.ensure_allowed_sources(path, OK) is False
