@@ -3,6 +3,14 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.14]
+
+### Fixed
+- **Applying a new list of files to skip no longer restarts the whole Sender.** Before, the
+  Sender stopped and Docker started it again, so every Keeper lost its connection for a moment
+  (and a Sender without a restart rule stayed stopped). Now only the encrypted view and the
+  file share are opened again, as intended.
+
 ## [0.1.13]
 
 ### Added

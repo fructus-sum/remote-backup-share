@@ -44,9 +44,9 @@ Every image comes with three kinds of tag:
 | --- | --- |
 | `latest` | Always the newest release |
 | `0.1` | The newest release of that line. It only gets fixes |
-| `0.1.13` | Exactly that release. It never changes |
+| `0.1.14` | Exactly that release. It never changes |
 
-To stay on one version, put it in the image name, for example `ghcr.io/fructus-sum/rbs-sender:0.1.13` and `ghcr.io/fructus-sum/rbs-keeper:0.1.13`, then pull and start the containers again.
+To stay on one version, put it in the image name, for example `ghcr.io/fructus-sum/rbs-sender:0.1.14` and `ghcr.io/fructus-sum/rbs-keeper:0.1.14`, then pull and start the containers again.
 
 The Sender and the Keeper are updated separately. Update both when you can, so both sides get the same fixes.
 

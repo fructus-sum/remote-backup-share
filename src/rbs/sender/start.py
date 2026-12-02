@@ -190,7 +190,11 @@ def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess
 
 
 def start_smbd() -> subprocess.Popen:
-    return subprocess.Popen(["smbd", "--foreground", "--no-process-group", "--debug-stdout"])
+    # Its own session: when Samba is stopped it signals its whole process group, which must
+    # not include this program (a new skip list would otherwise stop the whole Sender).
+    return subprocess.Popen(
+        ["smbd", "--foreground", "--no-process-group", "--debug-stdout"], start_new_session=True
+    )
 
 
 def view_is_healthy() -> bool:

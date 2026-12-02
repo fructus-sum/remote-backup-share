@@ -292,3 +292,10 @@ def test_a_remount_stops_samba_then_the_view_and_opens_both_again(app, monkeypat
         "scan",
     ]
     assert (starter.view, starter.smbd, starter.applied) == ("view2", "smbd2", ["*.bak"])
+
+
+def test_samba_runs_in_its_own_session_so_stopping_it_cannot_stop_the_sender(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(start.subprocess, "Popen", lambda args, **kw: seen.update(kw) or "smbd")
+    assert start.start_smbd() == "smbd"
+    assert seen.get("start_new_session") is True

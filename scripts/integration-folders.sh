@@ -273,6 +273,8 @@ out="$(skipweb get)"; grep -q "Waiting to apply" <<<"$out" && fail "6i. the wait
 tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/afterskip && echo a > /data/afterskip/a.txt'
 wait_for 60 sender_listed afterskip && pass "6j. the folder scan works after the remount (a new folder is found)" || fail "6j. the folder scan works after the remount"
 [ "$(sx pgrep -o smbd | tr -d '\r')" != "$SMBD_BEFORE" ] && pass "6k. Samba was started again for the new view" || fail "6k. Samba was started again"
+still_up() { local n l; n="$(docker inspect -f '{{.RestartCount}}' "$SENDER")"; l="$(docker logs "$SENDER" 2>&1)"; [ "$n" = 0 ] && ! grep -q "sender: Stopping." <<<"$l"; }
+still_up && pass "6k2. applying the list did not stop or restart the Sender" || fail "6k2. the Sender kept running while the list was applied"
 # The Keepers' shares: they must show the new view by themselves (stale or not), without any help.
 for k in A B; do
   wait_for 120 in_sync "$k" "$IMG_ENC" && pass "6l. Keeper $k's share shows the new view again by itself" || { fail "6l. Keeper $k's share recovers"; note "$(keeper_view $k "$IMG_ENC")"; docker logs "$(kname $k)" 2>&1 | tail -5 | sed 's/^/      | /'; }
@@ -287,6 +289,7 @@ out="$(skipweb defaults)"
 [ "${out%%$'\n'*}" = 200 ] && grep -q "The defaults are back" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6n. Restore the defaults removes the saved list" || fail "6n. Restore the defaults"
 wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -c 'open again with the new list' | grep -qx 2"; sleep 3
 [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && pass "6o. after the defaults are back the view skips Thumbs.db and x.tmp again" || { fail "6o. defaults applied again"; note "got: $(view_plain "$IMG_ENC")"; }
+still_up && pass "6o2. the second change did not stop or restart the Sender either" || fail "6o2. the Sender kept running on the second change"
 wait_for 120 in_sync A "$IMG_ENC" && pass "6p. Keeper A's share recovers a second time" || fail "6p. Keeper A's share recovers a second time"
 out="$(skipweb set $'ok\nbad\x01line\n')"
 [ "${out%%$'\n'*}" = 400 ] && grep -q "Line 2 has a character" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6q. a list with a bad character is refused and nothing is saved" || fail "6q. a bad list is refused"
