@@ -43,7 +43,6 @@ from rbs.sender import (
     web_stops,
     web_ui,
 )
-from rbs.version import banner as version_text
 
 MAX_BODY = 4096
 MAX_KIT_BODY = 256 * 1024  # the recovery kit pasted on the set-up page
@@ -122,23 +121,14 @@ def layout(
     nav: str | None = None,
     messages: str = "",
 ) -> str:
-    out = ""
-    if csrf:
-        out = (
-            '<form class="logout" method="post" action="/logout">'
-            f'<input type="hidden" name="token" value="{esc(csrf)}">'
-            "<button>Log out</button></form>"
-        )
     banner = "".join(f'<div class="notice">{esc(n)}</div>' for n in notices or [])
-    page_class = "page signed-in" if csrf else "page"
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"{head}<title>{esc(title)}</title><style>{web_ui.CSS}</style></head><body>"
-        '<a class="skip" href="#main">Skip to the content</a>'
-        f'<div class="{page_class}">{web_ui.header(bool(csrf), nav)}'
-        f'<main id="main"><h1>{esc(title)}</h1><div class="messages">{banner}{messages}</div>{body}'
-        f"<footer>{esc(version_text())}</footer></main>{out}</div></body></html>"
+    return web_ui.page(
+        title,
+        web_ui.HTML(body),
+        csrf=csrf,
+        nav=nav,
+        head=web_ui.HTML(head),
+        messages=web_ui.HTML(banner + messages),
     )
 
 
