@@ -18,11 +18,33 @@ LINKS = [
 
 
 def assert_menu(page, current):
-    nav = re.search(r'<nav aria-label="Main">(.*?)</nav>', page)[1]
-    links = re.findall(r'<a href="([^"]+)"([^>]*)>([^<]+)</a>', nav)
-    assert [(href, label) for href, _, label in links] == LINKS
-    assert [label for _, attrs, label in links if attrs == ' aria-current="page"'] == [current]
-    assert page.count('aria-current="page"') == 1
+    wide = re.search(r'<nav class="nav-wide" aria-label="Main">(.*?)</nav>', page)[1]
+    compact = re.search(r'<nav class="nav-compact" aria-label="Main">(.*?)</nav>', page)[1]
+    link = r'<a href="([^"]+)" class="btn"( aria-current="page")?>([^<]+)</a>'
+    wide_links = re.findall(link, wide)
+    selected = [(href, label) for href, label in LINKS if label == current]
+    assert [(href, label) for href, _, label in wide_links] == LINKS
+    assert [(href, label) for href, marker, label in wide_links if marker] == selected
+
+    compact_menu = re.fullmatch(
+        r'(.*?)<details class="more"><summary class="btn">(More|Menu)</summary>'
+        r"<ul>(.*?)</ul></details>",
+        compact,
+    )
+    assert compact_menu is not None
+    current_link, summary, items = compact_menu.groups()
+    compact_links = re.findall(link, current_link)
+    assert [(href, label) for href, marker, label in compact_links if marker] == selected
+    assert len(compact_links) == len(selected)
+    assert summary == ("More" if selected else "Menu")
+    assert re.findall(f"<li>{link}</li>", items) == [
+        (href, "", label) for href, label in LINKS if label != current
+    ]
+    assert page.count('aria-current="page"') == 2 * len(selected)
+
+
+def test_menu_without_current_page():
+    assert_menu(web.error_page("Problem", "token"), None)
 
 
 def test_menu_on_logged_in_pages():
@@ -96,3 +118,13 @@ def test_shared_css_uses_only_the_light_scheme():
     assert "color-scheme:light" in web_ui.CSS
     assert "prefers-color-scheme" not in web_ui.CSS
     assert "light-dark(" not in web_ui.CSS
+
+
+def test_menu_css_switches_at_36rem():
+    assert ".nav-wide{display:flex}" in web_ui.CSS
+    assert ".nav-compact{display:none}" in web_ui.CSS
+    assert re.search(
+        r"@media\(max-width:35\.99rem\)\s*\{\s*"
+        r"\.nav-wide\{display:none\}\s*\.nav-compact\{display:flex\}\s*\}",
+        web_ui.CSS,
+    )

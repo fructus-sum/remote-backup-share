@@ -37,18 +37,29 @@ a{color:var(--accent)}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .page{position:relative}
 .top{background:var(--surface);border-bottom:1px solid var(--hair)}
-.top-inner{max-width:46rem;margin:auto;padding:var(--s2) var(--s4);
-display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2) var(--s4)}
-.brand{font-weight:bold;display:flex;align-items:center;min-height:48px}
-.top nav{display:flex;flex-wrap:wrap;gap:var(--s1)}
-.top nav a{display:flex;align-items:center;min-height:48px;padding:var(--s1) var(--s2);
-border-radius:var(--r-control);white-space:nowrap}
-.top nav [aria-current=page]{background:var(--wait-bg);font-weight:bold}
-.signed-in .top-inner{padding-right:7rem}
+.top-inner{max-width:46rem;margin:auto;padding:var(--s2) var(--s4)}
+.brand{font-weight:bold;display:flex;align-items:center;min-height:48px;
+color:var(--ink);text-decoration:none;width:fit-content}
+.signed-in .brand{max-width:calc(100% - 6rem)}
+.top nav{margin-top:var(--s2);gap:var(--s2);align-items:flex-start}
+.nav-wide{display:flex}
+.nav-compact{display:none}
+.top nav .btn:hover{background:var(--wait-bg)}
+.top nav [aria-current=page]{background:var(--wait-bg);border:2px solid var(--accent);
+padding:calc(var(--s2) - 1px) calc(var(--s4) - 1px);font-weight:bold;color:var(--accent)}
+.nav-compact>.btn{white-space:nowrap}
+.more{flex:1}
+.more summary{list-style:none;gap:var(--s1)}
+.more summary::-webkit-details-marker{display:none}
+.more summary::after{content:"";border-inline:.3em solid transparent;
+border-top:.35em solid currentColor}
+.more[open] summary::after{transform:rotate(180deg)}
+.more ul{display:grid;gap:var(--s2);list-style:none;margin:var(--s2) 0 0;padding:0}
+.more li .btn{width:100%}
 .logout{position:absolute;top:var(--s2);right:max(var(--s4),calc((100% - 44rem) / 2))}
-@media(max-width:46rem){
-  .signed-in .top-inner{padding-right:var(--s4)}
-  .signed-in .brand{width:100%;padding-right:6rem}
+@media(max-width:35.99rem){
+  .nav-wide{display:none}
+  .nav-compact{display:flex}
 }
 main{max-width:46rem;margin:0 auto;padding:var(--s4);overflow-wrap:anywhere}
 h1{font-size:1.65rem;font-weight:bold;margin:var(--s2) 0 var(--s4)}
@@ -111,10 +122,23 @@ def header(logged_in: bool, current: str | None) -> str:
     nav = ""
     if logged_in:
         links = []
+        other_items = []
+        selected = ""
         for label, target in NAV_ITEMS:
             marker = ' aria-current="page"' if label == current else ""
-            links.append(f'<a href="{target}"{marker}>{label}</a>')
-        nav = '<nav aria-label="Main">' + "".join(links) + "</nav>"
+            link = f'<a href="{target}" class="btn"{marker}>{label}</a>'
+            links.append(link)
+            if marker:
+                selected = link
+            else:
+                other_items.append(f"<li>{link}</li>")
+        summary = "More" if selected else "Menu"
+        nav = (
+            f'<nav class="nav-wide" aria-label="Main">{"".join(links)}</nav>'
+            f'<nav class="nav-compact" aria-label="Main">{selected}'
+            f'<details class="more"><summary class="btn">{summary}</summary>'
+            f"<ul>{''.join(other_items)}</ul></details></nav>"
+        )
     return (
         '<header class="top"><div class="top-inner">'
         '<a class="brand" href="/">Remote Backup Share</a>'
