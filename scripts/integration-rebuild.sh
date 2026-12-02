@@ -88,7 +88,7 @@ sx sh -c 'test ! -e /appdata/gocryptfs.conf && test ! -e /appdata/gocryptfs.pass
 sx rbs-sender health | grep -q '"view": "waiting"' && pass "1e. health reports waiting, not failing" || fail "1e. health reports waiting"
 out="$(wcl GET /)"
 [[ "$out" == *"Choose how to set up this Sender first."* && "$out" == *"Rebuild from your recovery kit"* && "$out" != *"Add a Keeper"* ]] && pass "1f. the page offers the choice and no Add a Keeper" || fail "1f. the page offers the choice and no Add a Keeper"
-wcl GET /add | grep -q "^STATUS 303" && pass "1g. Add a Keeper is not reachable" || fail "1g. Add a Keeper is not reachable"
+out="$(wcl GET /add)"; [[ "$out" == "STATUS 303"* || "$out" == *$'\nSTATUS 303'* ]] && pass "1g. Add a Keeper is not reachable" || fail "1g. Add a Keeper is not reachable"
 out="$(wcl POST /setup/fresh --token-from /)"
 [[ "$out" == *"STATUS 303"* ]] && pass "1h. 'Start fresh' is accepted" || { fail "1h. 'Start fresh' is accepted"; echo "$out" | head -5 | sed 's/^/      | /'; }
 wait_for 60 share_open && [ "$(restarts)" = 0 ] && pass "1i. the encrypted view and the share open without a restart" || { fail "1i. the share opens without a restart"; docker logs "$SENDER" 2>&1 | tail -10 | sed 's/^/      | /'; }
