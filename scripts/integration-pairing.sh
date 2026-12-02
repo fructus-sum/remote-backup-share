@@ -304,17 +304,20 @@ connects "$SENDER" 10.254.0.1 445 && fail "11m2. with no keys the file share wai
 sx rbs-sender health | grep -q '"view": "waiting"' && pass "11m3. its health says it is waiting, not failing" || fail "11m3. its health says it is waiting"
 docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
 sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /login "password=$SENDER_PW" >/dev/null 2>&1
-sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /setup/fresh --token-from / 2>&1 | grep -q "^STATUS 303" && pass "11m4. 'Start fresh' on the page opens the share without a restart" || fail "11m4. 'Start fresh' on the page"
+fresh_out="$(sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /setup/fresh --token-from / 2>&1)"
+grep -q "^STATUS 303" <<<"$fresh_out" && pass "11m4. 'Start fresh' on the page opens the share without a restart" || fail "11m4. 'Start fresh' on the page"
 wait_for 60 sender_ready || note "the file share did not open"
 sleep 3
 [ "$(shares)" = 0 ] && pass "11n. the share is withheld: the Sender offers no share" || fail "11n. the share is withheld"
 [ "$(smbusers)" = 1 ] && [ "$(keeper_count)" = 1 ] && pass "11o. the Keeper stays paired (entry and login kept)" || fail "11o. the Keeper stays paired"
 sx nft list table inet rbs 2>&1 | grep -q "tcp dport 445" && fail "11p. the firewall lets nobody reach the share" || pass "11p. the firewall lets nobody reach the share"
-docker logs "$SENDER" 2>&1 | grep -q "encryption keys are not the ones 'K'" && pass "11q. the log says so once" || fail "11q. the log says so"
+sender_log="$(docker logs "$SENDER" 2>&1)"
+grep -q "encryption keys are not the ones 'K'" <<<"$sender_log" && pass "11q. the log says so once" || fail "11q. the log says so"
 docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
 sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /login "password=$SENDER_PW" >/dev/null 2>&1
-page_has_row() { sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar GET / 2>&1 | grep -q "Your encryption keys are not the ones K&#x27;s backups were made with\|Your encryption keys are not the ones K's backups were made with"; }
-if wait_for 40 page_has_row; then pass "11r. the home page row says the keys are not the ones K's backups were made with"; else fail "11r. the home page row says the keys differ"; sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar GET / 2>&1 | grep -i "keeper\|STATUS\|keys" | head -8 | cut -c1-200 | sed 's/^/      | /'; fi
+# the page is checked again every 60 s (POLL_SECONDS in web_status.py), so allow more than that
+page_has_row() { local page; page="$(sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar GET / 2>&1)"; grep -q "Your encryption keys are not the ones K&#x27;s backups were made with\|Your encryption keys are not the ones K's backups were made with" <<<"$page"; }
+if wait_for 90 page_has_row; then pass "11r. the home page row says the keys are not the ones K's backups were made with"; else fail "11r. the home page row says the keys differ"; sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar GET / 2>&1 | sed -n '/<\/style>/,$p' | sed 's/<[^>]*>/ /g' | grep -v '^ *$' | head -12 | cut -c1-300 | sed 's/^/      | /'; fi
 
 echo
 echo "TOTAL: $PASSES passed, $FAILS failed"

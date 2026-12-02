@@ -31,7 +31,7 @@ start_sender() { # [docker env options...]: (re)start the Sender on the same vol
   wait_for 90 sender_ready_web
   SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
 }
-sender_ready_web() { docker logs "$SENDER" 2>&1 | grep -q "The web page is ready" && connects "$SENDER" 10.254.0.1 445; }
+sender_ready_web() { local l; l="$(docker logs "$SENDER" 2>&1)"; grep -q "The web page is ready" <<<"$l" && connects "$SENDER" 10.254.0.1 445; }
 web() { # METHOD PATH [args...]: sets W_STATUS, W_BODY, W_TIME, W_COOKIE (uses the cookie jar $JAR)
   local out
   out="$(docker exec "$ID-web" python /t/web_client.py "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" "$@" 2>&1)"
@@ -75,7 +75,7 @@ start_sender
 # One long-lived "browser" container on the Sender's network (not the Sender itself, not a Keeper).
 docker run -d --name "$ID-web" --network "$NET" "${LIMITS[@]}" --user "$(id -u):$(id -g)" \
   -v "$REPO/docker/test:/t:ro" -v "$WORK:/w" --entrypoint sleep "$SIMG" infinity >/dev/null
-sender_ready_web && pass "0b. the Sender starts, with its web page" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
+wait_for 90 sender_ready_web && pass "0b. the Sender starts, with its web page" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
 
 # --- 1. no password, then the password and the lock-out ---------------------------------------
 
@@ -92,7 +92,7 @@ sx sh -c 'test ! -e /appdata/web/password.json' && pass "1d. nothing was stored 
 
 start_sender -e "SENDER_PASSWORD=$PW1"
 sx sh -c 'test "$(stat -c %a /appdata/web/password.json)" = 600 && ! grep -q "first test" /appdata/web/password.json' && pass "1e. the password is saved as a root-only hash" || fail "1e. the password is saved as a root-only hash"
-docker logs "$SENDER" 2>&1 | grep -q "$PW1" && fail "1f. the password is not in the log" || pass "1f. the password is not in the log"
+grep -q "$PW1" <<<"$(docker logs "$SENDER" 2>&1)" && fail "1f. the password is not in the log" || pass "1f. the password is not in the log"
 web GET /
 has 'name="password"' && pass "1g. the login page asks for the password" || fail "1g. the login page asks for the password"
 for i in 1 2 3 4; do web POST /login password=wrong; [ "$W_STATUS" = 401 ] || break; done
@@ -189,7 +189,7 @@ for name, body in zip(parts[1::2], parts[2::2]):
     open(out + "/" + fn, "w").write(body.strip() + "\n")' "$(mkdir -p "$WORK/kit" && echo "$WORK/kit")"
 MK="$(sx sh -c 'gocryptfs-xray -dumpmasterkey /appdata/gocryptfs.conf < /appdata/gocryptfs.pass')"
 [ "$(tr -d '\n-' < "$WORK/kit/masterkey.txt")" = "$MK" ] && [ "$(cat "$WORK/kit/password.txt")" = "$(sx cat /appdata/gocryptfs.pass)" ] && pass "9e. the kit holds the real master key and password" || fail "9e. the kit holds the real master key and password"
-docker logs "$SENDER" 2>&1 | grep -q -e "$MK" -e "$(cat "$WORK/kit/password.txt")" && fail "9f. the kit is not in the log" || pass "9f. the kit is not in the log"
+grep -q -e "$MK" -e "$(cat "$WORK/kit/password.txt")" <<<"$(docker logs "$SENDER" 2>&1)" && fail "9f. the kit is not in the log" || pass "9f. the kit is not in the log"
 web GET /
 has "Save your recovery kit. Without it your backups can" && has "Save your recovery kit first" && ! has 'href="/email/' && pass "9g. before the kit is saved: a top notice, and no Set up email" || fail "9g. the notice and the email gating"
 web GET "/email/$AID"
@@ -248,7 +248,7 @@ web POST /kit/check "kit=$(cat "$WORK/kit/kit-typo.txt")" --token-from /kit/chec
 [ "$W_STATUS" = 200 ] && has "This kit does not match this Sender" && has "Not matching: the password." && pass "9w. one changed character in the password says the password is wrong" || fail "9w. one changed character in the password"
 MKTXT="$(tr -d '\n' < "$WORK/kit/masterkey.txt")"
 ! has "$MKTXT" && ! has "$(cat "$WORK/kit/password.txt")" && pass "9x. no secret is shown in the reply" || fail "9x. no secret is shown in the reply"
-docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it matched." && docker logs "$SENDER" 2>&1 | grep -q "A recovery kit was checked: it did not match." && ! docker logs "$SENDER" 2>&1 | grep -q -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" && pass "9y. the log says only that a kit was checked" || { fail "9y. the log"; for w in "it matched." "it did not match."; do docker logs "$SENDER" 2>&1 | grep -c "A recovery kit was checked: $w" | sed "s/^/      | lines with '$w': /"; done; docker logs "$SENDER" 2>&1 | grep -c -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" | sed 's/^/      | lines with a secret: /'; }
+grep -q "A recovery kit was checked: it matched." <<<"$(docker logs "$SENDER" 2>&1)" && grep -q "A recovery kit was checked: it did not match." <<<"$(docker logs "$SENDER" 2>&1)" && ! grep -q -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" <<<"$(docker logs "$SENDER" 2>&1)" && pass "9y. the log says only that a kit was checked" || { fail "9y. the log"; for w in "it matched." "it did not match."; do docker logs "$SENDER" 2>&1 | grep -c "A recovery kit was checked: $w" | sed "s/^/      | lines with '$w': /"; done; docker logs "$SENDER" 2>&1 | grep -c -e "$MKTXT" -e "$(cat "$WORK/kit/password.txt")" | sed 's/^/      | lines with a secret: /'; }
 sx sh -c 'ls -A /appdata | grep -q "gocryptfs.conf.check"' && fail "9z. no temp file is left" || pass "9z. no temp file is left"
 web GET /
 
@@ -402,7 +402,7 @@ printf '%s\n' "$W_BODY" | grep -o "Can&#x27;t reach this Keeper[^<]*" | head -1 
 [ "${W_TIME%.*}" -lt 2 ] && pass "5b. the page still loads quickly ($W_TIME s)" || fail "5b. the page loads quickly ($W_TIME s)"
 if page_has_soon 90 "Alpha has not been in touch for"; then pass "5c. after the silent limit the home page has the notice"; else fail "5c. the silent notice"; fi
 has "Ask its owner to check that the NAS and the Keeper container are on." && pass "5d. the notice says what to ask" || fail "5d. the notice says what to ask"
-docker logs "$SENDER" 2>&1 | grep -q "Alpha has not been in touch for" && pass "5e. the log says it too" || fail "5e. the log says it"
+grep -q "Alpha has not been in touch for" <<<"$(docker logs "$SENDER" 2>&1)" && pass "5e. the log says it too" || fail "5e. the log says it"
 
 # --- 6. remove through the page ---------------------------------------------------------------
 
@@ -444,7 +444,7 @@ rm -f "$JAR"; login "$PW1"
 [ "$W_STATUS" = 401 ] && pass "7f. the old password no longer works" || fail "7f. the old password no longer works ($W_STATUS)"
 login "$PW2"
 [ "$W_STATUS" = 303 ] && pass "7g. the new password works" || fail "7g. the new password works ($W_STATUS)"
-docker logs "$SENDER" 2>&1 | grep -q -e "$PW1" -e "$PW2" && fail "7h. no password is in the log" || pass "7h. no password is in the log"
+grep -q -e "$PW1" -e "$PW2" <<<"$(docker logs "$SENDER" 2>&1)" && fail "7h. no password is in the log" || pass "7h. no password is in the log"
 
 # --- 13. change the password on the page ------------------------------------------------------
 
@@ -469,7 +469,7 @@ start_sender -e "SENDER_PASSWORD=$PW1"
 rm -f "$JAR"; login "$PW3"
 [ "$W_STATUS" = 401 ] && login "$PW1"
 [ "$W_STATUS" = 303 ] && pass "13f. a different SENDER_PASSWORD resets the password" || fail "13f. a different SENDER_PASSWORD resets it ($W_STATUS)"
-docker logs "$SENDER" 2>&1 | grep -q -e "$PW1" -e "$PW2" -e "$PW3" && fail "13g. no password is in the log" || pass "13g. no password is in the log"
+grep -q -e "$PW1" -e "$PW2" -e "$PW3" <<<"$(docker logs "$SENDER" 2>&1)" && fail "13g. no password is in the log" || pass "13g. no password is in the log"
 
 echo
 echo "TOTAL: $PASSES passed, $FAILS failed"

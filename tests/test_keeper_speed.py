@@ -16,7 +16,8 @@ def test_a_failing_tc_is_said_plainly_and_does_not_stop_the_start(capsys):
     start.apply_speed_limit(20, runner)
     out = capsys.readouterr().out
     assert "The speed limit could not be set on this system, so backups run at full speed." in out
-    assert calls[0][:3] == ["tc", "qdisc", "del"]
+    assert calls[0][-6:-3] == ["tc", "qdisc", "del"]
+    assert calls[0][:3] == ["sh", "-c", 'exec "$@" 2>/dev/null']  # no error text for a missing cap
 
 
 def test_the_limit_is_logged(capsys):

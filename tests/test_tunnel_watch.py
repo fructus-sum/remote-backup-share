@@ -1,6 +1,7 @@
 import subprocess
 import time
 
+from rbs import speed
 from rbs.keeper import start, watch
 from rbs.sender import start as sender_start
 
@@ -259,6 +260,6 @@ def test_the_sender_starts_a_dead_builtin_wireguard_again(monkeypatch, tmp_path)
     assert calls == [
         ["ip", "link", "del", "wg0"],
         ("up", True),
-        ["tc", "qdisc", "del", "dev", "wg0", "root"],
+        speed.quietly(["tc", "qdisc", "del", "dev", "wg0", "root"]),
         ("apply", False),
     ]

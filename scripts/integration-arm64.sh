@@ -33,7 +33,7 @@ unhold() {
   sleep 10
   wait_for 300 sh -c "! docker exec $1 pgrep -x rsync"
 }
-keeper_up() { docker logs "$(kname "$1")" 2>&1 | grep -q "Starting the backup program"; }
+keeper_up() { docker logs "$(kname "$1")" 2>&1 | grep -c "Starting the backup program" >/dev/null; }
 phase_down() { # remove the Keepers, then the Sender, then their volumes (the network stays)
   for k in $(docker ps -aq --filter "name=$ID-k"); do docker exec "$k" umount -l /mnt/sources/sender >/dev/null 2>&1; done
   docker ps -aq --filter "name=$ID-k" | xargs -r docker rm -f >/dev/null 2>&1
@@ -46,7 +46,7 @@ start_sender() { # then wait until it is ready
   tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/docs /data/My\ Photos && for i in 1 2 3; do head -c 20000 /dev/urandom > /data/docs/f$i.bin; done && echo hello > "/data/My Photos/note é.txt"'
   init_keys app
   docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin "${SENV[@]}" \
-    -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+    -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
   wait_for 300 sender_ready
 }
 one_backup() { # label: pair Keeper A, start it, back up once, check the encrypted copy
@@ -59,19 +59,24 @@ one_backup() { # label: pair Keeper A, start it, back up once, check the encrypt
   unhold "$(kname A)"
   wait_for 120 handshake "$(kname A)" && pass "$label: the tunnel handshake works" || fail "$label: the tunnel handshake works"
   kx A sh -c "grep -E ' /mnt/sources/sender cifs ro[ ,]' /proc/mounts" >/dev/null 2>&1 && pass "$label: the share is mounted read-only" || fail "$label: the share is mounted read-only"
+  local enc; enc="$(denc)"
+  [ -n "$enc" ] || { fail "$label: the Sender has a folder to back up"; return 1; }
+  wait_for 120 job_ready A || { fail "$label: the Keeper has the folder's job"; return 1; }
   local t0; t0=$(date +%s)
-  kx A backupctl container run-now >"$WORK/run.log" 2>&1
+  kx A backupctl run "$(jid "$enc")" >"$WORK/run.log" 2>&1
   note "backup took $(( $(date +%s) - t0 )) s"
-  local snap; snap="$(kx A sh -c 'ls -1d /backups/sender/snapshots/* 2>/dev/null | sort | tail -1' | tr -d '\r')"
+  local snap; snap="$(kx A sh -c "ls -1d /backups/$enc/snapshots/* 2>/dev/null | sort | tail -1" | tr -d '\r')"
   [ -n "$snap" ] && pass "$label: a backup folder exists" || { fail "$label: a backup folder exists"; tail -8 "$WORK/run.log" | sed 's/^/      | /'; return 1; }
   kx A sh -c 'find /backups -type f | wc -l' | awk '{exit !($1 >= 4)}' && pass "$label: the backup holds the files" || fail "$label: the backup holds the files"
   kx A sh -c 'find /backups -name "*note*" -o -name "*docs*" -o -name "*Photos*" | grep -q .' && fail "$label: no plain names in the backup" || pass "$label: no plain names in the backup"
   # Open the copy with the Sender's own key, with the image of the OTHER architecture too.
   local img
   for img in "$SIMG" "$OTHER_S"; do
-    tool "${FOPTS[@]}" -v "$ID-kA-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$ID-data:/data:ro" --entrypoint sh "$img" -c '
+    tool "${FOPTS[@]}" -e "ENC=$enc" -v "$ID-kA-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$ID-data:/data:ro" --entrypoint sh "$img" -c '
 set -e
-snap=$(ls -1d /backups/sender/snapshots/* | sort | tail -1)
+[ -n "$ENC" ]
+snap=$(ls -1d /backups/$ENC/snapshots/* | sort | tail -1)
+[ -n "$snap" ] && [ -d "$snap" ]
 mkdir /plain
 gocryptfs -ro -nosyslog -config /appdata/gocryptfs.conf -passfile /appdata/gocryptfs.pass "$snap" /plain
 diff -r /plain /data' >"$WORK/dec.log" 2>&1 && pass "$label: the copy opens and equals /data ($img)" || { fail "$label: the copy opens and equals /data ($img)"; tail -5 "$WORK/dec.log" | sed 's/^/      | /'; }
@@ -101,7 +106,7 @@ echo "$out" | grep -q "This Keeper is not paired yet\." && pass "1a. arm64 Keepe
 SIMG=$ARM_S; OTHER_S=$AMD_S
 docker volume create "$ID-data" >/dev/null; docker volume create "$ID-app" >/dev/null
 init_keys app
-docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e RBS_WG_USERSPACE=1 -e SENDER_ENDPOINT="$SENDER:51820" -v "$ID-data:/data:ro" -v "$ID-app:/appdata" "$ARM_S" >/dev/null
+docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" -e RBS_WG_USERSPACE=1 -e SENDER_ENDPOINT="$SENDER:51820" -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$ARM_S" >/dev/null
 if [ "$NFT_OK" = 1 ]; then
   wait_for 300 sender_ready && pass "1b. arm64 Sender comes up with /data and /appdata" || { fail "1b. arm64 Sender comes up"; docker logs "$SENDER" 2>&1 | tail -10 | sed 's/^/      | /'; }
   wait_for 120 sh -c "docker exec $SENDER rbs-sender health | grep -q ."
@@ -110,7 +115,7 @@ if [ "$NFT_OK" = 1 ]; then
 else
   # It gets as far as the encrypted view and the tunnel, then stops at the firewall.
   wait_for 300 sh -c "docker logs $SENDER 2>&1 | grep -q 'A start-up step failed'"
-  docker logs "$SENDER" 2>&1 | grep -q "The encrypted view of /data is open" && docker logs "$SENDER" 2>&1 | grep -q "The private tunnel is up" && pass "1b. arm64 Sender opens /data and /appdata, the encrypted view and the tunnel" || { fail "1b. arm64 Sender start-up"; docker logs "$SENDER" 2>&1 | tail -8 | sed 's/^/      | /'; }
+  docker logs "$SENDER" 2>&1 | grep -c "The encrypted view of /data is open" >/dev/null && docker logs "$SENDER" 2>&1 | grep -c "The private tunnel is up" >/dev/null && pass "1b. arm64 Sender opens /data and /appdata, the encrypted view and the tunnel" || { fail "1b. arm64 Sender start-up"; docker logs "$SENDER" 2>&1 | tail -8 | sed 's/^/      | /'; }
   skip "1c. arm64 Sender healthy: its firewall cannot start under emulation (nft: Netlink socket: Protocol not supported)"
 fi
 phase_down; note "after part 1: $(elapsed)"
@@ -129,9 +134,12 @@ SIMG=$AMD_S; KIMG=$AMD_K; OTHER_S=$ARM_S
 start_sender && pass "2g. the amd64 Sender starts" || { fail "2g. the amd64 Sender starts"; exit 1; }
 SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
 one_backup "2h. amd64 Sender + amd64 Keeper"
-tool -v "$ID-kA-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$WORK:/w" --entrypoint sh "$AMD_S" -c '
+# Never copy from an empty path (that would copy the whole container): stop if there is no backup folder.
+tool -e "ENC=$(denc)" -v "$ID-kA-backups:/backups:ro" -v "$ID-app:/appdata:ro" -v "$WORK:/w" --entrypoint sh "$AMD_S" -c '
 set -e
-snap=$(ls -1d /backups/sender/snapshots/* | sort | tail -1)
+[ -n "$ENC" ]
+snap=$(ls -1d /backups/$ENC/snapshots/* | sort | tail -1)
+[ -n "$snap" ] && [ -d "$snap" ]
 mkdir -p /w/locked /w/kit && cp -a "$snap"/. /w/locked/
 cp /appdata/gocryptfs.conf /w/kit/gocryptfs.conf && cp /appdata/gocryptfs.pass /w/kit/password.txt
 chown -R '"$(id -u):$(id -g)"' /w' && pass "2i. a locked folder and a kit are taken from the amd64 side" || fail "2i. a locked folder and a kit are taken from the amd64 side"

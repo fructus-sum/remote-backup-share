@@ -94,7 +94,7 @@ start_sender() {
     -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin \
     -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
 }
-sender_ready() { docker logs "$SENDER" 2>&1 | grep -q "Starting the file share" && connects "$SENDER" 10.254.0.1 445; }
+sender_ready() { docker logs "$SENDER" 2>&1 | grep -c "Starting the file share" >/dev/null && connects "$SENDER" 10.254.0.1 445; }
 start_keeper() { # name (A|B|C) [extra docker run options]
   local c="$ID-k$(echo "$1" | tr A-Z a-z)"
   shift
@@ -103,7 +103,7 @@ start_keeper() { # name (A|B|C) [extra docker run options]
     -v "$c-log:/var/log/backup-controller" -v "$c-backups:/backups" \
     -v "$c-rbs:/var/lib/rbs" "$KIMG" >/dev/null
 }
-keeper_ready() { docker logs "$1" 2>&1 | grep -q "Starting the backup program"; }
+keeper_ready() { docker logs "$1" 2>&1 | grep -c "Starting the backup program" >/dev/null; }
 # A new Keeper's backups are on hold until the owner has confirmed its email address (see the
 # pairing test); the owner's step is simulated by clearing the hold.
 unhold() {

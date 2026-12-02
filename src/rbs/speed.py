@@ -22,6 +22,12 @@ def parse_speed(value: str | None) -> int | None:
     return int(text) or None
 
 
+def quietly(command: list[str]) -> list[str]:
+    """The command with its error text hidden: clearing a cap that is not there is not a problem,
+    but `tc` would still print an error that users see in the log."""
+    return ["sh", "-c", 'exec "$@" 2>/dev/null', "sh", *command]
+
+
 def apply_limit(
     mbps: int | None,
     commands: list[list[str]],
@@ -34,12 +40,12 @@ def apply_limit(
 ) -> None:
     """Run `commands` (the first clears any old cap and may fail). If the host cannot do it,
     say so and carry on: backups never stop because of this."""
-    runner(commands[0], check=False)
+    runner(quietly(commands[0]), check=False)
     try:
         for command in commands[1:]:
             runner(command)
     except (StateError, OSError):
-        runner(commands[0], check=False)
+        runner(quietly(commands[0]), check=False)
         log(failed)
         return
     log(limited.format(mbps=mbps) if mbps else unlimited)

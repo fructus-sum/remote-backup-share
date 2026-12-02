@@ -43,7 +43,8 @@ def test_a_failing_tc_is_said_plainly_and_the_start_goes_on(capsys):
     assert (
         "The upload limit could not be set on this system, so backups upload at full speed." in out
     )
-    assert calls[0][:3] == ["tc", "qdisc", "del"] and calls[-1] == calls[0]
+    assert calls[0][-6:-3] == ["tc", "qdisc", "del"] and calls[-1] == calls[0]
+    assert calls[0][:3] == ["sh", "-c", 'exec "$@" 2>/dev/null']  # no error text for a missing cap
 
 
 def test_the_limit_is_logged(capsys):

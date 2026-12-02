@@ -66,7 +66,9 @@ init_keys() { # appdata-volume-name (like app): make the encryption keys, as "St
   tool -v "$ID-data:/data:ro" -v "$ID-$1:/appdata" --entrypoint python "$SIMG" -c \
     'from pathlib import Path; from rbs.sender import start; start.init_view(Path("/appdata"))'
 }
-sender_ready() { docker logs "$SENDER" 2>&1 | grep -q "The pairing service is ready" && connects "$SENDER" 10.254.0.1 445; }
+# The log is read into a variable first: with pipefail, "docker logs | grep -q" fails by chance when
+# grep stops reading before docker logs has finished writing.
+sender_ready() { local l; l="$(docker logs "$SENDER" 2>&1)"; grep -q "The pairing service is ready" <<<"$l" && connects "$SENDER" 10.254.0.1 445; }
 kname() { echo "$ID-k$1"; }
 kvol() { # keeper-name: its five volumes as docker options
   local c="$ID-k$1"

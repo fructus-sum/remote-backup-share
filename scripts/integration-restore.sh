@@ -76,7 +76,7 @@ init_keys app
 docker run -d --name "$SENDER" --network "$NET" "${LIMITS[@]}" "${SOPTS[@]}" --restart unless-stopped \
   -e SENDER_ENDPOINT="$SENDER:51820" -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$PW" \
   -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
-sender_ready_web() { docker logs "$SENDER" 2>&1 | grep -q "The web page is ready" && connects "$SENDER" 10.254.0.1 445; }
+sender_ready_web() { docker logs "$SENDER" 2>&1 | grep -c "The web page is ready" >/dev/null && connects "$SENDER" 10.254.0.1 445; }
 wait_for 90 sender_ready_web && pass "0b. the Sender starts, with its web page" || { fail "0b. the Sender starts"; docker logs "$SENDER" 2>&1 | tail -15; exit 1; }
 SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
 docker run -d --name "$ID-web" --network "$NET" "${LIMITS[@]}" --user "$(id -u):$(id -g)" \

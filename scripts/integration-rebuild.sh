@@ -33,7 +33,7 @@ start_sender() { # app-volume: a Sender on the shared /data with that settings f
   docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
   wcl POST /login "password=$PW" >/dev/null
 }
-sender_up() { docker logs "$SENDER" 2>&1 | grep -q "The pairing service is ready" && docker logs "$SENDER" 2>&1 | grep -q "The web page is ready"; }
+sender_up() { docker logs "$SENDER" 2>&1 | grep -c "The pairing service is ready" >/dev/null && docker logs "$SENDER" 2>&1 | grep -c "The web page is ready" >/dev/null; }
 wcl() { sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar "$@" 2>&1; }
 restarts() { docker inspect -f '{{.RestartCount}}' "$SENDER"; }
 share_open() { connects "$SENDER" 10.254.0.1 445; }

@@ -55,6 +55,16 @@ with web_stops.Decryptor() as dec:
 print(" ".join(sorted(names)))
 PY
 }
+log_has() { # container text [seconds]: wait until the container's log has the text (read into a file first:
+  # with pipefail, "docker logs | grep -q" fails when grep stops reading early)
+  local c="$1" t="$2" n="${3:-60}" f="$WORK/log-has.txt"
+  for _ in $(seq "$n"); do
+    docker logs "$c" >"$f" 2>&1
+    grep -qF -- "$t" "$f" && return 0
+    sleep 1
+  done
+  return 1
+}
 skipweb() { # get | set TEXT | defaults : the "Files to skip" page, through the web page's own login
   sx python - "$@" <<'PY'
 import http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
@@ -164,7 +174,7 @@ open(p, "w").write(yaml.safe_dump(c, sort_keys=False))
 PY
 sleep 40
 [ "$(cfg A "c['jobs']['$(jid "$IMG_ENC")']['retention']['daily']")" = 2 ] && [ "$(cfg A "c['jobs']['$(jid "$IMG_ENC")']['display_name']")" = "Holiday photos" ] && pass "2h. a change made on the Keeper (copies kept, name) is not undone by the next folder check" || fail "2h. the owner's change is kept"
-docker logs "$(kname A)" 2>&1 | grep -q "Backup jobs: added a backup job for 'images'" && pass "2i. the log says in plain words that the jobs were added" || fail "2i. the log says the jobs were added"
+log_has "$(kname A)" "Backup jobs: added a backup job for 'images'" && pass "2i. the log says in plain words that the jobs were added" || fail "2i. the log says the jobs were added"
 
 # --- 3. a Keeper with the old single job --------------------------------------------------------
 
@@ -185,7 +195,7 @@ for n in ("folders-applied.json", "folders-seed.json"):
 start_keeper C
 [ "$(jobs_of C | tr ' ' '\n' | grep -c '^f-')" = 4 ] && ! jobs_of C | grep -qw sender && pass "3b. C now has the 4 folder jobs and the old 'sender' job is gone" || { fail "3b. C switched to folder jobs"; note "$(jobs_of C)"; }
 [ "$(tool -v "$ID-kC-backups:/backups:ro" --entrypoint cat "$KIMG" /backups/sender/snapshots/2026-01-01_000000/old.bin)" = "old backup" ] && pass "3c. the old backups in /backups/sender are kept" || fail "3c. the old backups are kept"
-docker logs "$(kname C)" 2>&1 | grep -q "removed the old single backup job (its backups are kept)" && pass "3d. the log says the old job was taken out and its backups kept" || fail "3d. the log says so"
+log_has "$(kname C)" "removed the old single backup job (its backups are kept)" && pass "3d. the log says the old job was taken out and its backups kept" || fail "3d. the log says so"
 docker rm -f "$(kname C)" >/dev/null 2>&1
 
 # --- 4. a new folder, a renamed folder, a refused address ---------------------------------------
@@ -257,7 +267,8 @@ sleep 25
 kx A pkill tail
 wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -q 'open again with the new list'" && pass "6g. once the file is closed the Sender opens its view again" || fail "6g. the view is opened again"
 sleep 3
-[ "$(view_plain "$IMG_ENC")" = "Thumbs.db note.txt photo1.jpg photo2.jpg photo3.jpg" ] && pass "6h. the control socket works after the remount and the view follows the new list (Thumbs.db back, keep.txt and x.tmp out)" || { fail "6h. the view follows the new list"; note "got: $(view_plain "$IMG_ENC")"; }
+view_is_new() { [ "$(view_plain "$IMG_ENC")" = "Thumbs.db note.txt photo1.jpg photo2.jpg photo3.jpg" ]; }
+wait_for 30 view_is_new && pass "6h. the control socket works after the remount and the view follows the new list (Thumbs.db back, keep.txt and x.tmp out)" || { fail "6h. the view follows the new list"; note "got: $(view_plain "$IMG_ENC")"; }
 out="$(skipweb get)"; grep -q "Waiting to apply" <<<"$out" && fail "6i. the waiting note is gone once applied" || pass "6i. the waiting note is gone once applied"
 tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/afterskip && echo a > /data/afterskip/a.txt'
 wait_for 60 sender_listed afterskip && pass "6j. the folder scan works after the remount (a new folder is found)" || fail "6j. the folder scan works after the remount"
