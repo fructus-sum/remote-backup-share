@@ -3,6 +3,12 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.16]
+
+### Changed
+- A new, calmer look for the Sender's web page, and a menu at the top on every page: Home,
+  Keepers, Your files, Recovery and Account. After logging out the page says so.
+
 ## [0.1.15]
 
 ### Fixed

@@ -393,7 +393,7 @@ REFUSED = "The remote screen could not be opened. Go back and open it again."
 
 KEY_BAR_STYLE = (
     "<style>#keybar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}"
-    "#keybar button{min-width:44px;min-height:44px;padding:.3rem .6rem;font-size:1rem}"
+    "#keybar button{min-width:44px;padding:.3rem .6rem;font-size:1rem}"
     "#term{overflow-x:auto}#screen-msg:empty{display:none}</style>"
 )
 
@@ -412,16 +412,18 @@ def key_bar() -> str:
     )
 
 
+SCREEN_MESSAGE = '<p id="screen-msg" class="notice" role="status">Opening the remote screen...</p>'
+
+
 def screen_block(keeper_id: str, ticket: str) -> str:
-    """The terminal and the messages under it (the caller escapes nothing: the values here are
+    """The terminal and its controls (the caller escapes nothing: the values here are
     an id of hex digits, a ticket of URL-safe letters and the fixed texts)."""
     reasons = json.dumps({**REASONS, "refused": REFUSED})
     return (
         '<link rel="stylesheet" href="/static/xterm.css">'
-        '<div id="term" style="height:30rem;background:#000;padding:.3rem" '
+        '<div id="term" style="height:30rem;background:var(--ink);padding:.3rem" '
         f'data-path="/screen/{html.escape(keeper_id)}/ws" data-ticket="{html.escape(ticket)}" '
         f'data-reasons="{html.escape(reasons, quote=True)}"></div>'
-        '<p id="screen-msg" class="notice" role="status">Opening the remote screen...</p>'
         + key_bar()
         + '<script src="/static/xterm.js"></script><script src="/static/addon-fit.js"></script>'
         '<script src="/static/screen.js"></script>'
