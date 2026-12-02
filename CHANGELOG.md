@@ -7,7 +7,7 @@ All notable changes to this project are listed here, newest first. The format fo
 
 ### Added
 - **A list of files to skip.** Common junk (`.DS_Store`, `Thumbs.db`, `*.tmp`, recycle bins and
-  similar; the full list is in the README) is no longer backed up, in any folder and on any
+  similar; the full list is in [The Sender](docs/sender.md#files-to-skip)) is no longer backed up, in any folder and on any
   Keeper. The list is edited on the Sender's web page under **Files to skip**, with a **Restore
   the defaults** button. It applies to existing installs too. A change starts when no Keeper has
   files open (at most about three hours later) and shows "Waiting to apply" until then. Files you

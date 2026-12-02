@@ -6,7 +6,7 @@ This works even if your own NAS is gone. You need two things:
 - **A copy of the locked backup folder** from your friend (part 1).
 - **Your recovery kit:** the file `gocryptfs.conf` plus its password, or the paper master key on its own.
 
-Want to carry on backing up with a new Sender, not only get files back? See "If your Sender is lost or rebuilt" in the README: the same recovery kit rebuilds the Sender on its web page.
+Want to carry on backing up with a new Sender, not only get files back? On a new Sender's web page, choose "Rebuild from your recovery kit": the same recovery kit rebuilds the Sender, and your friends' Keepers carry on with the same history.
 
 ## Part 1: for the friend who keeps the copy
 
@@ -39,8 +39,9 @@ You will unlock the copy, then copy your files out into a new folder. Never unlo
 
    `locked` can hold the dated folder itself, or one folder that holds exactly that one dated folder.
    Each backed-up folder has its own dated folders, and the kit unlocks any of them on its own. Restore one folder at a time. To put the files in a folder with a name you choose (for example the folder's real name), add `--name photos` after `restore`; they then appear in `restored/photos`.
-3. When it says "Restore finished", your files are in `restored`, with their real names and dates, and the copy has been checked against the backup.
+3. When it says "Restore finished", your files are in `restored`, with their real names and dates, and the copy has been checked against the backup. The command ends with code 0 only when everything came back and was checked. If some names could not be unlocked it says how many, restores the rest and ends with code 1.
 4. Delete your kit files from `kit` when you are done.
+5. **To get back more than one folder,** run it again for each one. Every run needs an empty `restored` folder, so use a new empty folder each time, or move the finished files elsewhere first. Use `--name` to give each one its real name.
 
 *(The `restore` command is a small helper in the Sender image. It unlocks read-only, copies everything out and checks the copy. If the password does not work but the kit also holds the master key, it tries the master key and tells you. It stops, and writes nothing, if `restored` is not empty.)*
 
