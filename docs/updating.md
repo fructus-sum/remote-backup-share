@@ -28,7 +28,7 @@ Back up the Sender's `/appdata` (but not into a folder that is being backed up).
 
 The Keeper used to back up everything as one job called `sender`. From 0.1.11 it makes one job for each folder directly inside `/data`. A Keeper that is updated does this by itself: it adds the new jobs and takes the old `sender` job out of its settings.
 
-- The old backups are **not deleted**. They stay in the Keeper's backup folder (`sender`) until your friend removes them.
+- The old backups are **not deleted**. They stay in the Keeper's backup folder (`sender`) until they are deleted, from the Keeper's remote screen (More > Backups of removed jobs) or by your friend.
 - The first backup of each folder after the update is a full copy, so it takes as long as the very first backup did.
 - If you used the old single job and mapped your files straight to `/data`, move them into a folder, for example `/data/files`.
 

@@ -23,6 +23,7 @@ RUN set -eu; \
 
 FROM python:3.13.9-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later" \
       org.opencontainers.image.description="Remote Backup Share Sender: encrypted, read-only share of your files for friends' Keepers"
 # The time zone for schedules and the times shown; change it with the TZ setting.
 ENV TZ=Europe/London
@@ -40,6 +41,7 @@ RUN apt-get update \
 COPY third_party/xterm /usr/share/rbs/xterm
 
 COPY pyproject.toml README.md /src/
+COPY LICENSE /usr/share/doc/rbs/LICENSE
 COPY docs/restore.md /usr/share/rbs/restore.md
 COPY src /src/src
 RUN pip install --no-cache-dir /src && rm -rf /src

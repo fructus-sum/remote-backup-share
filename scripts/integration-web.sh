@@ -259,7 +259,7 @@ page_has_soon 40 'href="/email/' && pass "10a. after the kit is saved, the row o
 web GET "/email/$AID"
 has "Confirm this address" && has "Resume all frozen jobs" && has "Waiting for the owner to confirm the email address" && has 'id="term"' && pass "10b. the email page has the numbered steps and the remote screen" || fail "10b. the email page"
 # The mailbox is set up with BC's mail catcher and Python API, as BC's own container test does.
-git -C "$HOME/code/BackupController" show v0.5.12:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.5.13:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
 docker cp "$WORK/mailsink.py" "$(kname A):/tmp/mailsink.py"
 kx A sh -c '
 mkdir -p /marks/mail
@@ -274,7 +274,7 @@ open(p, "w").write(s.replace(a, "    enabled: true\n    to: owner@example.org"))
 PY
 (python3 /tmp/mailsink.py >/tmp/sink.log 2>&1 &)
 sleep 1'
-out="$(ws "$AID" "expect:Backup Controller" "send:m" "expect:Recent activity" "send:jjjj" "sleep:1" "send:\r" "expect:Choose a job to change" "send:jjj" "sleep:1" "send:\r" "expect:Confirm this address" close)"
+out="$(ws "$AID" "expect:Backup Controller" "send:m" "expect:Recent activity" "send:jjjjj" "sleep:1" "send:\r" "expect:Choose a job to change" "send:jjj" "sleep:1" "send:\r" "expect:Confirm this address" close)"
 [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 4 ] && pass "10e. in the remote screen, More > Settings > Email > Confirm this address exists" || { fail "10e. More > Settings > Email > Confirm this address"; printf '%s\n' "$out" | grep -E '^(EXPECT|WSSTATUS)'; }
 kx A python3 - >"$WORK/confirm.out" 2>&1 <<'PY'
 import email, glob, re

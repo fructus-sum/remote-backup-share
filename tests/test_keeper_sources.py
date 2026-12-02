@@ -96,3 +96,17 @@ def test_the_remote_setting_is_put_back_at_every_start(tmp_path, remote):
     assert start.ensure_allowed_sources(path, OK) is True
     assert yaml.safe_load(path.read_text())["remote"] == {"enabled": True, "policy": "backup"}
     assert start.ensure_allowed_sources(path, OK) is False
+
+
+def test_other_remote_settings_are_kept(tmp_path):
+    import yaml
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        'host:\n  container: true\n  allowed_sources: ["/mnt/sources"]\n'
+        "remote:\n  enabled: false\n  deletion_wait: 3d\n"
+    )
+    assert start.ensure_allowed_sources(path, OK) is True
+    remote = yaml.safe_load(path.read_text())["remote"]
+    assert remote == {"enabled": True, "deletion_wait": "3d", "policy": "backup"}
+    assert start.ensure_allowed_sources(path, OK) is False

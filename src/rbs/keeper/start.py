@@ -235,10 +235,11 @@ def ensure_allowed_sources(
         raise broken from exc
     if not isinstance(data, dict) or not isinstance(data.get("host"), dict):
         raise broken
-    if data["host"].get("allowed_sources") == wanted and data.get("remote") == REMOTE:
+    remote = data.get("remote") if isinstance(data.get("remote"), dict) else {}
+    if data["host"].get("allowed_sources") == wanted and REMOTE.items() <= remote.items():
         return False
     data["host"]["allowed_sources"] = wanted
-    data["remote"] = dict(REMOTE)
+    data["remote"] = {**remote, **REMOTE}  # other remote settings (e.g. deletion_wait) are kept
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     check = path.with_name(f".{path.name}.check")
     try:

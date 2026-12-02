@@ -49,7 +49,7 @@ For those, do one of these:
 ## Copies and space
 
 - **First backups are full copies.** The first backup of each folder takes as long as copying everything once. This is also true after updating from before 0.1.11 (the Keeper then makes one job per folder instead of one for everything), and for a folder after a new history is started with new keys. See [Updating](updating.md).
-- Old backups are not deleted when a folder is renamed or removed, or when a Keeper is removed or an old job is replaced. Your friend removes them by hand.
+- Old backups are not deleted when a folder is renamed or removed, or when a Keeper is removed or an old job is replaced. Backups of a job that was taken out of the Keeper's settings can be deleted from the Keeper's remote screen (More > Backups of removed jobs). This needs a code sent to your confirmed email address, and the deletion only happens 7 days later, so it can still be cancelled. Your friend can also delete them on their own machine.
 - With one skip list, files you start skipping look deleted to the Keepers, so a safety stop may ask you to approve.
 
 ## Keys and Keepers

@@ -10,9 +10,11 @@ All notable changes to this project are listed here, newest first. The format fo
   v3.0 or later, the same as Backup Controller.
 
 ### Changed
-- The Keeper now comes with Backup Controller 0.5.12. On the Keeper's remote screen, a change
-  that needs an emailed code now works only once the email address is confirmed. The steps in
-  the guide already confirm it first. The Keeper also sets its remote screen to look after
+- The Keeper now comes with Backup Controller 0.5.13. Backups of removed jobs, files set aside
+  for safety and mirror leftovers can now be booked for deletion from the Keeper's remote screen:
+  it needs an emailed code, you get an email at once, and the deletion waits 7 days so it can be
+  cancelled. A change on the remote screen that needs an emailed code now works only once the
+  email address is confirmed; the steps in the guide already confirm it first. The Keeper also sets its remote screen to look after
   backups only at every start, so it never depends on a default.
 
 ### Fixed
