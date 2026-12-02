@@ -359,16 +359,18 @@ def test_a_right_password_clears_the_wrong_tries_and_makes_no_session(site2, aut
     assert len(json.loads((site2.ctx.directory / "web" / "sessions.json").read_text())) == 1
 
 
-def test_the_kit_notice_stays_until_it_is_saved(site2):
+def test_the_kit_task_stays_until_it_is_saved(site2):
     _, home = site2.go("GET", "/")
-    assert "Save your recovery kit. Without it your backups can&#x27;t be opened" in home
+    assert (
+        "Save your recovery kit" in home and "Without it your backups can&#x27;t be opened" in home
+    )
     token = site2.token()
     reply, _ = site2.go("POST", "/kit/saved", {"token": token})
     assert reply.status == 303
     saved = json.loads((site2.ctx.directory / "web" / "kit.json").read_text())
     assert re.fullmatch(r"\d{1,2} [A-Z][a-z]{2} \d{4}", saved["saved"])
     _, home = site2.go("GET", "/?done=kit")
-    assert "Save your recovery kit." not in home and "marked as saved" in home
+    assert "Save your recovery kit" not in home and "marked as saved" in home
     assert oct((site2.ctx.directory / "web" / "kit.json").stat().st_mode & 0o777) == "0o600"
 
 
@@ -405,8 +407,8 @@ def test_email_step_only_after_the_kit_is_saved(site2):
     k = add_keeper(site2)
     site2.ctx.monitor.rows[k.id] = web_status.describe(T0, T0 - 5, status(confirmed=False))
     _, home = site2.go("GET", "/")
-    assert "Set up email" not in home and "Save your recovery kit first" in home
-    assert f"/screen/{k.id}" in home
+    assert f"Set up email for {k.name}" in home and "Save your recovery kit first" in home
+    assert f'href="/screen/{k.id}"' not in home
     _, page = site2.go("GET", f"/email/{k.id}")
     assert "Save your recovery kit first" in page and 'id="term"' not in page
     token = site2.token()
@@ -415,7 +417,7 @@ def test_email_step_only_after_the_kit_is_saved(site2):
     assert f'href="/email/{k.id}"' in home
     reply, page = site2.go("GET", f"/email/{k.id}")
     assert 'id="term"' in page and "Confirm this address" in page
-    assert "Resume all frozen jobs" in page and "<strong>Email</strong>" in page
+    assert "Resume all frozen jobs" in page and "choose Settings, then Email" in page
     assert "script-src 'self'" in reply.getheader("Content-Security-Policy")
     assert "connect-src 'self'" in reply.getheader("Content-Security-Policy")
     # once the Keeper shows email confirmed and not paused, the step is over
@@ -461,7 +463,7 @@ def test_see_the_files_shows_on_the_row_and_the_page_has_the_names(site2):
     k = add_keeper(site2)
     site2.ctx.monitor.rows[k.id] = web_status.describe(T0, T0 - 5, status(stops=2))
     _, home = site2.go("GET", "/")
-    assert f'href="/stops/{k.id}"' in home and "See the files" in home
+    assert f'href="/stops/{k.id}"' in home and "Review the stop" in home
     site2.ctx.stops = lambda keeper: web_stops.clean(
         {"stops": [{"id": "s1", "job": "sender", "created": "2026-11-29T17:00:00Z",
                     "counts": {"deleted": 3}, "paths": [GOOD, "../bad"]}]},
@@ -469,8 +471,8 @@ def test_see_the_files_shows_on_the_row_and_the_page_has_the_names(site2):
     )  # fmt: skip
     _, page = site2.go("GET", f"/stops/{k.id}")
     assert "photos/&lt;b&gt;holiday&lt;/b&gt;.jpg" in page and "<b>holiday" not in page
-    assert "(a file name that could not be read)" in page and "3 deleted" in page
-    assert "Open the remote screen to look at it and approve or keep the stop." in page
+    assert "(a file name that could not be read)" in page and "<strong>3</strong> deleted" in page
+    assert "The Keeper does not say which of these were deleted." in page
 
     def broken(keeper):
         raise OSError("down")
@@ -799,7 +801,7 @@ def test_the_downloaded_kit_with_instructions_still_reads_back():
 
 
 def ticket_of(page):
-    return re.search(r'name="ticket" value="([^"]+)"', page)[1]
+    return re.search(r'action="/kit/print"[^>]*>.*?name="ticket" value="([^"]+)"', page)[1]
 
 
 def test_the_print_view_needs_the_password_step_and_is_never_cached(site2):
@@ -812,7 +814,7 @@ def test_the_print_view_needs_the_password_step_and_is_never_cached(site2):
     reply, text = site2.go("POST", "/kit/print", {"token": token, "ticket": "made-up"})
     assert reply.status == 403 and "aaaaaaaa-bbbbbbbb" not in text
     _, kit_page = site2.go("POST", "/kit", {"token": token, "password": PASSWORD})
-    assert "Print kit with instructions" in kit_page
+    assert re.search(r'action="/kit/print"[^>]*>.*?<button>Print</button>', kit_page)
     ticket = ticket_of(kit_page)
     reply, text = site2.go("POST", "/kit/print", {"token": token, "ticket": ticket})
     assert reply.status == 200

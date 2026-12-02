@@ -245,9 +245,16 @@ def test_the_page_shows_saves_waits_and_resets(site):
     site.ctx.skip_changed = lambda: changed.append(1)
     site.ctx.skip_pending = lambda: True
     reply, text = site.go("POST", "/skip", {"skip": "*.bak\n# x\n", "token": token})
-    assert reply.status == 200 and "Saved." in text and "Waiting to apply" in text
+    assert reply.status == 303 and reply.getheader("Location") == "/working"
+    reply, text = site.go("GET", "/working")
+    assert reply.status == 200 and "Waiting to apply" in text
     assert changed and skip.load(site.ctx.directory) == ["*.bak"]
-    reply, text = site.go("POST", "/skip/defaults", {"token": token})
+    reply, _ = site.go("POST", "/skip/defaults", {"token": token, "confirm": "yes"})
+    assert reply.status == 303 and reply.getheader("Location") == "/working?done=defaults"
+    site.ctx.skip_pending = lambda: False
+    reply, _ = site.go("GET", "/working?done=defaults")
+    assert reply.status == 303
+    reply, text = site.go("GET", reply.getheader("Location"))
     assert reply.status == 200 and "The defaults are back." in text
     assert skip.load(site.ctx.directory) == list(skip.DEFAULTS)
 
@@ -264,7 +271,7 @@ def test_a_bad_list_is_refused_and_kept_on_screen(site):
     assert "Line 2 has a character that cannot be used here: |" in text
     assert "zzz|b" in text and skip.load(site.ctx.directory) == ["*.bak"]
     big = "\n".join(f"{i:0200d}" for i in range(200))
-    assert site.go("POST", "/skip", {"skip": big, "token": token})[0].status == 200
+    assert site.go("POST", "/skip", {"skip": big, "token": token})[0].status == 303
     assert site.go("POST", "/skip", {"skip": "x", "token": "bad"})[0].status == 403
 
 

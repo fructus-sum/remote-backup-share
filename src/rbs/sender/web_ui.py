@@ -157,10 +157,10 @@ background:var(--bad);border-color:var(--bad);color:var(--accent-ink)}
 
 NAV_ITEMS = (
     ("Home", "/"),
-    ("Keepers", "/#keepers"),
-    ("Your files", "/skip"),
-    ("Recovery", "/kit"),
-    ("Account", "/password"),
+    ("Keepers", "/keepers"),
+    ("Your files", "/files"),
+    ("Recovery", "/recovery"),
+    ("Account", "/account"),
 )
 
 
@@ -347,7 +347,18 @@ def confirm(question, consequence, yes, no):
 
 
 def field(
-    label, name, *, kind="text", value="", hint=None, error=None, autocomplete=None, rows=None
+    label,
+    name,
+    *,
+    kind="text",
+    value="",
+    hint=None,
+    error=None,
+    autocomplete=None,
+    rows=None,
+    required=False,
+    maxlength=None,
+    spellcheck=None,
 ):
     ident = escape(name)
     descriptions = []
@@ -359,12 +370,18 @@ def field(
         descriptions.append(f"{ident}-error")
         feedback += f'<div id="{ident}-error" class="ui-problem">{escape(error)}</div>'
     attrs = f'id="{ident}" name="{ident}"'
+    if required:
+        attrs += " required"
+    if maxlength is not None:
+        attrs += f' maxlength="{escape(str(maxlength))}"'
     if descriptions:
         attrs += f' aria-describedby="{" ".join(descriptions)}"'
     if error is not None:
         attrs += ' aria-invalid="true"'
     if autocomplete is not None:
         attrs += f' autocomplete="{escape(autocomplete)}"'
+    if spellcheck is not None:
+        attrs += f' spellcheck="{str(bool(spellcheck)).lower()}"'
     if kind == "textarea":
         size = f' rows="{escape(str(rows))}"' if rows is not None else ""
         control = f"<textarea {attrs}{size}>\n{escape(value)}</textarea>"

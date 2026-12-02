@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 GUIDE_PATH = Path("/usr/share/rbs/restore.md")
@@ -83,7 +84,7 @@ def _starts_block(line: str) -> bool:
     return bool(_FENCE.match(line) or _HEADING.match(line) or _ITEM.match(line))
 
 
-def _blocks(lines: list[str], shift: int) -> str:
+def _blocks(lines: list[str], shift: int, code_block: Callable[[str], str]) -> str:
     out: list[str] = []
     i, n = 0, len(lines)
     while i < n:
@@ -99,7 +100,7 @@ def _blocks(lines: list[str], shift: int) -> str:
                 code.append(lines[i][indent:] if not lines[i][:indent].strip() else lines[i])
                 i += 1
             i += 1  # the closing fence
-            out.append(f"<pre><code>{html.escape(chr(10).join(code), quote=True)}</code></pre>")
+            out.append(code_block("\n".join(code)))
             continue
         heading = _HEADING.match(line)
         if heading:
@@ -129,7 +130,7 @@ def _blocks(lines: list[str], shift: int) -> str:
                 if filled:
                     cut = min(len(r) - len(r.lstrip()) for r in filled)
                     body += [r[cut:] if r.strip() else "" for r in rest]
-                items.append(_item_html(body, shift))
+                items.append(_item_html(body, shift, code_block))
                 while i < n and not lines[i].strip():
                     i += 1
             tag = "ol" if ordered else "ul"
@@ -144,13 +145,17 @@ def _blocks(lines: list[str], shift: int) -> str:
     return "".join(out)
 
 
-def _item_html(body: list[str], shift: int) -> str:
-    done = _blocks(body, shift)
+def _item_html(body: list[str], shift: int, code_block: Callable[[str], str]) -> str:
+    done = _blocks(body, shift, code_block)
     if done.startswith("<p>") and done.count("<p>") == 1 and done.find("</p>") == len(done) - 4:
         return done[3:-4]  # a plain item: no paragraph around it
     return done
 
 
-def to_html(markdown: str) -> str:
-    """The guide as HTML. The first heading level becomes h2 (the page has its own h1)."""
-    return _blocks(markdown.replace("\r\n", "\n").split("\n"), shift=1)
+def _pre(text: str) -> str:
+    return f"<pre><code>{html.escape(text, quote=True)}</code></pre>"
+
+
+def to_html(markdown: str, *, shift: int = 1, code_block: Callable[[str], str] = _pre) -> str:
+    """Render the guide with its headings below the page title."""
+    return _blocks(markdown.replace("\r\n", "\n").split("\n"), shift, code_block)

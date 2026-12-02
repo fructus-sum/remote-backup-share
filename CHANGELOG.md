@@ -3,6 +3,24 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.17]
+
+### Changed
+- Home shows backup status, what needs your attention, and the last known copy for each folder.
+  You can pause automatic updates. The first-start password reminder appears only on Home.
+- Keepers lists your Keepers and waiting codes. Open a Keeper to see its backups, take the
+  next step or remove it. Copy one message with the pairing code and steps for your friend.
+- First run asks whether this is a new setup or a replacement for a lost Sender. A new
+  setup asks you to confirm before creating keys, then opens the recovery kit. The rebuild
+  form keeps what you pasted if the kit is refused.
+- The remote screen guides you through email setup, safety stops and backup settings. The
+  safety-stop page puts the counts first and shows the first 20 names with a way to see the rest.
+- Your files shows folder backups, Recovery shows your kit and whether it is saved, and
+  Account lets you change your password or log out.
+- Files to skip asks before restoring the defaults. After saving, the Working page shows
+  what the Sender is waiting for and returns to Files to skip when the change is ready.
+- Getting files back uses three steps, commands you can copy and a print view.
+
 ## [0.1.16]
 
 ### Changed

@@ -43,6 +43,10 @@ class Row:
     stops: int = 0  # open safety stops
     email_step: bool = False  # the owner still has to do the email step (and clear the pause)
     folders: list[tuple[str, str, str]] = field(default_factory=list)  # (folder, text, level)
+    folder_copies: dict[str, float] = field(default_factory=dict)
+    last_copy: float | None = None
+    unreachable: bool = False
+    email_current: int = 0  # current setup step, when known and still needed
 
 
 # --- words ------------------------------------------------------------------------------------
@@ -110,7 +114,7 @@ def unreachable(since: float | None, handshake_up: bool) -> Row:
         detail = "The private connection is up, but the Keeper did not answer."
     else:
         detail = "The private connection is down. Is the Keeper switched on and running?"
-    return Row(text, detail, "bad")
+    return Row(text, detail, "bad", unreachable=True)
 
 
 def silent_text(name: str, seconds: float) -> str:
@@ -146,26 +150,47 @@ def describe(
     up = handshake > 0 and now - handshake <= HANDSHAKE_MAX_AGE
     if not up or status is None:
         return unreachable(last_ok or (handshake or None), up)
-    email = status.get("email")
-    if isinstance(email, dict) and email.get("confirmed") is False:
-        return Row(
-            "Waiting for you to set up email.",
-            "Backups start once the Keeper's email address is confirmed.",
-            "wait",
-            email_step=True,
-        )
     jobs = [j for j in status.get("jobs") or [] if isinstance(j, dict)]
     stops = sum(
         n for n in (j.get("open_safety_stops", 0) for j in jobs) if isinstance(n, int) and n > 0
     )
     extra = _space_detail(status)
-    if not email_done and status.get("globally_paused") and isinstance(email, dict):
+    folder_jobs = [j for j in jobs if str(j.get("id", "")).startswith(fl.JOB_PREFIX)]
+    shown = folder_jobs or jobs
+    running = status.get("running")
+    running_id = running.get("job") if isinstance(running, dict) else None
+    paused = bool(status.get("globally_paused"))
+    rows = [(_job_name(j), _one(j, now, extra, paused, running_id)) for j in shown]
+
+    top = _summary(status.get("email"), email_done, stops, extra, running, paused, shown, rows)
+    top.folders = [(name, row.text, row.level) for name, row in rows] if folder_jobs else []
+    top.last_copy = max(
+        (row.last_copy for _, row in rows if row.last_copy is not None), default=None
+    )
+    top.folder_copies = {
+        name: row.last_copy for name, row in rows if folder_jobs and row.last_copy is not None
+    }
+    return top
+
+
+def _summary(email, email_done, stops, extra, running, paused, shown, rows) -> Row:
+    if isinstance(email, dict) and email.get("confirmed") is False:
         return Row(
-            "Waiting for you to finish the email step.",
-            "The address is confirmed. Backups start once you clear the pause.",
+            "Waiting for you to set up email.",
+            " ".join(["Backups start once the Keeper's email address is confirmed.", *extra]),
             "wait",
             stops=stops,
             email_step=True,
+            email_current=2 if email.get("configured") is True else 1,
+        )
+    if not email_done and paused and isinstance(email, dict):
+        return Row(
+            "Waiting for you to finish the email step.",
+            " ".join(["The address is confirmed. Backups start once you clear the pause.", *extra]),
+            "wait",
+            stops=stops,
+            email_step=True,
+            email_current=3,
         )
     if stops > 0:
         many = stops != 1
@@ -176,29 +201,19 @@ def describe(
             "warn",
             stops=stops,
         )
-    folder_jobs = [j for j in jobs if str(j.get("id", "")).startswith(fl.JOB_PREFIX)]
-    shown = folder_jobs or jobs
-    running = status.get("running")
-    running_id = running.get("job") if isinstance(running, dict) else None
-    paused = bool(status.get("globally_paused"))
-    rows = [(_job_name(j), _one(j, now, extra, paused, running_id)) for j in shown]
     if running:
-        top = Row("Copying now.", " ".join(extra), "busy")
-    elif not rows:
+        return Row("Copying now.", " ".join(extra), "busy")
+    if not rows:
         return Row("No backup is set up yet.", " ".join(extra), "warn")
-    elif _only_place_holder(shown):
+    if _only_place_holder(shown):
         return Row(
             "Nothing to back up yet.",
             "Put your files in a folder inside /data. " + " ".join(extra),
             "wait",
         )
-    else:
-        top = max((r for _, r in rows), key=lambda r: LEVEL_RANK.get(r.level, 0))
-        if len(rows) > 1 and top.level == "ok":
-            top = Row("Backing up normally.", top.detail, "ok")
-    if folder_jobs:
-        top = Row(top.text, top.detail, top.level, folders=[(n, r.text, r.level) for n, r in rows])
-    return top
+    top = max((r for _, r in rows), key=lambda r: LEVEL_RANK.get(r.level, 0))
+    text = "Backing up normally." if len(rows) > 1 and top.level == "ok" else top.text
+    return Row(text, top.detail, top.level)
 
 
 LEVEL_RANK = {"ok": 0, "wait": 1, "busy": 2, "warn": 3, "bad": 4}
@@ -226,32 +241,36 @@ def _one(job: dict, now: float, extra: list[str], paused: bool, running_id: obje
         facts.append(f"Next copy {clock(later)}.")
     detail = " ".join(facts + extra)
     if running_id is not None and job.get("id") == running_id:
-        return Row("Copying now.", detail, "busy")
+        return Row("Copying now.", detail, "busy", last_copy=last)
     if paused:
-        return Row("Paused.", detail, "warn")
+        return Row("Paused.", detail, "warn", last_copy=last)
     kind = job.get("status")
     if kind == "running":
-        return Row("Copying now.", detail, "busy")
+        return Row("Copying now.", detail, "busy", last_copy=last)
     if kind == "ok":
         text = (
             f"Backing up normally. Last copy {ago(last, now)}." if last else "Backing up normally."
         )
-        return Row(text, detail, "ok")
+        return Row(text, detail, "ok", last_copy=last)
     if kind == "warning":
-        return Row("Copy is overdue.", detail, "warn")
+        return Row("Copy is overdue.", detail, "warn", last_copy=last)
     if kind == "failed":
-        return Row("Last copy failed.", detail, "bad")
+        return Row("Last copy failed.", detail, "bad", last_copy=last)
     if kind == "blocked":
-        return Row("The last copy was held back to protect your files.", detail, "warn")
+        return Row(
+            "The last copy was held back to protect your files.", detail, "warn", last_copy=last
+        )
     if kind == "attention":
-        return Row("This Keeper needs your attention.", detail, "warn")
+        return Row("This Keeper needs your attention.", detail, "warn", last_copy=last)
     if kind == "paused":
-        return Row("Paused.", detail, "warn")
+        return Row("Paused.", detail, "warn", last_copy=last)
     if kind == "never_run":
-        return Row("No copy yet.", detail, "wait")
+        return Row("No copy yet.", detail, "wait", last_copy=last)
     if kind == "switched_off":
-        return Row("This backup is switched off.", detail, "warn")
-    return Row("This Keeper reports something this page does not know yet.", detail, "warn")
+        return Row("This backup is switched off.", detail, "warn", last_copy=last)
+    return Row(
+        "This Keeper reports something this page does not know yet.", detail, "warn", last_copy=last
+    )
 
 
 # --- asking the Keepers -----------------------------------------------------------------------

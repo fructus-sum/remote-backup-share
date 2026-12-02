@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import html
 import json
 import os
 import secrets
@@ -388,43 +387,4 @@ window.addEventListener('resize',size);
 })();
 """
 SCRIPT = SCRIPT.replace("%s", json.dumps(KEYS), 1)
-REFUSED = "The remote screen could not be opened. Go back and open it again."
-
-
-KEY_BAR_STYLE = (
-    "<style>#keybar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}"
-    "#keybar button{min-width:44px;padding:.3rem .6rem;font-size:1rem}"
-    "#term{overflow-x:auto}#screen-msg:empty{display:none}</style>"
-)
-
-
-def key_bar() -> str:
-    """The row of buttons under the terminal, for a phone with no physical keyboard."""
-    buttons = "".join(
-        f'<button type="button" data-key="{name}" aria-label="{html.escape(aria)}">'
-        f"{html.escape(label)}</button>"
-        for name, label, aria in KEY_BUTTONS
-    )
-    return (
-        KEY_BAR_STYLE
-        + f'<div id="keybar" role="group" aria-label="Keys for the remote screen">{buttons}</div>'
-        '<p id="screen-hint" class="small" hidden>Turn your phone sideways for a bigger screen.</p>'
-    )
-
-
-SCREEN_MESSAGE = '<p id="screen-msg" class="notice" role="status">Opening the remote screen...</p>'
-
-
-def screen_block(keeper_id: str, ticket: str) -> str:
-    """The terminal and its controls (the caller escapes nothing: the values here are
-    an id of hex digits, a ticket of URL-safe letters and the fixed texts)."""
-    reasons = json.dumps({**REASONS, "refused": REFUSED})
-    return (
-        '<link rel="stylesheet" href="/static/xterm.css">'
-        '<div id="term" style="height:30rem;background:var(--ink);padding:.3rem" '
-        f'data-path="/screen/{html.escape(keeper_id)}/ws" data-ticket="{html.escape(ticket)}" '
-        f'data-reasons="{html.escape(reasons, quote=True)}"></div>'
-        + key_bar()
-        + '<script src="/static/xterm.js"></script><script src="/static/addon-fit.js"></script>'
-        '<script src="/static/screen.js"></script>'
-    )
+REFUSED = "The remote screen could not be opened."

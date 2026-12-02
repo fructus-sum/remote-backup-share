@@ -38,7 +38,7 @@ wcl() { sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar "$@" 2>&1; }
 restarts() { docker inspect -f '{{.RestartCount}}' "$SENDER"; }
 share_open() { connects "$SENDER" 10.254.0.1 445; }
 kit_form() { # the kit file as one form field: prints STATUS and the page
-  wcl POST /setup/rebuild "kit=$1" --token-from /
+  wcl POST /setup/rebuild "kit=$1" --token-from /setup/rebuild
 }
 kx_folders() { tool -v "$(kbackups):/backups:ro" --entrypoint sh "$KIMG" -c "ls /backups | grep -vc \"^$ENC\$\""; }
 kbackups() { echo "$ID-kK-backups"; }
@@ -87,15 +87,17 @@ sx sh -c 'test ! -e /appdata/gocryptfs.conf && test ! -e /appdata/gocryptfs.pass
 [ "$(restarts)" = 0 ] && [ "$(docker inspect -f '{{.State.Running}}' "$SENDER")" = true ] && pass "1d. the container is running and has not restarted" || fail "1d. the container is running and has not restarted"
 sx rbs-sender health | grep -q '"view": "waiting"' && pass "1e. health reports waiting, not failing" || fail "1e. health reports waiting"
 out="$(wcl GET /)"
-[[ "$out" == *"Choose how to set up this Sender first."* && "$out" == *"Rebuild from your recovery kit"* && "$out" != *"Add a Keeper"* ]] && pass "1f. the page offers the choice and no Add a Keeper" || fail "1f. the page offers the choice and no Add a Keeper"
+[[ "$out" == *"Is this your first time setting up Remote Backup Share?"* && "$out" == *"No, I am replacing a lost Sender"* && "$out" != *"Add a Keeper"* ]] && pass "1f. the page offers the choice and no Add a Keeper" || fail "1f. the page offers the choice and no Add a Keeper"
 out="$(wcl GET /add)"; [[ "$out" == "STATUS 303"* || "$out" == *$'\nSTATUS 303'* ]] && pass "1g. Add a Keeper is not reachable" || fail "1g. Add a Keeper is not reachable"
-out="$(wcl POST /setup/fresh --token-from /)"
-[[ "$out" == *"STATUS 303"* ]] && pass "1h. 'Start fresh' is accepted" || { fail "1h. 'Start fresh' is accepted"; echo "$out" | head -5 | sed 's/^/      | /'; }
+out="$(wcl GET /setup/fresh)"
+[[ "$out" == *"Create new keys"* ]] && pass "1g2. the page asks for confirmation" || fail "1g2. the page asks for confirmation"
+out="$(wcl POST /setup/fresh --token-from /setup/fresh)"
+[[ "$out" == *"STATUS 303"* && "$out" == *"LOCATION /kit"* ]] && pass "1h. 'Start fresh' is accepted" || { fail "1h. 'Start fresh' is accepted"; echo "$out" | head -5 | sed 's/^/      | /'; }
 wait_for 60 share_open && [ "$(restarts)" = 0 ] && pass "1i. the encrypted view and the share open without a restart" || { fail "1i. the share opens without a restart"; docker logs "$SENDER" 2>&1 | tail -10 | sed 's/^/      | /'; }
 KID1="$(sx cat /run/rbs/key-id 2>/dev/null)"
 [[ "$KID1" =~ $KID_HEX ]] && pass "1j. the key fingerprint is worked out right after" || fail "1j. the key fingerprint is worked out right after"
 out="$(wcl GET /)"
-[[ "$out" == *"Add a Keeper"* && "$out" == *"Save your recovery kit"* ]] && pass "1k. the page now shows Add a Keeper and the save-your-kit notice" || fail "1k. the page shows Add a Keeper"
+[[ "$out" == *"Add a Keeper"* && "$out" == *"Save your recovery kit"* ]] && pass "1k. the page now shows Add a Keeper and the save-your-kit task" || fail "1k. the page shows Add a Keeper"
 sx rbs-sender health | grep -q '"view": "ok"' && pass "1l. health is ok" || fail "1l. health is ok"
 
 # --- 2. a Keeper, one backup, the kit ---------------------------------------------------------
@@ -134,7 +136,7 @@ print(web_kit.kit_text(web_kit.build(Path("/appdata"), time.time())))' >"$WORK/o
 start_sender app2 && pass "3a. a new Sender on the same /data starts" || { fail "3a. a new Sender on the same /data starts"; exit 1; }
 sleep 3
 share_open && fail "3b. it waits: no file share" || pass "3b. it waits: no file share"
-wcl GET / | grep -q "Choose how to set up this Sender first." && pass "3c. the page asks for the choice" || fail "3c. the page asks for the choice"
+wcl GET / | grep -q "Is this your first time setting up Remote Backup Share?" && pass "3c. the page asks for the choice" || fail "3c. the page asks for the choice"
 
 # --- 4. bad kits ------------------------------------------------------------------------------
 

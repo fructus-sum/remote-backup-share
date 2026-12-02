@@ -65,7 +65,7 @@ log_has() { # container text [seconds]: wait until the container's log has the t
   done
   return 1
 }
-skipweb() { # get | set TEXT | defaults : the "Files to skip" page, through the web page's own login
+skipweb() { # get | working | working-defaults | set TEXT | defaults : the "Files to skip" page, through the web page's own login
   sx python - "$@" <<'PY'
 import http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
 base = "http://127.0.0.1:8080"
@@ -83,7 +83,14 @@ token = re.search(r'name="token" value="([^"]+)"', page)[1]
 if sys.argv[1] == "set":
     status, page = go("/skip", {"skip": sys.argv[2], "token": token})
 elif sys.argv[1] == "defaults":
-    status, page = go("/skip/defaults", {"token": token})
+    _, confirmation = go("/skip", {"token": token, "edit": "defaults"})
+    assert "Keep my list" in confirmation
+    token = re.search(r'name="token" value="([^"]+)"', confirmation)[1]
+    status, page = go("/skip/defaults", {"token": token, "confirm": "yes"})
+elif sys.argv[1] == "working":
+    status, page = go("/working")
+elif sys.argv[1] == "working-defaults":
+    status, page = go("/working?done=defaults")
 print(status)
 print(page)
 PY
@@ -263,13 +270,13 @@ VIEW_BEFORE="$(sx pgrep -o gocryptfs | tr -d '\r')"
 out="$(skipweb set $'*.tmp\nkeep.txt\n# a note\n')"
 [ "${out%%$'\n'*}" = 200 ] && grep -q "Waiting to apply" <<<"$out" && pass "6e. saving a change shows Waiting to apply" || { fail "6e. Waiting to apply is shown"; echo "${out%%$'\n'*}"; }
 sleep 25
-[ "$(sx pgrep -o gocryptfs | tr -d '\r')" = "$VIEW_BEFORE" ] && [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && out="$(skipweb get)" && grep -q "Waiting to apply" <<<"$out" && pass "6f. while a Keeper has a file open the view is not touched and the page keeps waiting" || fail "6f. a change waits for open files"
+[ "$(sx pgrep -o gocryptfs | tr -d '\r')" = "$VIEW_BEFORE" ] && [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && out="$(skipweb working)" && grep -q "Waiting to apply" <<<"$out" && pass "6f. while a Keeper has a file open the view is not touched and the page keeps waiting" || fail "6f. a change waits for open files"
 kx A pkill tail
 wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -q 'open again with the new list'" && pass "6g. once the file is closed the Sender opens its view again" || fail "6g. the view is opened again"
 sleep 3
 view_is_new() { [ "$(view_plain "$IMG_ENC")" = "Thumbs.db note.txt photo1.jpg photo2.jpg photo3.jpg" ]; }
 wait_for 30 view_is_new && pass "6h. the control socket works after the remount and the view follows the new list (Thumbs.db back, keep.txt and x.tmp out)" || { fail "6h. the view follows the new list"; note "got: $(view_plain "$IMG_ENC")"; }
-out="$(skipweb get)"; grep -q "Waiting to apply" <<<"$out" && fail "6i. the waiting note is gone once applied" || pass "6i. the waiting note is gone once applied"
+out="$(skipweb working)"; [ "${out%%$'\n'*}" = 200 ] && grep -q "Saved\." <<<"$out" && ! grep -q "Waiting to apply" <<<"$out" && pass "6i. the editor confirms the change was applied" || fail "6i. the editor confirms the change was applied"
 tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/afterskip && echo a > /data/afterskip/a.txt'
 wait_for 60 sender_listed afterskip && pass "6j. the folder scan works after the remount (a new folder is found)" || fail "6j. the folder scan works after the remount"
 [ "$(sx pgrep -o smbd | tr -d '\r')" != "$SMBD_BEFORE" ] && pass "6k. Samba was started again for the new view" || fail "6k. Samba was started again"
@@ -286,9 +293,11 @@ unhold A
 kx A backupctl run "$IMG_JOB" >"$WORK/run.log" 2>&1
 [ "$(newest_files A "$IMG_ENC")" = "$(sender_view "$IMG_ENC")" ] && pass "6m. the next backup follows the new list" || { fail "6m. the next backup follows the new list"; tail -5 "$WORK/run.log" | sed 's/^/      | /'; }
 out="$(skipweb defaults)"
-[ "${out%%$'\n'*}" = 200 ] && grep -q "The defaults are back" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6n. Restore the defaults removes the saved list" || fail "6n. Restore the defaults"
+[ "${out%%$'\n'*}" = 200 ] && grep -q -e "The defaults are back" -e "Waiting to apply" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6n. Restore the defaults removes the saved list" || fail "6n. Restore the defaults"
 wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -c 'open again with the new list' | grep -qx 2"; sleep 3
 [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && pass "6o. after the defaults are back the view skips Thumbs.db and x.tmp again" || { fail "6o. defaults applied again"; note "got: $(view_plain "$IMG_ENC")"; }
+out="$(skipweb working-defaults)"
+grep -q "The defaults are back" <<<"$out" && pass "6o1. the page confirms the defaults are applied" || fail "6o1. the defaults confirmation"
 still_up && pass "6o2. the second change did not stop or restart the Sender either" || fail "6o2. the Sender kept running on the second change"
 wait_for 120 in_sync A "$IMG_ENC" && pass "6p. Keeper A's share recovers a second time" || fail "6p. Keeper A's share recovers a second time"
 out="$(skipweb set $'ok\nbad\x01line\n')"

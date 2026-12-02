@@ -9,14 +9,14 @@ from pathlib import Path
 from test_web import app, auth, clock, log_in, site  # noqa: F401 - fixtures
 from test_web_access import keeper
 
-from rbs.sender import web, web_ui
+from rbs.sender import web, web_p3, web_p4, web_p5, web_p6, web_ui
 
 LINKS = [
     ("/", "Home"),
-    ("/#keepers", "Keepers"),
-    ("/skip", "Your files"),
-    ("/kit", "Recovery"),
-    ("/password", "Account"),
+    ("/keepers", "Keepers"),
+    ("/files", "Your files"),
+    ("/recovery", "Recovery"),
+    ("/account", "Account"),
 ]
 
 
@@ -51,17 +51,19 @@ def test_menu_without_current_page():
 
 
 def test_menu_on_logged_in_pages():
-    home = web.home_page([], [], {}, 0, "token", [])
+    home = web.home_page([], [], {}, 0, "token")
     assert '<section id="keepers"' in home
     for page, current in (
         (home, "Home"),
-        (web.setup_page("token", [], 0, "nonce"), "Home"),
-        (web.skip_page([], False, "token", []), "Your files"),
-        (web.kit_ask_page("token", []), "Recovery"),
-        (web.kit_check_page("token", [], "nonce"), "Recovery"),
-        (web.password_page("token", []), "Account"),
-        (web.add_page("token", []), "Keepers"),
-        (web.guide_page(None, "token", []), "Recovery"),
+        (web_p4.setup_page("token", 0), "Home"),
+        (web_p4.fresh_page("token", 0), "Home"),
+        (web_p4.rebuild_page("token", "nonce"), "Home"),
+        (web_p6.skip_page([], "token"), "Your files"),
+        (web_p6.kit_ask_page("token"), "Recovery"),
+        (web_p6.kit_check_page("token", "nonce"), "Recovery"),
+        (web_p6.account_page("token"), "Account"),
+        (web_p3.add_page("token"), "Keepers"),
+        (web_p6.guide_page(None, "token"), "Recovery"),
     ):
         assert_menu(page, current)
         assert re.search(r'<body><a class="skip" href="#main">[^<]+</a>', page)
@@ -72,17 +74,19 @@ def test_menu_on_logged_in_pages():
 def test_menu_on_keeper_pages():
     k = keeper()
     for page in (
-        web.code_page(k.name, "code", "token", [], "nonce"),
-        web.remove_page(k, "token", []),
-        web.screen_page(k, "token", [], "", False),
-        web.stops_page(k, None, "token", []),
-        web.email_page(k, None, False, "token", [], "", False),
+        web_p3.keepers_page([k], [], {}, "token", ""),
+        web_p3.keeper_page(k, None, "token", kit_saved=False),
+        web_p3.code_page(k.name, "code", 0, "token", "nonce"),
+        web_p3.remove_page(k, "token"),
+        web_p5.screen_page(k, "token", "", False),
+        web_p5.stops_page(k, None, "token"),
+        web_p5.email_page(k, None, False, "token", "", False),
     ):
         assert_menu(page, "Keepers")
 
 
 def test_logged_out_pages_show_the_product_header_only():
-    for page in (web.login_page(), web.guide_page(None)):
+    for page in (web.login_page(), web_p6.guide_page(None)):
         assert '<header class="top">' in page
         assert '<a class="brand" href="/">Remote Backup Share</a>' in page
         assert "<nav" not in page
@@ -101,20 +105,14 @@ def test_logout_redirect_announces_success(site):
     assert "You are logged out." not in site.go("GET", "/")[1]
 
 
-def test_notices_share_one_area_in_their_original_order():
-    page = web.skip_page(
-        [], True, "token", ["Settings notice"], message="Problem", good="Saved",
-        waiting_for=["Keeper"],
-    )  # fmt: skip
-    messages = re.search(r'</h1><div class="messages">(.*?)</div><p>Files with these names', page)
+def test_skip_feedback_has_one_message_area():
+    page = web_p6.skip_page([], "token", error="Problem")
+    messages = re.search(r'</h1><div class="messages">(.*?)</div><p>', page)
     assert messages is not None
-    content = messages[1]
-    expected = ["Settings notice", "Problem", "Saved", "Waiting to apply", "Waiting for the backup"]
-    assert [content.index(message) for message in expected] == sorted(
-        content.index(message) for message in expected
-    )
+    assert "Check the list below." in messages[1]
+    assert 'id="skip-error"' in page and "Problem" in page
     assert page.count('class="messages"') == 1
-    assert page.count('class="notice') == content.count('class="notice')
+    assert page.count('role="alert"') == 1
 
 
 def test_shared_css_uses_only_the_light_scheme():
@@ -203,7 +201,7 @@ def test_helper_roles_and_accessible_names():
 
 def test_page_order_and_confirm_order():
     page = web_ui.page(
-        "Alice", "Copied today.", csrf="token", nav="Keepers", back=("Keepers", "/#keepers")
+        "Alice", "Copied today.", csrf="token", nav="Keepers", back=("Keepers", "/keepers")
     )
     assert '<body><a class="skip" href="#main">' in page
     parts = [

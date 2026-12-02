@@ -319,7 +319,7 @@ connects "$SENDER" 10.254.0.1 445 && fail "11m2. with no keys the file share wai
 sx rbs-sender health | grep -q '"view": "waiting"' && pass "11m3. its health says it is waiting, not failing" || fail "11m3. its health says it is waiting"
 docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
 sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /login "password=$SENDER_PW" >/dev/null 2>&1
-fresh_out="$(sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /setup/fresh --token-from / 2>&1)"
+fresh_out="$(sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /setup/fresh --token-from /setup/fresh 2>&1)"
 grep -q "^STATUS 303" <<<"$fresh_out" && pass "11m4. 'Start fresh' on the page opens the share without a restart" || fail "11m4. 'Start fresh' on the page"
 wait_for 60 sender_ready || note "the file share did not open"
 sleep 3
