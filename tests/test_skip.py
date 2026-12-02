@@ -118,7 +118,7 @@ class FakeStarter:
         self.pending = False
 
 
-def run_watch(starter, busy, clock, rounds):
+def run_watch(starter, busy, clock, rounds, running=lambda: False):
     stop = threading.Event()
     calls = iter(range(rounds))
 
@@ -129,7 +129,7 @@ def run_watch(starter, busy, clock, rounds):
             return False
 
     starter.skip_wake = Wake()
-    start.watch_skip(starter, stop, busy=busy, clock=clock)
+    start.watch_skip(starter, stop, busy=busy, clock=clock, backups_running=running)
 
 
 def test_a_change_waits_while_files_are_open_then_applies(monkeypatch):
@@ -164,12 +164,42 @@ def test_a_change_applies_at_the_deadline_and_logs_only_if_files_are_open(monkey
     assert starter.remounts == 1
     assert messages == (
         [
-            "A Keeper still had files open after 3 hours, so the new list of files "
-            "to skip is applied now; a backup running at this moment may need to run again."
+            "A Keeper still had files open after 3 hours with no backup running, "
+            "so the new list of files to skip is applied now; a copy using those "
+            "files at this moment may need to run again."
         ]
         if still_open
         else []
     )
+
+
+def test_a_running_backup_is_waited_for_past_three_hours(monkeypatch):
+    starter, now = FakeStarter(True), [0.0]
+    looks = []
+
+    def clock():
+        now[0] += start.SKIP_MAX_WAIT_SECONDS  # every look is another 3 hours
+        return now[0]
+
+    def still_running():
+        looks.append(1)
+        return len(looks) <= 5  # many rounds, over 15 hours, with a backup running
+
+    run_watch(starter, lambda: True, clock, 12, still_running)
+    assert len(looks) >= 6 and starter.remounts == 1
+    assert now[0] >= start.SKIP_MAX_WAIT_SECONDS  # it only applied after the backup was over
+
+
+def test_with_nothing_running_and_no_files_open_it_applies_at_once():
+    starter = FakeStarter(True)
+    run_watch(starter, lambda: False, lambda: 0.0, 2, lambda: False)
+    assert starter.remounts == 1
+
+
+def test_a_running_backup_holds_it_back_even_with_no_files_open():
+    starter = FakeStarter(True)
+    run_watch(starter, lambda: False, lambda: 0.0, 3, lambda: True)
+    assert starter.remounts == 0
 
 
 def test_nothing_is_done_when_the_list_is_applied():

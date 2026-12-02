@@ -599,6 +599,7 @@ def start_web(
             log("The web page password was saved.")
         silent = float(os.environ.get("RBS_TEST_SILENT_SECONDS") or web_status.SILENT_SECONDS)
         monitor = web_status.Monitor(directory, silent_seconds=silent, log=log)
+        starter.backups_running = monitor.backups_running
 
         def endpoint() -> str:
             return store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
@@ -641,23 +642,29 @@ def watch_skip(
     *,
     busy: Callable[[], bool] = skip.files_open,
     clock: Callable[[], float] = time.monotonic,
+    backups_running: Callable[[], bool] | None = None,
 ) -> None:
     """Runs on its own thread: a changed skip list is applied (the view opened again) as soon as
-    no Keeper has files open, or after at most a few hours."""
+    no Keeper has files open and no Keeper says a backup is running. There is no time limit
+    while a backup is running; files left open when no backup is running (a stuck connection)
+    hold it back for at most a few hours."""
+    running_now = backups_running or starter.backups_running
     since: float | None = None
     pause = float(os.environ.get("RBS_TEST_SKIP_SECONDS") or SKIP_CHECK_SECONDS)
     while not stop.is_set():
         try:
-            if starter.skip_pending():
+            if starter.skip_pending() and running_now():
+                since = None  # a backup is running: wait for it, however long it takes
+            elif starter.skip_pending():
                 since = clock() if since is None else since
                 timed_out = clock() - since >= SKIP_MAX_WAIT_SECONDS
                 files_open = busy()
                 if timed_out or not files_open:
                     if files_open:
                         log(
-                            "A Keeper still had files open after 3 hours, so the new list of files "
-                            "to skip is applied now; a backup running at this moment may need "
-                            "to run again."
+                            "A Keeper still had files open after 3 hours with no backup running, "
+                            "so the new list of files to skip is applied now; a copy using those "
+                            "files at this moment may need to run again."
                         )
                     starter.remount()
                     since = None
@@ -689,6 +696,8 @@ class Starter:
         self.applied: list[str] = []  # the skip list the open view uses
         self.guard = threading.Lock()  # held while the view and Samba are opened again
         self.skip_wake = threading.Event()
+        # True while a Keeper says a backup is running (the web page's monitor fills this in)
+        self.backups_running: Callable[[], bool] = lambda: False
         self.after_remount: Callable[[], None] = lambda: None  # e.g. look at the folders again
 
     def children(self) -> tuple[subprocess.Popen, subprocess.Popen]:
@@ -908,6 +917,8 @@ def keeper_list() -> int:
     for k in store.load(directory):
         print(f"{k.id}\t{k.name}\t{k.addr}\t{k.share}\t{k.state}")
     for w in store.load_waiting(directory):
+        if w.state == "done":
+            continue
         state = "waiting" if w.state == "waiting" else "pairing"
         print(f"{w.id}\t{w.name}\t{w.addr}\t-\t{state}")
     return 0

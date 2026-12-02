@@ -92,7 +92,10 @@ smbusers() { sx sh -c 'pdbedit -L | grep -c "^k-"'; }
 shares() { sx sh -c 'testparm -s 2>/dev/null | grep -c "^\[k-"'; }
 keeper_count() { sx python -c 'import json;print(len(json.load(open("/appdata/keepers.json"))["keepers"]))' 2>/dev/null || echo 0; }
 screen_keys() { sx sh -c 'ls /appdata/screen 2>/dev/null | wc -l'; }
-waiting_entries() { sx sh -c 'ls /appdata/pairing 2>/dev/null | wc -l'; }
+waiting_entries() { # codes not used up yet (a finished pairing's entry stays, marked "done", until the code runs out)
+  sx python -c 'import json,glob;print(sum(json.load(open(f)).get("state") != "done" for f in glob.glob("/appdata/pairing/*.json")))'
+}
+done_entries() { sx python -c 'import json,glob;print(sum(json.load(open(f)).get("state") == "done" for f in glob.glob("/appdata/pairing/*.json")))'; }
 field() { # keeper-name field
   sx python -c "
 import json, sys

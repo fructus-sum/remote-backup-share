@@ -3,6 +3,22 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.13]
+
+### Fixed
+- **A Keeper that already has backups is now always noticed** when it is paired with new
+  encryption keys, also when one of its folders has no backup yet or is kept as a mirror copy.
+  You are asked about starting a new history first, as intended.
+- **Pairing can finish even if the last reply is lost.** The Keeper asks again (up to three
+  times) and the Sender answers again, so you no longer have to remove the Keeper and make a new
+  code.
+- **A setting changed in the Keeper's menu while its folders are being checked is no longer
+  lost.** The check now uses the same careful way of saving as the menu, and tries again 10
+  minutes later if the settings changed at the same moment.
+- **A new list of files to skip waits for a running backup**, however long it takes, instead of
+  possibly starting in the middle of it. Files left open with no backup running still hold it
+  back for at most about three hours.
+
 ## [0.1.12]
 
 ### Added
@@ -10,7 +26,8 @@ All notable changes to this project are listed here, newest first. The format fo
   similar; the full list is in [The Sender](docs/sender.md#files-to-skip)) is no longer backed up, in any folder and on any
   Keeper. The list is edited on the Sender's web page under **Files to skip**, with a **Restore
   the defaults** button. It applies to existing installs too. A change starts when no Keeper has
-  files open (at most about three hours later) and shows "Waiting to apply" until then. Files you
+  files open and no backup running (files left open with no backup running hold it back for at
+  most about three hours) and shows "Waiting to apply" until then. Files you
   start skipping look deleted to the Keepers, so a safety stop may ask you to approve.
 - When the list changes, the Sender opens its encrypted view and file share again. The Keepers'
   shares are mounted again by their next folder check (every 10 minutes).

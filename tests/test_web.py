@@ -330,6 +330,27 @@ def test_monitor_only_asks_keepers_with_a_connection(app):
     assert texts["B"].startswith("Can't reach this Keeper")
 
 
+def test_monitor_says_a_backup_is_running_only_from_a_recent_answer(app):
+    store.add_keeper(
+        "A", app, NET, "h.example.org:51820", "ssh-ed25519 AAAA",
+        genkey=lambda: key(2), pubkey=lambda p: p, genpsk=lambda: key(50),
+    )  # fmt: skip
+    clock = [NOW]
+    answer = [{**status(), "running": {"job": "sender"}}]
+    mon = web_status.Monitor(
+        app, now=lambda: clock[0], get_handshakes=lambda: {key(2): clock[0] - 20},
+        get_status=lambda k: answer[0],
+    )  # fmt: skip
+    assert not mon.backups_running()  # nothing asked yet
+    mon.refresh()
+    assert mon.backups_running()
+    clock[0] += web_status.RUNNING_MAX_AGE + 1  # no newer answer: it does not count
+    assert not mon.backups_running()
+    answer[0] = {**status(), "running": None}
+    mon.refresh()
+    assert not mon.backups_running()
+
+
 # --- the server -------------------------------------------------------------------------------
 
 

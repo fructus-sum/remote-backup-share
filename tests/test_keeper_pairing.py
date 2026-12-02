@@ -1,3 +1,5 @@
+import pytest
+
 from rbs import pairing_code as pc
 from rbs.keeper import pairing, render
 
@@ -91,3 +93,34 @@ def test_expired_code_message_is_plain(tmp_path, capsys):
                    "t" * 32, 100)  # fmt: skip
     assert pairing.run(tmp_path, pc.encode(code), now=lambda: time.time()) == 2
     assert "run out" in capsys.readouterr().out
+
+
+def test_the_final_result_is_tried_again_only_when_the_sender_does_not_answer():
+    calls = []
+
+    def flaky(url, payload, seconds):
+        calls.append(seconds)
+        if len(calls) < 3:
+            raise pairing.Failed(pairing.NO_ANSWER)
+        return {"ok": True}
+
+    assert pairing.post_result("http://x/pair/result", {}, flaky) == {"ok": True}
+    assert len(calls) == 3
+
+    def never(url, payload, seconds):
+        calls.append(seconds)
+        raise pairing.Failed(pairing.NO_ANSWER)
+
+    calls.clear()
+    with pytest.raises(pairing.Failed):
+        pairing.post_result("http://x/pair/result", {}, never)
+    assert len(calls) == 3
+
+    def refused(url, payload, seconds):
+        calls.append(seconds)
+        raise pairing.Failed("This pairing code is not valid.")
+
+    calls.clear()
+    with pytest.raises(pairing.Failed):
+        pairing.post_result("http://x/pair/result", {}, refused)
+    assert len(calls) == 1

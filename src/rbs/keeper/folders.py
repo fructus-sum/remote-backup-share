@@ -17,16 +17,18 @@ and makes Backup Controller's settings match:
   nothing to back up yet keeps a switched-off `sender` job as a place holder.
 
 The settings are only written when something changed (a write cancels a change that is waiting
-for the owner's emailed code), through a temporary file that `backupctl config validate` has
-accepted.
+for the owner's emailed code). They are written through Backup Controller's own editor, which
+takes its lock, checks the result and refuses if the file changed since it was read here (an
+edit the owner made in the menu meanwhile is never lost: the round is skipped and tried again
+10 minutes later).
 """
 
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -151,29 +153,23 @@ def plan(
     return out, record, notes
 
 
-def validate(text: str, run_cmd: Callable = run) -> bool:
-    """True when Backup Controller accepts the settings. If not, its own words go to the log."""
-    tmp = Path("/etc/backup-controller/.config-check.yaml")  # same owner and mode as the real one
-    st.write_atomic(tmp, text, 0o640)
+class EditRefused(Exception):
+    """The settings were not changed (Backup Controller refused, or the file changed in the
+    meantime). `str(exc)` is plain text."""
+
+
+def backup_controller_edit(
+    path: Path, change: Callable[[dict], None], run_cmd: Callable, expect_hash: str
+) -> None:
+    """Change the settings through Backup Controller's own editor: it takes its lock file,
+    checks the result is valid and that the file is still the one `expect_hash` was taken from,
+    and writes it with the right owner."""
+    from backup_controller.config import edit  # in the Keeper image only
+
     try:
-        run_cmd(["chown", "root:backup-controller", str(tmp)])
-        done = subprocess.run(
-            ["backupctl", "--file", str(tmp), "config", "validate"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if done.returncode != 0:
-            said = " ".join((done.stdout + done.stderr).split())[:300]
-            log(f"Backup Controller said: {said}")
-        return done.returncode == 0
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def write_config(path: Path, text: str, run_cmd: Callable = run) -> None:
-    st.write_atomic(path, text, 0o640)
-    run_cmd(["chown", "root:backup-controller", str(path)])
+        edit.edit_config(path, change, run_cmd, expect_hash=expect_hash)
+    except edit.EditError as exc:
+        raise EditRefused(str(exc)) from None
 
 
 def dump(config: dict) -> str:
@@ -185,12 +181,13 @@ def apply(
     items: list[fl.Item],
     config_path: Path,
     run_cmd: Callable = run,
-    check: Callable[[str], bool] | None = None,
+    edit: Callable[[Path, Callable[[dict], None], Callable, str], None] | None = None,
 ) -> list[str]:
     """Make the settings match the list. Returns the notes of what changed (empty: nothing)."""
     try:
-        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        raw = config_path.read_bytes()
+        config = yaml.safe_load(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise fl.ListError(
             "The backup settings could not be read, so they were left alone."
         ) from exc
@@ -199,13 +196,19 @@ def apply(
     applied = load_applied(directory)
     new, record, notes = plan(config, items, applied)
     if new != config:
-        text = dump(new)
-        if not (check or (lambda t: validate(t, run_cmd)))(text):
-            raise fl.ListError(
-                "Backup Controller did not accept the new folder jobs, so the settings were "
-                "left alone."
+
+        def change(target: dict) -> None:
+            target.clear()
+            target.update(new)
+
+        try:
+            (edit or backup_controller_edit)(
+                config_path, change, run_cmd, hashlib.sha256(raw).hexdigest()
             )
-        write_config(config_path, text, run_cmd)
+        except EditRefused as exc:
+            raise fl.ListError(
+                f"The backup settings were left alone ({exc}); it will try again in 10 minutes."
+            ) from None
     if record != applied:
         save_applied(directory, record)
     return notes
@@ -228,7 +231,7 @@ def sync(
     ask: Callable[[st.KeeperState], tuple[object, int]] = fetch,
     listing: Callable[[], Collection[str]] = mount_listing,
     run_cmd: Callable = run,
-    check: Callable[[str], bool] | None = None,
+    edit: Callable[[Path, Callable[[dict], None], Callable, str], None] | None = None,
 ) -> bool:
     """One round. Returns True when the list was applied (or needed nothing). A problem is one
     plain log line and the settings stay as they are."""
@@ -242,7 +245,7 @@ def sync(
                 raise fl.ListError(
                     "Could not get the folder list from the Sender yet; it will try again."
                 ) from exc
-        notes = apply(directory, items, config_path, run_cmd, check)
+        notes = apply(directory, items, config_path, run_cmd, edit)
     except fl.ListError as exc:
         log(str(exc))
         return False

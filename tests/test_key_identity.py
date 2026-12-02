@@ -175,6 +175,27 @@ def test_backups_are_found_in_the_jobs_folder(tmp_path):
     assert not kp.holds_backups("jobs: [", tmp_path)
 
 
+TWO_JOBS = (
+    "jobs:\n  a:\n    destination: first\n    mode: snapshot\n"
+    "  b:\n    destination: second\n    mode: snapshot\n"
+    "  c:\n    destination: third\n    mode: mirror\n"
+)
+
+
+def test_a_missing_first_folder_does_not_hide_backups_in_the_next(tmp_path):
+    assert not kp.holds_backups(TWO_JOBS, tmp_path)  # all missing
+    (tmp_path / "second" / "snapshots" / "2026-11-29_020000").mkdir(parents=True)
+    assert kp.holds_backups(TWO_JOBS, tmp_path)
+
+
+def test_a_mirror_job_with_files_counts(tmp_path):
+    (tmp_path / "first").mkdir()  # exists but empty
+    assert not kp.holds_backups(TWO_JOBS, tmp_path)
+    (tmp_path / "third").mkdir()
+    (tmp_path / "third" / "photo.jpg").write_text("x")
+    assert kp.holds_backups(TWO_JOBS, tmp_path)
+
+
 def test_a_new_history_takes_out_the_folder_jobs_and_keeps_other_settings():
     from rbs import folderlist as fl
 

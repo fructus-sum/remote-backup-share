@@ -60,11 +60,18 @@ def log(message: str) -> None:
 # --- waiting entries --------------------------------------------------------------------------
 
 
+def _closed(w: store.Waiting, now: float) -> bool:
+    """A finished pairing only keeps its Keeper's address open for a short time after the
+    finish (`started_until`), long enough for a repeated final call."""
+    return w.state == "done" and now >= w.started_until
+
+
 def live_entries(directory: Path, now: float) -> tuple[list[store.Waiting], list[str]]:
     """The entries whose one-time peer must be live (state "waiting"), and the addresses that
     may reach the pairing port (state "waiting" or "started"). Out-of-date entries are left
-    out here and removed by `expire`."""
-    entries = [w for w in store.load_waiting(directory) if now < w.expires]
+    out here and removed by `expire`. A "done" entry keeps its Keeper's address open, so a Keeper
+    that missed the reply to its final call can repeat it, for a quarter of an hour."""
+    entries = [w for w in store.load_waiting(directory) if now < w.expires and not _closed(w, now)]
     return [w for w in entries if w.state == "waiting"], [w.addr for w in entries]
 
 
@@ -138,8 +145,9 @@ def expire(directory: Path, now: float) -> bool:
     caller must hold `store.locked()` and apply the change to the running Sender."""
     changed = False
     for w in store.load_waiting(directory):
-        if now >= w.expires:
-            rollback_keeper(directory, w.keeper_id)
+        if now >= w.expires or _closed(w, now):
+            if w.state != "done":  # a finished pairing keeps its Keeper
+                rollback_keeper(directory, w.keeper_id)
             store.delete_waiting(w.id, directory)
             changed = True
         elif w.state == "started" and now >= w.started_until:
@@ -188,7 +196,7 @@ def cancel_and_apply(directory: Path, entry_id: str, reload: Callable[[], bool])
     if its pairing had started)."""
     with store.locked(directory):
         found = next((w for w in store.load_waiting(directory) if w.id == entry_id), None)
-        if found is None:
+        if found is None or found.state == "done":
             raise st.StateError("That code is not waiting any more.")
         rollback_keeper(directory, found.keeper_id)
         store.delete_waiting(found.id, directory)
@@ -312,7 +320,9 @@ def drop_key(path: Path) -> None:
     path.with_name(path.name + ".pub").unlink(missing_ok=True)
 
 
-def _entry_for(ctx: Context, body: dict, client: str, wanted_state: str) -> store.Waiting:
+def _entry_for(
+    ctx: Context, body: dict, client: str, wanted_state: str, *also: str
+) -> store.Waiting:
     token = body.get("token")
     if not isinstance(token, str) or not 20 <= len(token) <= 100:
         raise Refused(403, NOT_VALID)
@@ -325,7 +335,9 @@ def _entry_for(ctx: Context, body: dict, client: str, wanted_state: str) -> stor
         raise Refused(403, NOT_VALID)
     if ctx.now() >= found.expires:
         raise Refused(410, RAN_OUT)
-    if found.state != wanted_state:
+    if _closed(found, ctx.now()):
+        raise Refused(403, NOT_VALID)
+    if found.state not in (wanted_state, *also):
         raise Refused(409, "This pairing code is already being used.")
     return found
 
@@ -420,7 +432,9 @@ def take_back(ctx: Context, entry: store.Waiting) -> None:
 
 
 def handle_result(ctx: Context, body: dict, client: str) -> Reply:
-    entry = _entry_for(ctx, body, client, "started")
+    entry = _entry_for(ctx, body, client, "started", "done")
+    if entry.state == "done":  # the Keeper did not get our answer and is asking again
+        return Reply(200, {"ok": True})
     ok = body.get("ok")
     if not isinstance(ok, bool):
         raise Refused(400, "The field 'ok' is not valid.")
@@ -451,7 +465,9 @@ def handle_result(ctx: Context, body: dict, client: str) -> Reply:
         return Reply(200, {"ok": False, "step": problem}, lambda: take_back(ctx, entry))
     keeper.posix = posix
     store.save(keepers, ctx.directory)
-    store.delete_waiting(entry.id, ctx.directory)  # the code is used up
+    entry.state, entry.started_until = "done", ctx.now() + STARTED_WINDOW_SECONDS
+    # the code is used up; kept until it runs out so a repeat gets "ok"
+    store.save_waiting(entry, ctx.directory)
     log(f"pairing {keeper.name!r} is done")
     return Reply(200, {"ok": True}, ctx.reload)
 

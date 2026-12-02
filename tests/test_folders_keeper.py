@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -100,11 +101,21 @@ def test_hidden_names():
 # --- the settings -----------------------------------------------------------------------------
 
 
-def run_apply(tmp_path, config, items, check=lambda text: True):
+def fake_edit(path, change, runner, expect_hash):
+    """Stands in for Backup Controller's editor: refuses when the file is not the one read."""
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expect_hash:
+        raise folders.EditRefused("The settings changed in the meantime. Nothing was changed.")
+    data = yaml.safe_load(raw)
+    change(data)
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
+def run_apply(tmp_path, config, items, edit=fake_edit):
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config, sort_keys=False))
     calls = []
-    notes = folders.apply(tmp_path, items, path, lambda *a, **k: calls.append(a) or 0, check)
+    notes = folders.apply(tmp_path, items, path, lambda *a, **k: calls.append(a) or 0, edit)
     return yaml.safe_load(path.read_text()), notes, path
 
 
@@ -126,7 +137,7 @@ def test_nothing_is_written_when_nothing_changed(tmp_path):
     config, _, path = run_apply(tmp_path, OLD_CONFIG, [IMAGES])
     before = path.stat().st_mtime_ns
     text = path.read_text()
-    again = folders.apply(tmp_path, [IMAGES], path, lambda *a, **k: 0, lambda t: True)
+    again = folders.apply(tmp_path, [IMAGES], path, lambda *a, **k: 0, fake_edit)
     assert again == [] and path.read_text() == text and path.stat().st_mtime_ns == before
 
 
@@ -137,7 +148,7 @@ def test_rules_changed_on_the_screen_are_kept(tmp_path):
     config["jobs"][jid]["mode"] = "snapshot"
     config["jobs"][jid]["exclude"] = ["*.iso"]
     path.write_text(yaml.safe_dump(config, sort_keys=False))
-    folders.apply(tmp_path, [IMAGES, DOCS], path, lambda *a, **k: 0, lambda t: True)
+    folders.apply(tmp_path, [IMAGES, DOCS], path, lambda *a, **k: 0, fake_edit)
     after = yaml.safe_load(path.read_text())
     assert after["jobs"][jid] == config["jobs"][jid]
     assert fl.job_id("encdocs") in after["jobs"]
@@ -147,7 +158,7 @@ def test_a_job_the_owner_removed_is_not_added_again(tmp_path):
     config, _, path = run_apply(tmp_path, OLD_CONFIG, [IMAGES, DOCS])
     del config["jobs"][fl.job_id("encimages")]
     path.write_text(yaml.safe_dump(config, sort_keys=False))
-    folders.apply(tmp_path, [IMAGES, DOCS], path, lambda *a, **k: 0, lambda t: True)
+    folders.apply(tmp_path, [IMAGES, DOCS], path, lambda *a, **k: 0, fake_edit)
     assert set(yaml.safe_load(path.read_text())["jobs"]) == {fl.job_id("encdocs")}
 
 
@@ -156,24 +167,20 @@ def test_a_display_name_the_owner_changed_is_not_reverted(tmp_path):
     jid = fl.job_id("encimages")
     config["jobs"][jid]["display_name"] = "Holiday photos"
     path.write_text(yaml.safe_dump(config, sort_keys=False))
-    folders.apply(
-        tmp_path, [fl.Item("encimages", "pictures")], path, lambda *a, **k: 0, lambda t: True
-    )
+    folders.apply(tmp_path, [fl.Item("encimages", "pictures")], path, lambda *a, **k: 0, fake_edit)
     assert yaml.safe_load(path.read_text())["jobs"][jid]["display_name"] == "Holiday photos"
 
 
 def test_a_display_name_that_is_still_ours_follows_the_folder_name(tmp_path):
     _, _, path = run_apply(tmp_path, OLD_CONFIG, [IMAGES])
-    folders.apply(
-        tmp_path, [fl.Item("encimages", "pictures")], path, lambda *a, **k: 0, lambda t: True
-    )
+    folders.apply(tmp_path, [fl.Item("encimages", "pictures")], path, lambda *a, **k: 0, fake_edit)
     jid = fl.job_id("encimages")
     assert yaml.safe_load(path.read_text())["jobs"][jid]["display_name"] == "pictures"
 
 
 def test_folder_jobs_are_never_removed(tmp_path):
     _, _, path = run_apply(tmp_path, OLD_CONFIG, [IMAGES, DOCS])
-    folders.apply(tmp_path, [DOCS], path, lambda *a, **k: 0, lambda t: True)
+    folders.apply(tmp_path, [DOCS], path, lambda *a, **k: 0, fake_edit)
     assert fl.job_id("encimages") in yaml.safe_load(path.read_text())["jobs"]
 
 
@@ -193,10 +200,36 @@ def test_a_refusal_by_backup_controller_leaves_the_settings_alone(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(OLD_CONFIG))
     before = path.read_text()
+
+    def refuse(path, change, runner, expect_hash):
+        raise folders.EditRefused("not valid")
+
     with pytest.raises(fl.ListError):
-        folders.apply(tmp_path, [IMAGES], path, lambda *a, **k: 0, lambda t: False)
+        folders.apply(tmp_path, [IMAGES], path, lambda *a, **k: 0, refuse)
     assert path.read_text() == before
     assert not (tmp_path / folders.APPLIED).exists()
+
+
+def test_a_change_made_during_a_round_is_kept_and_the_next_round_applies(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(OLD_CONFIG, sort_keys=False))
+
+    def collide(path, change, runner, expect_hash):
+        # the friend saves a setting between our read and our write
+        data = yaml.safe_load(path.read_text())
+        data["host"] = {"display_name": "Friend's choice"}
+        path.write_text(yaml.safe_dump(data, sort_keys=False))
+        fake_edit(path, change, runner, expect_hash)
+
+    with pytest.raises(fl.ListError):
+        folders.apply(tmp_path, [IMAGES], path, lambda *a, **k: 0, collide)
+    kept = yaml.safe_load(path.read_text())
+    assert kept["host"] == {"display_name": "Friend's choice"} and "sender" in kept["jobs"]
+    assert not (tmp_path / folders.APPLIED).exists()  # nothing recorded: it is tried again
+    notes = folders.apply(tmp_path, [IMAGES], path, lambda *a, **k: 0, fake_edit)
+    done = yaml.safe_load(path.read_text())
+    assert any("added" in n for n in notes) and fl.job_id("encimages") in done["jobs"]
+    assert done["host"] == {"display_name": "Friend's choice"}
 
 
 def test_the_first_config_has_the_place_holder_and_is_valid_yaml(state):
@@ -217,14 +250,14 @@ def test_sync_applies_a_good_list_and_ignores_a_bad_one(tmp_path, state, capsys)
     ok = folders.sync(
         tmp_path, state, path,
         ask=lambda s: (good(IMAGES), 100), listing=listing("encimages"),
-        run_cmd=lambda *a, **k: 0, check=lambda t: True,
+        run_cmd=lambda *a, **k: 0, edit=fake_edit,
     )  # fmt: skip
     assert ok and fl.job_id("encimages") in yaml.safe_load(path.read_text())["jobs"]
     before = path.read_text()
     ok = folders.sync(
         tmp_path, state, path,
         ask=lambda s: ({"format": 1, "folders": [{"enc": "..", "name": "x"}]}, 50),
-        listing=listing("encimages"), run_cmd=lambda *a, **k: 0, check=lambda t: True,
+        listing=listing("encimages"), run_cmd=lambda *a, **k: 0, edit=fake_edit,
     )  # fmt: skip
     assert not ok and path.read_text() == before
     assert "not allowed" in capsys.readouterr().out
@@ -238,7 +271,7 @@ def test_sync_uses_the_pairing_seed_only_before_a_list_was_applied(tmp_path, sta
     def down(s):
         raise OSError("no route")
 
-    args = {"listing": listing("encimages"), "run_cmd": lambda *a, **k: 0, "check": lambda t: True}
+    args = {"listing": listing("encimages"), "run_cmd": lambda *a, **k: 0, "edit": fake_edit}
     assert folders.sync(tmp_path, state, path, ask=down, **args)
     assert fl.job_id("encimages") in yaml.safe_load(path.read_text())["jobs"]
     other = tmp_path / "other"

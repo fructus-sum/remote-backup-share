@@ -86,7 +86,9 @@ class Waiting:
 
     Only a hash of the token is kept. `state` is "waiting" (the one-time WireGuard peer is
     live) or "started" (the Keeper has its permanent entry and is running its tests; it must
-    finish before `started_until` or the entry is rolled back). Times are seconds since 1970."""
+    finish before `started_until` or the entry is rolled back) or "done" (pairing finished; kept
+    until `started_until`, a quarter of an hour, only so a repeated final call gets the same
+    answer). Times are seconds since 1970."""
 
     id: str
     name: str

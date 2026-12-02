@@ -9,6 +9,18 @@ ID="rbspit$$"
 # Shared set-up and helpers (the work folder, options, clean-up, pass/fail, Keeper helpers).
 source "$REPO/scripts/integration-lib.sh"
 
+# A finished pairing keeps its Keeper's address open on the pairing port for a quarter of an hour
+# (a repeated final call). This moves time forward by 20 minutes on the Sender and applies it.
+after_grace() {
+  sx python -c '
+import time
+from rbs.sender import pairing, start, store
+net, d = start.settings()
+with store.locked(d):
+    pairing.expire(d, time.time() + 1200)
+    start.reload(d, net)' >/dev/null 2>&1
+}
+
 stop_here() { [ "${STOP_AFTER:-}" = "$1" ] && { echo "(stopped after part $1)"; exit 0; }; return 0; }
 
 # --- set-up -----------------------------------------------------------------------------------
@@ -49,6 +61,8 @@ echo "$PAIR_OUT" | grep -E '^keeper: test' | sed 's/^/      /'
 [ "$(keeper_count)" = 1 ] && [ "$(waiting_entries)" = 0 ] && [ "$(peers)" = 1 ] && [ "$(smbusers)" = 1 ] && [ "$(shares)" = 1 ] && pass "1f. A has its entry, peer, SMB user and share; the code is used up" || fail "1f. A has its entry, peer, SMB user and share; the code is used up"
 [ -n "$(field A ssh_host_key)" ] && [ -n "$(field A names_key)" ] && [ -n "$(field A remote_screen_key)" ] && [ "$(sx sh -c 'ls /appdata/screen | wc -l')" = 1 ] && [ "$(sx stat -c %a /appdata/screen/$(field A id).key)" = 600 ] && pass "1g. A's host key and names key are stored; its remote-screen key pair is kept root-only" || fail "1g. A's host key and names key are stored; its remote-screen key pair is kept root-only"
 [ "$(field A posix)" = False ] && pass "1h. A's links mark (no POSIX links) is stored" || fail "1h. A's links mark is stored"
+[[ "$(sx nft list table inet rbs 2>&1)" == *"tcp dport 7480 accept"* ]] && pass "1i0. A's address stays open on the pairing port for the short window after pairing" || fail "1i0. A's address stays open on the pairing port for the short window after pairing"
+after_grace
 [[ "$(sx nft list table inet rbs 2>&1)" == *"7480"* ]] && fail "1i. the pairing port is closed again" || pass "1i. the pairing port is closed again"
 rbs_files A | grep -q 'pairing-used' && pass "1j. the used code's hash is recorded on A" || fail "1j. the used code's hash is recorded on A"
 rbs_files A | grep -q 'previous' && fail "1k. a first pairing leaves no older copy" || pass "1k. a first pairing leaves no older copy"
@@ -212,6 +226,7 @@ pair T "$CODE_T"
 # --- 8. the pairing port ----------------------------------------------------------------------
 
 echo "== 8. the pairing port is closed after pairing"
+after_grace
 if connects "$(kname A)" 10.254.0.1 7480; then fail "8a. from a paired Keeper (own firewall on), 7480 does not answer"; else pass "8a. from a paired Keeper (own firewall on), 7480 does not answer"; fi
 kx A nft delete table inet rbs >/dev/null 2>&1   # take the Keeper's own rules away: only the Sender's rules remain
 for p in 7480 22 8080 9999; do
@@ -318,6 +333,20 @@ sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar POST /login "passwor
 # the page is checked again every 60 s (POLL_SECONDS in web_status.py), so allow more than that
 page_has_row() { local page; page="$(sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar GET / 2>&1)"; grep -q "Your encryption keys are not the ones K&#x27;s backups were made with\|Your encryption keys are not the ones K's backups were made with" <<<"$page"; }
 if wait_for 90 page_has_row; then pass "11r. the home page row says the keys are not the ones K's backups were made with"; else fail "11r. the home page row says the keys differ"; sx python /tmp/web_client.py http://127.0.0.1:8080 /tmp/jar GET / 2>&1 | sed -n '/<\/style>/,$p' | sed 's/<[^>]*>/ /g' | grep -v '^ *$' | head -12 | cut -c1-300 | sed 's/^/      | /'; fi
+
+# --- 12. the Keeper does not get the Sender's last reply ---------------------------------------
+
+echo "== 12. a lost last reply"
+BEFORE_KEEPERS="$(keeper_count)"; BEFORE_DONE="$(done_entries)"
+CODE_D="$(invite D)"
+pair D "$CODE_D" -e RBS_TEST_DROP_FIRST_RESULT=1
+if [ "$PAIR_RC" = 0 ] && [[ "$PAIR_OUT" == *"Paired."* ]] && [[ "$PAIR_OUT" == *"did not answer; trying again"* ]]; then pass "12a. the first reply is lost, the Keeper asks again and pairing finishes (exit 0)"; else fail "12a. pairing finishes after a lost first reply"; echo "$PAIR_OUT" | tail -10 | sed 's/^/      | /'; fi
+sender_log="$(docker logs "$SENDER" 2>&1)"
+done_lines="$(grep -c "pairing 'D' is done" <<<"$sender_log")"; test_lines="$(grep -c "pairing 'D': the Sender's tests" <<<"$sender_log")"
+[ "$(keeper_count)" = "$((BEFORE_KEEPERS + 1))" ] && [ "$(field D addr)" != "" ] && [ "$done_lines" = 1 ] && [ "$test_lines" = 1 ] && pass "12b. the Sender has the Keeper once and ran its tests once" || { fail "12b. the Sender has the Keeper once and ran its tests once"; note "keepers $(keeper_count), done lines $done_lines, test lines $test_lines"; }
+[ "$(done_entries)" = "$((BEFORE_DONE + 1))" ] && [ "$(waiting_entries)" = 0 ] && pass "12c. the code is used up (kept as done) and cannot start another pairing" || fail "12c. the code is used up"
+pair D "$CODE_D"
+[ "$PAIR_RC" = 2 ] && [ "$(keeper_count)" = "$((BEFORE_KEEPERS + 1))" ] && pass "12d. the used code is still refused on the Keeper" || fail "12d. the used code is still refused"
 
 echo
 echo "TOTAL: $PASSES passed, $FAILS failed"

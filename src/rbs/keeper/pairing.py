@@ -191,12 +191,22 @@ def backup_folders(config_text: str) -> list[str]:
 
 
 def holds_backups(config_text: str, root: Path | None = None) -> bool:
-    """True when any backup job already has a snapshot (or a partly copied first one)."""
+    """True when any backup job's folder holds a backup (a snapshot, a partly copied first
+    one, or a mirror copy; an empty `snapshots` folder is not one). Each job is looked at on its
+    own: a folder that does not exist yet counts as no backups for that job only."""
     try:
         base = root or BACKUPS_ROOT
-        return any(any((base / d / "snapshots").iterdir()) for d in backup_folders(config_text))
-    except (OSError, st.StateError, yaml.YAMLError):
-        return False  # no such job or folder: nothing to protect
+        names = backup_folders(config_text)
+    except (st.StateError, yaml.YAMLError):
+        return False
+    for name in names:
+        try:
+            for entry in (base / name).iterdir():
+                if entry.name != "snapshots" or any(entry.iterdir()):
+                    return True  # a mirror copy, or at least one snapshot (even a partial one)
+        except OSError:
+            continue  # no such folder yet: nothing to protect for this job
+    return False
 
 
 def start_new_history(config_text: str) -> str:
@@ -252,7 +262,31 @@ def post(url: str, payload: dict, timeout: float) -> dict:
             message if isinstance(message, str) else "The Sender refused the request."
         ) from None
     except (OSError, ValueError) as exc:
-        raise Failed("The Sender's pairing service did not answer.") from exc
+        raise Failed(NO_ANSWER) from exc
+
+
+NO_ANSWER = "The Sender's pairing service did not answer."
+RESULT_TRIES = 3
+
+
+def post_result(
+    url: str, payload: dict, post_fn: Callable[[str, dict, float], dict] | None = None
+) -> dict:
+    """Send the final result. When the Sender does not answer (its answer may have been lost,
+    and it accepts a repeat), try again, up to three tries in all. Any other refusal is final."""
+    send = post_fn or post
+    drop = os.environ.get("RBS_TEST_DROP_FIRST_RESULT") == "1"  # tests only: lose the first answer
+    for attempt in range(RESULT_TRIES):
+        try:
+            answer = send(url, payload, 90)
+            if drop and attempt == 0:
+                raise Failed(NO_ANSWER)
+            return answer
+        except Failed as exc:
+            if str(exc) != NO_ANSWER or attempt == RESULT_TRIES - 1:
+                raise
+            log("The Sender did not answer; trying again.")
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 # --- the Keeper's tests -----------------------------------------------------------------------
@@ -402,7 +436,7 @@ class Pairing:
         self.helpers.append(subprocess.Popen(["backupctl", "names-endpoint", "serve"]))
         results, failed = self.tests(state)
         mode = (d / start.MOUNT_MODE).read_text().strip() if (d / start.MOUNT_MODE).exists() else ""
-        answer = post(
+        answer = post_result(
             f"{self.base}/pair/result",
             {
                 "token": code.token,
@@ -411,7 +445,6 @@ class Pairing:
                 "posix": mode == "posix",
                 "results": results,
             },
-            90,
         )
         if failed:
             raise Failed(failed)

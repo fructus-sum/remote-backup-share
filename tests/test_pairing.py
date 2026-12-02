@@ -213,14 +213,55 @@ def test_result_pass_uses_the_code_up(app):
     fake.reloads = 0
     done = pairing.handle_result(fake.ctx, result_body(text), entry.addr)
     assert done.body == {"ok": True} and seen == ["Sam"]
-    assert store.load_waiting(app) == []
+    assert [w.state for w in store.load_waiting(app)] == ["done"]
     assert store.load(app)[0].posix is True
     done.after()
     assert fake.reloads == 1
-    # The code cannot be used again.
+    # The code cannot be used again to start a pairing.
     with pytest.raises(pairing.Refused) as exc:
         pairing.handle_start(fake.ctx, start_body(text), entry.addr)
+    assert exc.value.status == 409
+
+
+def test_a_repeated_result_gets_ok_again_and_changes_nothing(app):
+    seen = []
+    fake = Fake(app, tests=lambda keeper: seen.append(keeper.name))
+    text, entry, reply = started(app, fake)
+    reply.after()
+    first = pairing.handle_result(fake.ctx, result_body(text), entry.addr)
+    first.after()
+    keepers, waiting, reloads = store.load(app), store.load_waiting(app), fake.reloads
+    again = pairing.handle_result(fake.ctx, result_body(text), entry.addr)
+    assert again.status == 200 and again.body == {"ok": True} and again.after is None
+    assert seen == ["Sam"]  # the Sender's tests did not run again
+    assert store.load(app) == keepers and store.load_waiting(app) == waiting
+    assert fake.reloads == reloads
+    with pytest.raises(pairing.Refused):  # another address cannot use it
+        pairing.handle_result(fake.ctx, result_body(text), "10.254.0.9")
+
+
+def test_a_done_entry_keeps_its_address_open_for_a_short_window_only(app):
+    fake = Fake(app)
+    text, entry, reply = started(app, fake)
+    pairing.handle_result(fake.ctx, result_body(text), entry.addr)
+    waiting, addrs = pairing.live_entries(app, T0 + 60)
+    assert waiting == [] and addrs == [entry.addr]
+    assert pairing.expire(app, T0 + 60) is False
+    late = T0 + 10 + pairing.STARTED_WINDOW_SECONDS + 1  # the short window is over
+    assert pairing.live_entries(app, late) == ([], [])
+    fake.at = late
+    with pytest.raises(pairing.Refused) as exc:
+        pairing.handle_result(fake.ctx, result_body(text), entry.addr)
     assert exc.value.status == 403
+    assert pairing.expire(app, late) is True
+    assert store.load_waiting(app) == [] and len(store.load(app)) == 1  # the Keeper stays
+    fake2 = Fake(app)
+    text2, entry2 = invite(app, "Ann")
+    pairing.handle_start(fake2.ctx, start_body(text2, wg_public=key(61)), entry2.addr)
+    pairing.handle_result(fake2.ctx, result_body(text2), entry2.addr)
+    with pytest.raises(st.StateError):  # a finished pairing is not a waiting code to cancel
+        pairing.cancel_and_apply(app, entry2.id, lambda: True)
+    assert len(store.load(app)) == 2
 
 
 def test_result_failure_from_the_keeper_rolls_back(app):

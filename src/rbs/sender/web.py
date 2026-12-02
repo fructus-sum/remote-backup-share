@@ -327,6 +327,11 @@ def skip_page(
     return layout("Files to skip", body, csrf=csrf, notices=notices)
 
 
+def pending(directory) -> list[store.Waiting]:
+    """The pairing codes still to show (a finished pairing is not one of them)."""
+    return [w for w in store.load_waiting(directory) if w.state != "done"]
+
+
 def waiting_card(w: store.Waiting, csrf: str) -> str:
     if w.state == "waiting":
         text = f"Waiting for {w.name} to pair."
@@ -1029,7 +1034,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 done = parse_qs(query).get("done", [""])[0]
                 rows, checked = ctx.monitor.snapshot()
                 page = home_page(
-                    store.load(ctx.directory), store.load_waiting(ctx.directory), rows, checked,
+                    store.load(ctx.directory), pending(ctx.directory), rows, checked,
                     csrf, ctx.home_notices(), done, ctx.links(),
                     kit_saved=bool(web_kit.saved_date(ctx.directory)), silent=ctx.silent(),
                     folders_html=folders_section(*ctx.folders()) if ctx.folders else "",

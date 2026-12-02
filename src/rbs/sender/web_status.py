@@ -23,6 +23,7 @@ from rbs.sender import keyid, pairing, store
 
 HANDSHAKE_MAX_AGE = 180  # seconds; older than this the private connection counts as down
 POLL_SECONDS = 60
+RUNNING_MAX_AGE = 180  # seconds: an older answer does not count as "a backup is running"
 ASK_SECONDS = 5.0
 
 SENDER_JOB = "sender"
@@ -307,6 +308,7 @@ class Monitor:
         self._last_ok: dict[str, float] = {}
         self._first_seen: dict[str, float] = {}
         self._email_done: set[str] = set()
+        self._answered: dict[str, tuple[float, bool]] = {}  # Keeper id -> (time, backup running)
         self._logged: dict[str, float] = {}
         self._saved_at = 0.0
         self._lock = threading.Lock()
@@ -356,6 +358,15 @@ class Monitor:
         with self._lock:
             return dict(self.silent)
 
+    def backups_running(self) -> bool:
+        """True when a Keeper's latest answer (no older than 3 minutes) says a backup is running.
+        A Keeper that has not answered lately does not count."""
+        now = self.now()
+        with self._lock:
+            return any(
+                running and now - at < RUNNING_MAX_AGE for at, running in self._answered.values()
+            )
+
     def trigger(self) -> None:
         """Check again as soon as possible (after an Add or a Remove)."""
         self._wake.set()
@@ -381,6 +392,7 @@ class Monitor:
             status = answers.get(k.id)
             if status is not None:
                 self._last_ok[k.id] = now
+                self._answered[k.id] = (now, bool(status.get("running")))
                 email = status.get("email")
                 if (
                     isinstance(email, dict)
