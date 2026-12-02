@@ -3,6 +3,21 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.15]
+
+### Fixed
+- **The Keeper buttons no longer push the page sideways on a phone.** On a narrow screen they
+  now stack inside the Keeper's box.
+- The empty yellow bar under the remote screen is hidden until it has something to say.
+- The text box for files to skip now shows the whole default list without scrolling.
+
+### Changed
+- Easier to use with a screen reader or the keyboard: every page has one main heading and a
+  "Skip to the content" link, Log out comes after the page content, error and success messages
+  are announced, a field with a problem is marked, and buttons that repeat for each Keeper say
+  which Keeper they are for.
+- Borders of buttons and fields are darker, and buttons are at least 44 pixels tall.
+
 ## [0.1.14]
 
 ### Fixed

@@ -78,12 +78,20 @@ CSS = """
 *{box-sizing:border-box}
 body{font:16px/1.45 system-ui,sans-serif;margin:0;background:#f4f5f7;color:#1c2330}
 main{max-width:42rem;margin:0 auto;padding:1rem}
-h1{font-size:1.4rem;margin:.5rem 0 1rem}h2{font-size:1.1rem;margin:1.5rem 0 .5rem}
+.page{position:relative;max-width:42rem;margin:0 auto}
+.logout{position:absolute;top:1.5rem;right:1rem;margin:0}
+h1{font-size:1.4rem;margin:.5rem 0 1rem;min-height:44px;display:flex;align-items:center;
+padding-right:6.5rem}
+.skip{position:absolute;left:-999rem;top:0;background:#fff;color:#1c2330;padding:.7rem 1rem;
+border:2px solid #1c2330;z-index:10}
+.skip:focus{left:.5rem;top:.5rem}h2{font-size:1.1rem;margin:1.5rem 0 .5rem}
 .card{background:#fff;border:1px solid #d5d9e0;border-radius:.5rem;padding:.8rem 1rem;
 margin:.5rem 0;display:flex;gap:1rem;align-items:center;justify-content:space-between;
 flex-wrap:wrap}
 .card>div{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
-.card>.actions{flex:0 0 auto;display:flex;gap:.5rem;flex-wrap:wrap}
+.card>.actions{flex:0 1 auto;display:flex;gap:.5rem;flex-wrap:wrap;max-width:100%}
+@media(max-width:30rem){.card>.actions{flex:1 1 100%;flex-direction:column}
+.card>.actions>.btn,.card>form,.card>form>button{width:100%}}
 .small{font-size:.85rem;color:#556}
 .ok{border-left:.4rem solid #2e9e4f}.busy{border-left:.4rem solid #2f6fd0}
 .warn{border-left:.4rem solid #d9951a}.bad{border-left:.4rem solid #c8372d}
@@ -92,19 +100,20 @@ flex-wrap:wrap}
 padding:.6rem 1rem;margin:.5rem 0}
 .error{background:#fdeceb;border-color:#e0a09b}
 .good{background:#e8f6ec;border-color:#9bcfab}
-button,.btn{font:inherit;padding:.5rem 1rem;border-radius:.4rem;border:1px solid #8a93a6;
-background:#fff;color:#1c2330;text-decoration:none;cursor:pointer;display:inline-block}
+button,.btn{font:inherit;padding:.5rem 1rem;border-radius:.4rem;border:1px solid #6b778c;
+background:#fff;color:#1c2330;text-decoration:none;cursor:pointer;display:inline-block;
+min-height:44px;line-height:1.5;text-align:center}
 .primary{background:#2f6fd0;border-color:#2f6fd0;color:#fff}
 .danger{background:#c8372d;border-color:#c8372d;color:#fff}
 input[type=text],input[type=password],textarea{font:inherit;width:100%;padding:.5rem;
-border:1px solid #8a93a6;border-radius:.4rem}
+border:1px solid #6b778c;border-radius:.4rem;min-height:44px}
 textarea{font-family:monospace;font-size:.8rem;height:10rem}
+#skip{height:22rem}
 label{display:block;margin:.5rem 0 .25rem}form{margin:0}
-header{display:flex;justify-content:space-between;align-items:center;gap:1rem}
 ol li{margin:.4rem 0}
 pre{background:#fff;border:1px solid #d5d9e0;border-radius:.4rem;padding:.6rem;
 white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
-@media print{header form,.noprint{display:none}body{background:#fff}}
+@media print{.logout,.skip,.noprint{display:none}body{background:#fff}}
 .guide h2{font-size:1.25rem}.guide h3{font-size:1.1rem}
 """
 
@@ -130,6 +139,10 @@ text-decoration:none;cursor:pointer;display:inline-block}
 """
 
 
+INVALID = ' aria-invalid="true" aria-describedby="{}"'
+ROLES = {"error": ' role="alert"', "good": ' role="status"'}
+
+
 def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
@@ -151,7 +164,7 @@ def layout(
     out = ""
     if csrf:
         out = (
-            '<form method="post" action="/logout">'
+            '<form class="logout" method="post" action="/logout">'
             f'<input type="hidden" name="token" value="{esc(csrf)}">'
             "<button>Log out</button></form>"
         )
@@ -159,9 +172,10 @@ def layout(
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"{head}<title>{esc(title)}</title><style>{CSS}</style></head><body><main>"
-        f"<header><h1>{esc(title)}</h1>{out}</header>{banner}{body}"
-        f"<footer>{esc(version_text())}</footer></main></body></html>"
+        f"{head}<title>{esc(title)}</title><style>{CSS}</style></head><body>"
+        '<a class="skip" href="#main">Skip to the content</a><div class="page">'
+        f'<main id="main"><h1>{esc(title)}</h1>{banner}{body}'
+        f"<footer>{esc(version_text())}</footer></main>{out}</div></body></html>"
     )
 
 
@@ -169,7 +183,9 @@ def login_page(
     message: str = "", problems: list[str] | None = None, *, can_try: bool = True
 ) -> str:
     body = "".join(
-        f'<div class="notice error">{esc(m)}</div>' for m in [*(problems or []), message] if m
+        f'<div class="notice error" role="alert">{esc(m)}</div>'
+        for m in [*(problems or []), message]
+        if m
     )
     if can_try:
         body += (
@@ -181,21 +197,31 @@ def login_page(
     return layout("Remote Backup Share", body)
 
 
-def password_page(csrf: str, notices: list[str], message: str = "", *, can_try: bool = True) -> str:
-    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+def password_page(
+    csrf: str, notices: list[str], message: str = "", *, can_try: bool = True, field: str = ""
+) -> str:
+    """`field` is the id of the field the message is about (c, n or m), if there is one."""
+    body = (
+        f'<div id="pw-error" class="notice error" role="alert">{esc(message)}</div>'
+        if message
+        else ""
+    )
+
+    def bad(name: str) -> str:
+        return INVALID.format("pw-error") if message and field == name else ""
+
     if can_try:
         body += (
             '<form method="post" action="/password">'
             '<label for="c">Current password</label>'
             '<input id="c" type="password" name="current" autocomplete="current-password" '
-            'maxlength="500" required autofocus>'
-            '<label for="n">New password</label>'
+            'maxlength="500" required autofocus' + bad("c") + '><label for="n">New password</label>'
             '<input id="n" type="password" name="new" autocomplete="new-password" '
-            'maxlength="500" required>'
-            '<label for="m">New password again</label>'
+            'maxlength="500" required' + bad("n") + '><label for="m">New password again</label>'
             '<input id="m" type="password" name="again" autocomplete="new-password" '
-            'maxlength="500" required>'
-            f'<p class="small">At least {web_auth.MIN_LENGTH} characters. You will be logged '
+            'maxlength="500" required'
+            + bad("m")
+            + f'><p class="small">At least {web_auth.MIN_LENGTH} characters. You will be logged '
             "out everywhere and log in again with the new password.</p>"
             f'<input type="hidden" name="token" value="{esc(csrf)}">'
             '<p><button class="primary">Change password</button> '
@@ -209,7 +235,8 @@ def password_page(csrf: str, notices: list[str], message: str = "", *, can_try: 
 def error_page(message: str, csrf: str | None = None) -> str:
     return layout(
         "Something went wrong",
-        f'<div class="notice error">{esc(message)}</div><p><a class="btn" href="/">Back</a></p>',
+        f'<div class="notice error" role="alert">{esc(message)}</div>'
+        '<p><a class="btn" href="/">Back</a></p>',
         csrf=csrf,
     )
 
@@ -217,17 +244,28 @@ def error_page(message: str, csrf: str | None = None) -> str:
 def keeper_card(k: store.Keeper, row: web_status.Row | None, kit_saved: bool = True) -> str:
     row = row or web_status.Row("Checking this Keeper...", "", "wait")
     detail = f'<div class="small">{esc(row.detail)}</div>' if row.detail else ""
-    buttons = f'<a class="btn" href="/screen/{esc(k.id)}">Remote screen</a>'
+    who = esc(k.name)
+    buttons = (
+        f'<a class="btn" href="/screen/{esc(k.id)}" aria-label="Remote screen for {who}">'
+        "Remote screen</a>"
+    )
     if row.stops > 0:
-        buttons = f'<a class="btn primary" href="/stops/{esc(k.id)}">See the files</a>' + buttons
+        buttons = (
+            f'<a class="btn primary" href="/stops/{esc(k.id)}" '
+            f'aria-label="See the files for {who}">'
+            "See the files</a>" + buttons
+        )
     if row.email_step:
         if kit_saved:
-            buttons = f'<a class="btn primary" href="/email/{esc(k.id)}">Set up email</a>' + buttons
+            buttons = (
+                f'<a class="btn primary" href="/email/{esc(k.id)}" '
+                f'aria-label="Set up email for {who}">Set up email</a>' + buttons
+            )
         else:
             detail += (
                 '<div class="small">Save your recovery kit first. Then you can set up email.</div>'
             )
-    buttons += f'<a class="btn" href="/remove/{esc(k.id)}">Remove</a>'
+    buttons += f'<a class="btn" href="/remove/{esc(k.id)}" aria-label="Remove {who}">Remove</a>'
     listing = ""
     if row.folders:
         listing = (
@@ -298,9 +336,9 @@ def skip_page(
     """The list of files that are never backed up (on every Keeper), and how to change it."""
     body = ""
     if message:
-        body += f'<div class="notice error">{esc(message)}</div>'
+        body += f'<div id="skip-error" class="notice error" role="alert">{esc(message)}</div>'
     if good:
-        body += f'<div class="notice good">{esc(good)}</div>'
+        body += f'<div class="notice good" role="status">{esc(good)}</div>'
     if pending:
         body += (
             '<div class="notice">Waiting to apply&hellip; The new list starts when no Keeper is '
@@ -320,7 +358,8 @@ def skip_page(
         f'<div class="notice">{esc(skip.WARNING)}</div>'
         f'<form method="post" action="/skip">{token}'
         f'<label for="skip">Files to skip (at most {skip.MAX_PATTERNS} lines)</label>'
-        f'<textarea id="skip" name="skip" rows="12" spellcheck="false">{esc(shown)}</textarea>'
+        '<textarea id="skip" name="skip" rows="14" spellcheck="false"'
+        f"{INVALID.format('skip-error') if message else ''}>{esc(shown)}</textarea>"
         '<p><button class="primary" type="submit">Save</button></p></form>'
         f'<form method="post" action="/skip/defaults">{token}'
         '<p><button type="submit">Restore the defaults</button></p></form>'
@@ -346,18 +385,19 @@ def waiting_card(w: store.Waiting, csrf: str) -> str:
         f'<div class="small">{esc(detail)}</div></div>'
         f'<form method="post" action="/cancel/{esc(w.id)}">'
         f'<input type="hidden" name="token" value="{esc(csrf)}">'
-        "<button>Cancel</button></form></div>"
+        f'<button aria-label="Cancel the code for {esc(w.name)}">Cancel</button></form></div>'
     )
 
 
 def setup_page(csrf: str, notices: list[str], keepers: int, nonce: str, message: str = "") -> str:
     """The first-run choice of a Sender that has no encryption keys yet."""
-    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+    body = f'<div class="notice error" role="alert">{esc(message)}</div>' if message else ""
     body += f"<p><strong>{esc(CHOOSE)}</strong></p>"
     warn = ""
     if keepers:
         warn = (
-            f'<div class="notice error">{keepers} Keeper{"s are" if keepers != 1 else " is"} '
+            '<div class="notice error" role="alert">'
+            f"{keepers} Keeper{'s are' if keepers != 1 else ' is'} "
             "already paired with this Sender. If you start fresh, the backups they already hold "
             "cannot be continued. To keep them going, rebuild from your recovery kit instead."
             "</div>"
@@ -408,7 +448,7 @@ def home_page(
 ) -> str:
     body = ""
     if done in DONE:
-        body += f'<div class="notice good">{esc(DONE[done])}</div>'
+        body += f'<div class="notice good" role="status">{esc(DONE[done])}</div>'
     if links > 0:
         body += (
             f'<div class="notice">{links} link{"s" if links != 1 else ""} in your files '
@@ -416,8 +456,7 @@ def home_page(
             "copy links the way they are.</div>"
         )
     for text in silent or []:
-        body += f'<div class="notice error">{esc(text)}</div>'
-    body += "<h2>Your Keepers</h2>"
+        body += f'<div class="notice error" role="alert">{esc(text)}</div>'
     pairing_ids = {w.keeper_id for w in waiting if w.keeper_id}
     shown = [k for k in keepers if k.id not in pairing_ids]
     body += "".join(keeper_card(k, rows.get(k.id), kit_saved) for k in shown)
@@ -446,7 +485,7 @@ def home_page(
 
 
 def add_page(csrf: str, notices: list[str], message: str = "") -> str:
-    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+    body = f'<div class="notice error" role="alert">{esc(message)}</div>' if message else ""
     body += (
         '<form method="post" action="/add"><label for="n">Name of the Keeper</label>'
         '<input id="n" type="text" name="name" maxlength="64" required autofocus>'
@@ -500,7 +539,7 @@ def screen_page(
     k: store.Keeper, csrf: str, notices: list[str], ticket: str, available: bool
 ) -> str:
     if not available:
-        body = f'<div class="notice error">{esc(NO_SCREEN)}</div>'
+        body = f'<div class="notice error" role="alert">{esc(NO_SCREEN)}</div>'
     else:
         body = (
             f"<p>This is the screen of the backup program on <strong>{esc(k.name)}</strong>. "
@@ -520,8 +559,9 @@ def stops_page(
 ) -> str:
     if stops is None:
         body = (
-            '<div class="notice error">The Sender could not read the list of files from this '
-            "Keeper. Try again in a moment.</div>"
+            '<div class="notice error" role="alert">'
+            "The Sender could not read the list of files from this Keeper. "
+            "Try again in a moment.</div>"
         )
     elif not stops:
         body = "<p>This Keeper has no safety stops waiting.</p>"
@@ -558,7 +598,8 @@ def kit_check_page(
     csrf: str, notices: list[str], nonce: str, message: str = "", level: str = ""
 ) -> str:
     """The form to check a kit, with the one plain result. The kit is never put back."""
-    body = f'<div class="notice {level}">{esc(message)}</div>' if message else ""
+    role = ROLES.get(level, "")
+    body = f'<div class="notice {level}"{role}>{esc(message)}</div>' if message else ""
     body += (
         "<p>Check that the recovery kit you saved opens this Sender's backups. This page shows "
         "no secrets and changes nothing. Choose your <code>recovery-kit.txt</code> file, or "
@@ -582,7 +623,7 @@ def kit_check_page(
 
 
 def kit_ask_page(csrf: str, notices: list[str], message: str = "", *, can_try: bool = True) -> str:
-    body = f'<div class="notice error">{esc(message)}</div>' if message else ""
+    body = f'<div class="notice error" role="alert">{esc(message)}</div>' if message else ""
     body += (
         "<p>The recovery kit opens your backups if this NAS is ever lost. Anyone who has it can "
         "read your backed-up files, so keep it private.</p>"
@@ -673,7 +714,10 @@ def kit_page(
             '<p><button class="primary">Print kit with instructions</button></p></form>'
         )
     if saved:
-        body += f'<div class="notice good">You marked the kit as saved on {esc(saved)}.</div>'
+        body += (
+            f'<div class="notice good" role="status">You marked the kit as saved on {esc(saved)}.'
+            "</div>"
+        )
     body += (
         '<form class="noprint" method="post" action="/kit/saved">'
         f'<input type="hidden" name="token" value="{esc(csrf)}">'
@@ -701,14 +745,18 @@ def email_page(
 ) -> str:
     if not kit_saved:
         body = (
-            '<div class="notice error">Save your recovery kit first. Without it your backups '
+            '<div class="notice error" role="alert">'
+            "Save your recovery kit first. Without it your backups "
             "can't be opened if this NAS is lost.</div>"
             '<p><a class="btn primary" href="/kit">Open the recovery kit</a> '
             '<a class="btn" href="/">Back</a></p>'
         )
         return layout(f"Set up email: {k.name}", body, csrf=csrf, notices=notices)
     if row is not None and not row.email_step and row.text != "Checking this Keeper...":
-        body = '<div class="notice good">The email step is finished for this Keeper.</div>'
+        body = (
+            '<div class="notice good" role="status">'
+            "The email step is finished for this Keeper.</div>"
+        )
         body += '<p><a class="btn primary" href="/">Back to your Keepers</a></p>'
         return layout(f"Set up email: {k.name}", body, csrf=csrf, notices=notices)
     body = (
@@ -730,7 +778,7 @@ def email_page(
     if available:
         body += web_screen.screen_block(k.id, ticket)
     else:
-        body += f'<div class="notice error">{esc(NO_SCREEN)}</div>'
+        body += f'<div class="notice error" role="alert">{esc(NO_SCREEN)}</div>'
     body += '<p><a class="btn" href="/">Back to your Keepers</a></p>'
     return layout(f"Set up email: {k.name}", body, csrf=csrf, notices=notices)
 
@@ -1166,23 +1214,24 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if max(len(current), len(new), len(again)) > 500:
                 return self._send(400, error_page("That request was not understood.", csrf))
 
-            def refuse(message: str, status: int = 400) -> None:
-                self._send(status, password_page(csrf, ctx.notices(), message))
+            def refuse(message: str, status: int = 400, field: str = "") -> None:
+                self._send(status, password_page(csrf, ctx.notices(), message, field=field))
 
             if len(new) < web_auth.MIN_LENGTH:
                 return refuse(
-                    f"The new password must have at least {web_auth.MIN_LENGTH} characters."
+                    f"The new password must have at least {web_auth.MIN_LENGTH} characters.",
+                    field="n",
                 )
             if new != again:
-                return refuse("The two new passwords are not the same.")
+                return refuse("The two new passwords are not the same.", field="m")
             if new == current:
-                return refuse("The new password must be different from the current one.")
+                return refuse("The new password must be different from the current one.", field="n")
             result = ctx.auth.change_password(current, new)
             if result.kind == "locked":
                 page = password_page(csrf, ctx.notices(), lock_message(result.until), can_try=False)
                 return self._send(429, page)
             if result.kind != "ok":
-                return refuse("The current password is not right.", 401)
+                return refuse("The current password is not right.", 401, "c")
             self._send(
                 200,
                 login_page(PASSWORD_CHANGED, ctx.problems()),

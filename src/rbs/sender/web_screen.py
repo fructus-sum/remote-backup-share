@@ -394,7 +394,7 @@ REFUSED = "The remote screen could not be opened. Go back and open it again."
 KEY_BAR_STYLE = (
     "<style>#keybar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}"
     "#keybar button{min-width:44px;min-height:44px;padding:.3rem .6rem;font-size:1rem}"
-    "#term{overflow-x:auto}</style>"
+    "#term{overflow-x:auto}#screen-msg:empty{display:none}</style>"
 )
 
 
