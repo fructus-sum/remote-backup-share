@@ -443,7 +443,7 @@ def test_login_page_without_a_password(app, clock):
 
 def test_login_logout_and_cookie_flags(site):
     reply, text = site.go("GET", "/")
-    assert "Log in" in text and "Remove the password" not in text
+    assert "Log in" in text and web.ENV_NOTICE not in text
     reply, _ = site.go("POST", "/login", {"password": "wrong"})
     assert reply.status == 401
     reply, _ = site.go("POST", "/login", {"password": PASSWORD})
@@ -451,12 +451,24 @@ def test_login_logout_and_cookie_flags(site):
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie
     assert "Secure" not in cookie
     _, text = site.go("GET", "/")
-    assert "Your Keepers" in text
-    assert "Remove the password from the container settings and restart. It has been saved." in text
+    assert "<h1>Home</h1>" in text
+    assert web.ENV_NOTICE in text
     assert "3 links in your files are not being backed up" in text
     token = site.token()
     site.go("POST", "/logout", {"token": token})
     assert "Log in" in site.go("GET", "/")[1]
+
+
+def test_home_refresh_can_be_paused_and_the_password_notice_stays_on_home(site):
+    site.go("POST", "/login", {"password": PASSWORD})
+    _, home = site.go("GET", "/")
+    assert '<meta http-equiv="refresh" content="60">' in home
+    assert 'href="/?pause=1">Pause updates</a>' in home
+    _, paused = site.go("GET", "/?pause=1")
+    assert 'http-equiv="refresh"' not in paused
+    assert 'href="/">Updates paused. Turn them back on</a>' in paused
+    for path in ("/add", "/kit", "/skip", "/password", "/restore-help"):
+        assert web.ENV_NOTICE not in site.go("GET", path)[1]
 
 
 def test_secure_flag_only_behind_https_proxy(site):
@@ -504,10 +516,10 @@ def test_big_or_odd_bodies_are_refused(site):
 
 def test_add_shows_the_code_once_and_cancel_removes_it(site):
     log_in(site)
-    token = site.token("/add")
+    token = site.token("/keepers/add")
     reply, text = site.go("POST", "/add", {"name": "Sam <b>&", "token": token})
     assert reply.status == 200
-    code = re.search(r'<textarea id="code" readonly>([^<]+)</textarea>', text)[1]
+    code = re.search(r"<pre>(RBS1-[A-Za-z0-9_-]+)</pre>", text)[1]
     assert code.startswith("RBS1-")
     assert "RBS_PAIRING_CODE" in text and "Copy" in text
     assert "<b>" not in text and "Sam &lt;b&gt;&amp;" in text
@@ -526,7 +538,7 @@ def test_add_shows_the_code_once_and_cancel_removes_it(site):
 
 def test_add_with_a_used_name_or_no_endpoint_gives_plain_errors(site):
     log_in(site)
-    token = site.token("/add")
+    token = site.token("/keepers/add")
     site.go("POST", "/add", {"name": "Sam", "token": token})
     reply, text = site.go("POST", "/add", {"name": "Sam", "token": token})
     assert reply.status == 400 and "already exists or has a code waiting" in text
@@ -542,10 +554,14 @@ def test_remove_asks_first_then_removes(site):
         genkey=lambda: key(30), pubkey=lambda p: key(31), genpsk=lambda: key(32),
     )  # fmt: skip
     _, home = site.go("GET", "/")
-    assert "Pat &lt;i&gt;" in home and "<i>" not in home and f"/remove/{keeper.id}" in home
+    assert f'href="/keeper/{keeper.id}">Pat &lt;i&gt;</a>' in home and "<i>" not in home
+    assert f"/remove/{keeper.id}" not in home
+    _, detail = site.go("GET", f"/keeper/{keeper.id}")
+    assert f'href="/remove/{keeper.id}">Remove this Keeper</a>' in detail
     _, text = site.go("GET", f"/remove/{keeper.id}")
     assert (
-        "Backups to this Keeper stop" in text and "can't connect again without a new code" in text
+        "Backups to this Keeper stop" in text
+        and "can&#x27;t connect again without a new code" in text
     )
     assert len(store.load(site.ctx.directory)) == 1  # a GET removes nothing
     token = site.token()
@@ -566,9 +582,10 @@ def test_web_port_is_open_off_the_tunnel_only():
 def test_change_password_page(site):
     log_in(site)
     _, home = site.go("GET", "/")
-    assert 'href="/password"' in home and "Change password" in home
-    token = site.token("/password")
-    assert 'name="current"' in site.go("GET", "/password")[1]
+    assert 'href="/account"' in home and "Account" in home
+    assert "Change password" in site.go("GET", "/account")[1]
+    token = site.token("/account")
+    assert 'name="current"' in site.go("GET", "/account")[1]
 
     def change(current, new, again):
         return site.go(
@@ -597,14 +614,8 @@ def test_change_password_page(site):
 
 def test_change_password_wrong_current_locks_after_five(site):
     log_in(site)
-    token = site.token("/password")
+    token = site.token("/account")
     form = {"token": token, "current": "wrong", "new": "new password here",
             "again": "new password here"}  # fmt: skip
     statuses = [site.go("POST", "/password", form)[0].status for _ in range(5)]
     assert statuses == [401, 401, 401, 401, 429]
-
-
-def test_the_skip_page_names_the_keepers_it_waits_for():
-    page = web.skip_page(["*.tmp"], True, "tok", [], waiting_for=["Sam <b>"])
-    assert "Waiting for the backup on Sam &lt;b&gt; to finish." in page
-    assert "Waiting for the backup" not in web.skip_page(["*.tmp"], False, "tok", [])

@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""Check my recovery kit: a kit against this Sender's current keys, with no secret shown."""
+"""Test my kit: a kit against this Sender's current keys, with no secret shown."""
 
 import json
 import threading
@@ -179,10 +179,10 @@ def post(site, text, **extra):
     return site.go("POST", "/kit/check", {"token": site.token(), "kit": text, **extra})
 
 
-def test_the_home_page_links_to_the_check(site):
+def test_recovery_links_to_the_check(site):
     log_in(site)
-    _, text = site.go("GET", "/")
-    assert 'href="/kit/check"' in text and "Check my recovery kit" in text
+    _, text = site.go("GET", "/recovery")
+    assert 'href="/kit/check"' in text and "Test my kit" in text
     reply, text = site.go("GET", "/kit/check")
     assert reply.status == 200 and 'action="/kit/check"' in text
 

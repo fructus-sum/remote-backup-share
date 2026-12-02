@@ -174,6 +174,31 @@ def test_the_folders_section_says_what_is_and_is_not_backed_up(tmp_path):
     assert "More, Settings" in html and "can see these folder names" in html
 
 
+def test_folder_rows_show_status_and_known_copy_time(tmp_path):
+    enc, data = make_view(tmp_path, ["images", "docs", "music"])
+    f = folders.Folders(tmp_path)
+    f.refresh(decrypt, enc, data, "d1")
+    row = describe(
+        [
+            job("f-aaaaaaaaaa", "images", last_success="1970-01-01T00:00:01Z"),
+            job(
+                "f-bbbbbbbbbb",
+                "docs",
+                "blocked",
+                last_success="1970-01-01T00:00:02Z",
+                open_safety_stops=1,
+            ),
+        ]
+    )
+    assert row.stops == 1 and row.last_copy == 2
+    page = web.folders_section(*f.snapshot(), rows=(("Keeper", row),))
+    assert page.count('class="card"') == 3
+    for label in ("Needs you", "Backed up", "Waiting"):
+        assert label in page
+    for copy in (1, 2):
+        assert f"Last copy {web_status.clock(copy)}." in page
+
+
 def test_an_empty_data_folder_and_a_renamed_one_are_explained(tmp_path):
     enc, data = make_view(tmp_path, [])
     f = folders.Folders(tmp_path)

@@ -26,8 +26,6 @@ _HEX = re.compile(r"^[0-9a-f]{64}$")
 
 INSTRUCTIONS_HEADING = "RESTORE INSTRUCTIONS"
 
-NOTICE = "Save your recovery kit. Without it your backups can't be opened if this NAS is lost."
-
 
 @dataclass
 class Kit:

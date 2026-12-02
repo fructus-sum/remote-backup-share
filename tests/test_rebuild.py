@@ -269,8 +269,8 @@ def first_run(app, clock, auth):
 def test_the_page_offers_the_choice_and_no_add_a_keeper(first_run):
     log_in(first_run)
     _, text = first_run.go("GET", "/")
-    assert "Choose how to set up this Sender first." in text
-    assert "Start fresh" in text and "Rebuild from your recovery kit" in text
+    assert "Is this your first time setting up Remote Backup Share?" in text
+    assert "Yes, this is a new setup" in text and "No, I am replacing a lost Sender" in text
     assert "Add a Keeper" not in text and 'href="/add"' not in text
 
 
@@ -311,13 +311,13 @@ def test_a_rebuild_from_the_page_and_the_message_after_it(first_run):
     assert "Add a Keeper" in text
 
 
-def test_a_refused_kit_shows_the_plain_message_and_the_choice_again(first_run):
+def test_a_refused_kit_shows_the_plain_message_on_the_rebuild_form(first_run):
     first_run.state["error"] = rebuild.WRONG_PASSWORD
     log_in(first_run)
     token = first_run.token()
     reply, text = first_run.go("POST", "/setup/rebuild", {"token": token, "kit": "x"})
     assert reply.status == 400 and rebuild.WRONG_PASSWORD in text
-    assert "Choose how to set up this Sender first." in text
+    assert 'action="/setup/rebuild"' in text
 
 
 def test_an_empty_kit_asks_for_one(first_run):
@@ -341,7 +341,7 @@ def test_a_large_kit_is_read_but_a_huge_body_is_not(first_run):
 def test_a_set_up_sender_never_shows_the_choice(site):
     log_in(site)
     _, text = site.go("GET", "/")
-    assert "Add a Keeper" in text and "Choose how to set up" not in text
+    assert "Add a Keeper" in text and "Is this your first time setting up" not in text
     reply, _ = site.go("POST", "/setup/fresh", {"token": site.token()})
     assert reply.status == 303  # nothing happens: the default does nothing
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rbs"
-version = "0.1.15"
+version = "0.1.17"
 description = "Remote Backup Share: the Keeper and Sender container programs."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }

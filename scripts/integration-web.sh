@@ -50,7 +50,7 @@ poll_gone() { # seconds text: poll the home page until it no longer shows the te
 }
 has() { [[ "$W_BODY" == *"$1"* ]]; }
 login() { web POST /login "password=$1"; }
-code_from_page() { printf '%s\n' "$W_BODY" | sed -n 's/.*<textarea id="code" readonly>\([^<]*\)<\/textarea>.*/\1/p' | head -1; }
+code_from_page() { printf '%s\n' "$W_BODY" | sed -n 's/.*<pre>\([^<]*\)<\/pre>.*/\1/p' | head -1; }
 page_has_soon() { # seconds text: poll the home page until it shows the text
   local n="$1" text="$2"
   for _ in $(seq "$n"); do web GET /; has "$text" && return 0; sleep 2; done
@@ -83,7 +83,7 @@ echo "== 1. password and lock-out"
 web GET /
 [ "$W_STATUS" = 200 ] && has "SENDER_PASSWORD" && has "No password has been set yet" && ! has 'name="password"' && pass "1a. with no password set, the login page says how to set one" || fail "1a. the login page without a password"
 web POST /login password=whatever
-[ "$W_STATUS" = 200 ] && ! has "Your Keepers" && pass "1b. nobody gets in without a password" || fail "1b. nobody gets in without a password"
+[ "$W_STATUS" = 200 ] && ! has '<h1>Home</h1>' && pass "1b. nobody gets in without a password" || fail "1b. nobody gets in without a password"
 
 start_sender -e "SENDER_PASSWORD=short"
 web GET /
@@ -106,27 +106,27 @@ sleep $((LOCK + 2))
 login "$PW1"
 [ "$W_STATUS" = 303 ] && [ -s "$JAR" ] && [[ "$W_COOKIE" == *HttpOnly* ]] && [[ "$W_COOKIE" == *SameSite=Strict* ]] && [[ "$W_COOKIE" != *Secure* ]] && pass "1k. after the lock-out the right password works (HttpOnly, SameSite=Strict cookie)" || fail "1k. after the lock-out the right password works"
 web GET /
-has "Your Keepers" && has "Remove the password from the container settings and restart. It has been saved." && pass "1l. the home page loads, with the 'remove the password' notice" || fail "1l. the home page and the notice"
+has '<h1>Home</h1>' && has "Your password is saved. Now delete SENDER_PASSWORD from the container settings and restart once." && pass "1l. the home page loads, with the 'remove the password' notice" || fail "1l. the home page and the notice"
 sx sh -c 'grep -q . /appdata/web/sessions.json' && ! sx sh -c "grep -q \"$(cut -d= -f2 "$JAR")\" /appdata/web/sessions.json" && pass "1m. only a hash of the session is stored" || fail "1m. only a hash of the session is stored"
 
 # --- 2. forms are protected -------------------------------------------------------------------
 
 echo "== 2. forms are protected"
-web POST /add name=NoToken
+web POST /keepers/add name=NoToken
 [ "$W_STATUS" = 403 ] && pass "2a. a POST without the form token is refused" || fail "2a. a POST without the form token is refused"
-web POST /add name=Foreign --token-from /add --header "Origin: http://evil.example"
+web POST /keepers/add name=Foreign --token-from /keepers/add --header "Origin: http://evil.example"
 [ "$W_STATUS" = 403 ] && pass "2b. a POST with a foreign Origin is refused" || fail "2b. a POST with a foreign Origin is refused"
-web POST /add name=Foreign2 --token-from /add --header "Referer: http://evil.example/x"
+web POST /keepers/add name=Foreign2 --token-from /keepers/add --header "Referer: http://evil.example/x"
 [ "$W_STATUS" = 403 ] && pass "2c. a POST with a foreign Referer is refused" || fail "2c. a POST with a foreign Referer is refused"
 [ "$(waiting_entries)" = 0 ] && pass "2d. none of them made a code" || fail "2d. none of them made a code"
 
 # --- 4. cancel a waiting code -----------------------------------------------------------------
 
 echo "== 4. cancel a waiting code"
-web POST /add name=Cancelled --token-from /add
+web POST /keepers/add name=Cancelled --token-from /keepers/add
 CODE_C="$(code_from_page)"
 [[ "$CODE_C" =~ ^RBS1-[A-Za-z0-9_-]+$ ]] && pass "4a. Add shows a pairing code once, with a Copy button" || fail "4a. Add shows a pairing code once"
-has 'id="copy"' && has "RBS_PAIRING_CODE" && has "works once and only for 24 hours" || fail "4a2. the page has the Copy button and the steps"
+has "Copy the message for your friend" && has "RBS_PAIRING_CODE" && has "works once and only for 24 hours" || fail "4a2. the page has the Copy button and the steps"
 web GET /
 has "Waiting for Cancelled to pair." && has "Code runs out" && ! has "$CODE_C" && pass "4b. the home page lists it as waiting, without the code" || fail "4b. the waiting row"
 sx rbs-sender keeper list | grep -q "waiting" && pass "4c. keeper list shows it too" || fail "4c. keeper list shows the waiting code"
@@ -135,8 +135,8 @@ CID="$(printf '%s\n' "$W_BODY" | sed -n 's/.*action="\/cancel\/\([0-9a-f]*\)".*/
 web POST "/cancel/$CID" --token-from /
 [ "$W_STATUS" = 303 ] && [ "$(waiting_entries)" = 0 ] && [ "$(peers)" = 0 ] && pass "4d. Cancel removes the entry and its one-time peer" || fail "4d. Cancel removes the entry and its one-time peer"
 [[ "$(sx nft list table inet rbs 2>&1)" == *"7480"* ]] && fail "4e. the pairing port is closed again" || pass "4e. the pairing port is closed again"
-web POST /add name=Cancelled --token-from /add
-CODE_C2="$(code_from_page)"; web POST /add name=Cancelled --token-from /add
+web POST /keepers/add name=Cancelled --token-from /keepers/add
+CODE_C2="$(code_from_page)"; web POST /keepers/add name=Cancelled --token-from /keepers/add
 has "already exists or has a code waiting" && pass "4f. a used name gives a plain error" || fail "4f. a used name gives a plain error"
 CID="$(sx python -c 'import json,glob;print(json.load(open(glob.glob("/appdata/pairing/*.json")[0]))["id"])')"
 web POST "/cancel/$CID" --token-from /
@@ -144,7 +144,7 @@ web POST "/cancel/$CID" --token-from /
 # --- 3. add through the page, pair a real Keeper ----------------------------------------------
 
 echo "== 3. add through the page, a real Keeper pairs"
-web POST /add name=Alpha --token-from /add
+web POST /keepers/add name=Alpha --token-from /keepers/add
 CODE_A="$(code_from_page)"
 [[ "$CODE_A" =~ ^RBS1-[A-Za-z0-9_-]+$ ]] && pass "3a. a code made on the page" || fail "3a. a code made on the page"
 pair A "$CODE_A"
@@ -191,19 +191,19 @@ MK="$(sx sh -c 'gocryptfs-xray -dumpmasterkey /appdata/gocryptfs.conf < /appdata
 [ "$(tr -d '\n-' < "$WORK/kit/masterkey.txt")" = "$MK" ] && [ "$(cat "$WORK/kit/password.txt")" = "$(sx cat /appdata/gocryptfs.pass)" ] && pass "9e. the kit holds the real master key and password" || fail "9e. the kit holds the real master key and password"
 grep -q -e "$MK" -e "$(cat "$WORK/kit/password.txt")" <<<"$(docker logs "$SENDER" 2>&1)" && fail "9f. the kit is not in the log" || pass "9f. the kit is not in the log"
 web GET /
-has "Save your recovery kit. Without it your backups can" && has "Save your recovery kit first" && ! has 'href="/email/' && pass "9g. before the kit is saved: a top notice, and no Set up email" || fail "9g. the notice and the email gating"
+has "Save your recovery kit" && has "Save your recovery kit first" && has "Set up email for Alpha" && pass "9g. Home puts saving the kit first" || fail "9g. the kit and email tasks"
 web GET "/email/$AID"
 has "Save your recovery kit first" && ! has 'id="term"' && pass "9h. the email page itself waits for the kit" || fail "9h. the email page waits for the kit"
 web POST /kit/saved --token-from /kit
 [ "$W_STATUS" = 303 ] && sx sh -c 'test "$(stat -c %a /appdata/web/kit.json)" = 600 && grep -q saved /appdata/web/kit.json' && pass "9i. 'I've saved it' stores the date (root-only)" || fail "9i. saving stores the date"
 web GET /
-! has "Save your recovery kit. Without it" && pass "9j. the notice is gone after saving" || fail "9j. the notice is gone after saving"
+! has "Save your recovery kit" && pass "9j. the notice is gone after saving" || fail "9j. the notice is gone after saving"
 
 echo "== 9k. the guide and the print view"
 grep -q "^RESTORE INSTRUCTIONS$" "$WORK/kit/kit.txt" && grep -q "Option A" "$WORK/kit/kit.txt" && [ "$(grep -n '^SETTINGS FILE' "$WORK/kit/kit.txt" | cut -d: -f1)" -lt "$(grep -n '^RESTORE INSTRUCTIONS$' "$WORK/kit/kit.txt" | cut -d: -f1)" ] && python3 -c 'import json,sys;json.load(open(sys.argv[1]))' "$WORK/kit/gocryptfs.conf" && pass "9k. the kit file carries the instructions after the settings file, which is still intact" || fail "9k. the kit file carries the instructions"
 rm -f "$JAR"
 web GET /restore-help
-[ "$W_STATUS" = 200 ] && has "Option A" && has "Option C" && ! has "MASTER KEY" && pass "9l. the guide page opens without a login and holds no kit" || fail "9l. the guide page opens without a login"
+[ "$W_STATUS" = 200 ] && has "Restore your files with Docker" && has "Option C" && ! has "MASTER KEY" && pass "9l. the guide page opens without a login and holds no kit" || fail "9l. the guide page opens without a login"
 web GET /
 has 'href="/restore-help"' && pass "9m. the login page links to the guide" || fail "9m. the login page links to the guide"
 web POST /login "password=$PW1"
@@ -214,17 +214,17 @@ web GET /kit/print
 web POST /kit/print "ticket=none" --token-from /kit
 [ "$W_STATUS" = 403 ] && ! has "MASTER KEY" && ! has "$MK" && pass "9p. the print view is refused without the password step" || fail "9p. the print view is refused without the password step"
 web POST /kit "password=$PW1" --token-from /kit
-TICKET="$(printf '%s\n' "$W_BODY" | sed -n 's/.*name="ticket" value="\([^"]*\)".*/\1/p' | head -1)"
+TICKET="$(printf '%s\n' "$W_BODY" | sed -n 's/.*action="\/kit\/print"[^>]*>[^<]*<input[^>]*>[^<]*<input[^>]*name="ticket" value="\([^"]*\)".*/\1/p' | head -1)"
 web POST /kit/print "ticket=$TICKET" --token-from /kit
-[ "$W_STATUS" = 200 ] && has "Keep this safe and away from this NAS" && has "$(tr -d '\n' < "$WORK/kit/masterkey.txt")" && has "Option A" && pass "9q. after the password step the print view shows the master key and the instructions" || fail "9q. the print view after the password step"
+[ "$W_STATUS" = 200 ] && has "Keep this safe and away from this NAS" && has "$(tr -d '\n' < "$WORK/kit/masterkey.txt")" && has "Option A: any computer with Docker" && pass "9q. after the password step the print view shows the master key and the instructions" || fail "9q. the print view after the password step"
 web POST /kit/print "ticket=$TICKET" --token-from /kit
 [ "$W_STATUS" = 403 ] && ! has "$(tr -d '\n' < "$WORK/kit/masterkey.txt")" && pass "9r. the print ticket works once" || fail "9r. the print ticket works once"
 
 # --- 9s. check my recovery kit ------------------------------------------------------------------
 
 echo "== 9s. check my recovery kit"
-web GET /
-has 'href="/kit/check"' && pass "9s. the home page offers Check my recovery kit" || fail "9s. the home page offers the check"
+web GET /recovery
+has 'href="/kit/check"' && has "Test my kit" && pass "9s. Recovery offers Test my kit" || fail "9s. Recovery offers the check"
 web POST /kit/check "kit=$(cat "$WORK/kit/kit.txt")" --token-from /kit/check
 [ "$W_STATUS" = 200 ] && has "Your recovery kit matches this Sender. Keep it safe, away from this NAS." && pass "9t. the kit saved from the page matches" || fail "9t. the kit saved from the page matches"
 web POST /kit/check "kit=$(tr -d '\n' < "$WORK/kit/masterkey.txt")" --token-from /kit/check
@@ -255,7 +255,7 @@ web GET /
 # --- 10. the email step ------------------------------------------------------------------------
 
 echo "== 10. the email step"
-page_has_soon 40 'href="/email/' && pass "10a. after the kit is saved, the row offers Set up email" || fail "10a. the row offers Set up email"
+page_has_soon 40 'href="/email/' && pass "10a. after the kit is saved, Home offers Set up email" || fail "10a. Home offers Set up email"
 web GET "/email/$AID"
 has "Confirm this address" && has "Resume all frozen jobs" && has "Waiting for the owner to confirm the email address" && has 'id="term"' && pass "10b. the email page has the numbered steps and the remote screen" || fail "10b. the email page"
 # The mailbox is set up with BC's mail catcher and Python API, as BC's own container test does.
@@ -290,7 +290,7 @@ m = re.search(r"enter this code: (\d{4}) (\d{4})", msg.get_payload(decode=True).
 print("CONFIRM", type(sc.confirm_address(S, m[1] + m[2])).__name__)
 PY
 grep -q "^CONFIRM Saved" "$WORK/confirm.out" && pass "10c. the address is confirmed (code from BC's mail catcher)" || { fail "10c. the address is confirmed"; cat "$WORK/confirm.out" | tail -5; }
-if page_has_soon 90 "Waiting for you to finish the email step."; then pass "10d. confirmed but still paused: the row says to finish the email step"; else fail "10d. the row says to finish the email step"; fi
+if page_has_soon 90 "Waiting for you to finish the email step."; then pass "10d. confirmed but still paused: Home says to finish the email step"; else fail "10d. Home says to finish the email step"; fi
 out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Resume all frozen jobs" "send:jjjjjjj" "sleep:1" "send:\r" "expect:Clear every freeze" "sleep:1" "send:y" "expect:type 'yes'" "send:yes\r" "expect:cleared" "sleep:2" "send:\r" "sleep:2" close)"
 if [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 5 ] && ! kx A backupctl status 2>&1 | grep -q FROZEN; then pass "10f. Backups > Resume all frozen jobs in the remote screen clears the pause"; else fail "10f. the remote screen clears the pause"; printf '%s\n' "$out" | grep -E '^EXPECT'; fi
 wait_for 180 sh -c "! docker exec $(kname A) pgrep -x rsync"
@@ -310,10 +310,10 @@ for _ in 1 2 3 4; do
   kx A backupctl container run-now >"$WORK/r2.log" 2>&1
 done
 if wait_for 40 sh -c "docker exec $(kname A) backupctl incidents 2>&1 | grep -q ' open '"; then pass "11a. a real safety stop was raised on the Keeper"; else fail "11a. a real safety stop was raised"; head -8 "$WORK/r2.log" | sed 's/^/      | /'; kx A sh -c 'tail -n 4 /var/log/backup-controller/events-current.jsonl | cut -c1-250' | sed 's/^/      | /'; fi
-if page_has_soon 90 "See the files"; then pass "11b. the row says a safety stop needs you, with See the files"; else fail "11b. the row has See the files"; fi
+if page_has_soon 90 "Review the stop"; then pass "11b. Home says a safety stop needs you, with Review the stop"; else fail "11b. Home has Review the stop"; fi
 web GET "/stops/$AID"
 n="$(printf '%s\n' "$W_BODY" | grep -o '<li>files/many/stopfile-[0-9]*-ünï.txt</li>' | wc -l)"
-[ "$W_STATUS" = 200 ] && [ "$n" -ge 100 ] && has "Open the remote screen to look at it and approve or keep the stop." && pass "11c. the page shows the real, decrypted file names ($n of them)" || fail "11c. the page shows the decrypted names ($n)"
+[ "$W_STATUS" = 200 ] && [ "$n" -ge 100 ] && has "The Keeper does not say which of these were deleted." && pass "11c. the page shows the real, decrypted file names ($n of them)" || fail "11c. the page shows the decrypted names ($n)"
 printf '%s\n' "$W_BODY" | grep -q '<li>[A-Za-z0-9_-]\{20,\}' && fail "11d. no encrypted name is shown" || pass "11d. no encrypted name is shown"
 # A stand-in names service with bad paths: a Keeper entry on the Sender's own tunnel address.
 docker cp "$REPO/docker/test/standin_names.py" "$SENDER:/tmp/standin_names.py"
@@ -376,7 +376,7 @@ sleep 4
 out="$(ws "$AID" close)"
 grep -q '^CLOSED in_use' <<<"$out" && pass "12e. a second screen for the same Keeper says it is in use" || { fail "12e. a second screen says it is in use"; printf '%s\n' "$out" | tail -3; }
 wait "$LONG"
-web POST /add name=Beta --token-from /add
+web POST /keepers/add name=Beta --token-from /keepers/add
 CODE_B="$(code_from_page)"
 pair B "$CODE_B"
 run_keeper B
@@ -408,6 +408,8 @@ grep -q "Alpha has not been in touch for" <<<"$(docker logs "$SENDER" 2>&1)" && 
 
 echo "== 6. remove through the page"
 AID="$(field Alpha id)"; ANAMES="$(field Alpha names_key)"; AHOST="$(field Alpha ssh_host_key | cut -d' ' -f2)"; APUB="$(field Alpha public_key)"
+web GET "/keeper/$AID"
+[ "$W_STATUS" = 200 ] && has "href=\"/remove/$AID\">Remove this Keeper" && pass "6a1. the Keeper page offers removal" || fail "6a1. the Keeper page offers removal"
 web GET "/remove/$AID"
 has "Backups to this Keeper stop" && [ "$(keeper_count)" = 1 ] && pass "6a. the confirm page asks first and removes nothing" || fail "6a. the confirm page"
 web POST "/remove/$AID" --token-from "/remove/$AID"
@@ -429,17 +431,17 @@ start_sender          # no SENDER_PASSWORD now
 login "$PW1"
 [ "$W_STATUS" = 429 ] && pass "7a. after a restart the lock-out is still there" || fail "7a. after a restart the lock-out is still there ($W_STATUS)"
 web GET /
-! has "Remove the password from the container settings" && pass "7b. without SENDER_PASSWORD the notice is gone" || fail "7b. the notice is gone"
+! has "Your password is saved." && pass "7b. without SENDER_PASSWORD the notice is gone" || fail "7b. the notice is gone"
 sleep $((LOCK + 2))
 login "$PW1"
 [ "$W_STATUS" = 303 ] && pass "7c. the saved password still works after a restart with no password setting" || fail "7c. the saved password works after a restart"
 cp "$JAR" "$OLDJAR"
 web GET /
-has "Your Keepers" && pass "7d. the session works" || fail "7d. the session works"
+has '<h1>Home</h1>' && pass "7d. the session works" || fail "7d. the session works"
 for i in 1 2; do web POST /login password=wrong; done
 start_sender -e "SENDER_PASSWORD=$PW2"
 web GET /
-has 'name="password"' && ! has "Your Keepers" && pass "7e. a new SENDER_PASSWORD ends the old session" || fail "7e. a new SENDER_PASSWORD ends the old session"
+has 'name="password"' && ! has '<h1>Home</h1>' && pass "7e. a new SENDER_PASSWORD ends the old session" || fail "7e. a new SENDER_PASSWORD ends the old session"
 rm -f "$JAR"; login "$PW1"
 [ "$W_STATUS" = 401 ] && pass "7f. the old password no longer works" || fail "7f. the old password no longer works ($W_STATUS)"
 login "$PW2"
@@ -453,10 +455,10 @@ PW3="third test password"
 start_sender -e "SENDER_PASSWORD=$PW2"
 rm -f "$JAR"; login "$PW2"
 cp "$JAR" "$OLDJAR"
-web POST /password "current=$PW2" "new=$PW3" "again=$PW3" --token-from /password
+web POST /password "current=$PW2" "new=$PW3" "again=$PW3" --token-from /account
 [ "$W_STATUS" = 200 ] && has "Your password has been changed. Log in with the new one." && has 'name="password"' && pass "13a. the password is changed on the page" || fail "13a. the password is changed on the page ($W_STATUS)"
 cp "$OLDJAR" "$JAR"; web GET /
-has 'name="password"' && ! has "Your Keepers" && pass "13b. the old session is refused" || fail "13b. the old session is refused"
+has 'name="password"' && ! has '<h1>Home</h1>' && pass "13b. the old session is refused" || fail "13b. the old session is refused"
 rm -f "$JAR"; login "$PW2"
 [ "$W_STATUS" = 401 ] && pass "13c. the old password is refused" || fail "13c. the old password is refused ($W_STATUS)"
 login "$PW3"
