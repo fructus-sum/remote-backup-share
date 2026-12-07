@@ -6,13 +6,13 @@ For the friend who keeps a copy of someone else's files. You do not need to unde
 
 You keep a locked (encrypted) copy of a friend's files on your NAS or computer, in dated versions. **You can't read the files, and nobody who has your NAS can.** If your friend's NAS is lost, they ask you for a copy.
 
-You need Docker and a few gigabytes of free space (ask your friend how much their files take). The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
+You need Docker and enough free space for your friend’s files and the copies you keep. Ask your friend how much space their files take. The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
 
 ## Installing and pairing
 
 1. Your friend makes a pairing code for you on their Sender and sends it to you. It starts with `RBS1-`. It works once and runs out after 24 hours. Treat it like a password.
 2. Use the Compose example in the [README](../README.md#the-keeper-at-your-friends), or the Unraid template. Put the code in `RBS_PAIRING_CODE`, set your time zone, and map the five folders. Every setting is explained in [Settings](settings.md#the-keeper).
-3. Start the container. It connects, makes new keys, tests everything and says **Paired. Remove the pairing settings and start the container again.** Then it stops. That is normal.
+3. Start the container. It checks the connection and says **Paired. Remove the pairing settings and start the container again.** Then it stops. That is normal.
 4. Remove `RBS_PAIRING_CODE` and start the container again. It now runs normally.
 5. Your friend sets up an email address for alerts on their Sender's page (the "email step"). Until that is done, the Keeper holds its backups. The log says "Backups are on hold: Waiting for the owner to confirm the email address." You do not need to do anything.
 
@@ -20,7 +20,7 @@ If you start the container again with a used code, it says "This pairing code ha
 
 If you start it with no code and it was never paired, it says "This Keeper is not paired yet. Add the pairing code from your friend's Sender to the container settings and start it again."
 
-If pairing does not finish, it says "Pairing did not finish. Nothing was kept on this Keeper. You can start the container again with the same code until it runs out." The log shows which test failed. See [Troubleshooting](troubleshooting.md).
+If the last reply is lost during pairing, the Keeper asks the Sender again on its own. If pairing still does not finish, it says "Pairing did not finish. Nothing was kept on this Keeper. You can start the container again with the same code until it runs out." The log shows which test failed. See [Troubleshooting](troubleshooting.md).
 
 **Keep the folder mapped to `/var/lib/rbs`.** It holds the Keeper's keys from pairing. If it is lost, your friend must make a new code and you must pair again.
 
@@ -28,7 +28,9 @@ If pairing does not finish, it says "Pairing did not finish. Nothing was kept on
 
 If you already hold backups of this friend and their Sender now has other encryption keys (for example they started fresh instead of rebuilding), the Keeper refuses to pair and says: "This Sender's encryption keys are different from the ones the backups here were made with."
 
-You have two choices:
+The check also protects mirror copies and backups in other folders when one folder has no copy yet. Unreadable backup folders or settings are treated as holding backups.
+
+You have two choices.
 
 - Your friend rebuilds their Sender from their recovery kit (see [The Sender](sender.md#rebuilding-a-lost-sender)) and sends you a new code. Your backups then carry on.
 - Or start a new history: add `RBS_START_NEW_HISTORY=1` and pair again. The older backups stay untouched in `/backups` until you remove them, and new backups go to new folders next to them. It says "New backups start fresh in their own folders." Remove `RBS_START_NEW_HISTORY` after pairing, together with the code.
@@ -41,7 +43,7 @@ You have two choices:
 
 ## Where the backups are
 
-In the folder mapped to `/backups`. There is one folder for each of your friend's top folders. Their names look like random letters. Inside each is a `snapshots` folder with one dated folder for each backup, for example `2026-11-27_020000`, and `latest` pointing at the newest. Do not delete or move anything in there by hand: the backups share unchanged files, and the program keeps track of them.
+In the folder mapped to `/backups`. There is one folder for each of your friend's top folders. Their names look like random letters. For the default snapshot backups, each has a `snapshots` folder with one dated folder for each backup, for example `2026-11-27_020000`, and `latest` pointing at the newest. Do not delete or move anything in there by hand: the backups share unchanged files, and the program keeps track of them.
 
 To hand a copy to your friend, see [Getting your files back](restore.md#part-1-for-the-friend-who-keeps-the-copy).
 
@@ -59,7 +61,7 @@ The Keeper sends its alerts (failed backups, safety stops, a monthly report) to 
 
 ## Changing the backup rules
 
-The rules for each folder (when, how many copies, snapshot or mirror, what is left out, safety stop limits) are changed on the backup program's screen. Your friend can open it from their Sender's page (**Remote screen**). You can open it on the Keeper's own terminal:
+The rules for each folder (when, how many copies, snapshot or mirror, what is left out, safety stop limits) are changed on the backup program's screen. Your friend can choose **Open the remote screen** on your Keeper’s page. You can open it on the Keeper's own terminal:
 
 ```
 docker exec -it rbs-keeper backupctl tui
@@ -83,11 +85,15 @@ On the remote screen, changes that could lose backups (keeping fewer copies, cha
 
 The Keeper can only back up the Sender's share folder. Adding a job for any other folder (for example the Keeper's own settings or backups) is refused.
 
-A folder your friend adds later gets its own job automatically (checked every 10 minutes), with the usual rules (every day at 02:00, 7 daily, 4 weekly and 12 monthly copies). If you remove a job yourself, it is not added again. A folder your friend renamed or removed keeps its job and its backups until you remove the job: **More > Settings > (the old name) > Remove this job**. The backups already made stay on disk.
+A folder your friend adds later gets its own job automatically with the [usual backup rules](how-it-works.md#schedule-copies-kept-and-safety-stops). The Keeper checks for folders every 10 minutes and keeps your changes to existing jobs. If you save a change during the check, it can try again at the next check. If you remove a job yourself, it is not added again. A folder your friend renamed or removed keeps its job and its backups until you remove the job: **More > Settings > (the old name) > Remove this job**. The backups already made stay on disk.
+
+## Deleting old backup data
+
+From the remote screen, your friend can schedule deletion of backups from removed jobs, files set aside for safety, and leftovers from mirror backups. This needs a code sent to the confirmed alert address. The Keeper sends a notice right away and waits seven days before deleting the data, so the deletion can be cancelled.
 
 ## Removing a Keeper
 
-- **Your friend removes you:** they choose **Remove** on their Sender's page. Backups stop. The copies already on your disk stay and are never updated. You can stop the container and delete the backups folder yourself.
+- **Your friend removes you:** they follow the [removal steps on your Keeper’s page](sender.md#removing-a-keeper). Backups stop. The copies already on your disk stay and are never updated. You can stop the container and delete the backups folder yourself.
 - **You stop:** stop the container and tell your friend, who then removes the Keeper on their page.
 - To pair again later, your friend makes a new code.
 

@@ -74,6 +74,10 @@ def test_saving_waits_for_the_keeper_then_returns_to_the_editor(site):
     assert response.status == 303 and response.getheader("Location") == "/working"
     response, page = site.go("GET", "/working")
     assert response.status == 200 and '<meta http-equiv="refresh" content="5">' in page
+    assert re.search(r'<h1>Working</h1><a [^>]+href="/working\?pause=1">Pause updates</a>', page)
+    _, paused = site.go("GET", "/working?done=defaults&pause=1")
+    assert 'http-equiv="refresh"' not in paused
+    assert 'href="/working?done=defaults">Updates paused. Turn them back on' in paused
     assert "Waiting for a backup on Sam &lt;b&gt; to finish." in page
     pending.clear()
     response, _ = site.go("GET", "/working")
@@ -153,6 +157,9 @@ def test_public_guide_has_three_steps_copyable_commands_and_a_print_view(site):
         )
     )
     assert page.count('class="ui-copy"') == 5
+    assert re.findall(r'aria-label="(Copy: Command \d+)">Copy</button>', page) == [
+        f"Copy: Command {number}" for number in range(1, 6)
+    ]
     assert "docker run --rm" in page and "cp -a ~/unlocked/. ~/restored/" in page
     assert "<summary>Option B" in page and "<summary>Option C" in page
     assert 'href="/restore-help?print=1"' in page

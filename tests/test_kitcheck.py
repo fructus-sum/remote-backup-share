@@ -2,6 +2,7 @@
 """Test my kit: a kit against this Sender's current keys, with no secret shown."""
 
 import json
+import re
 import threading
 from types import SimpleNamespace
 
@@ -192,6 +193,7 @@ def test_a_good_kit_on_the_page(site, capsys):
     reply, text = post(site, kit())
     assert reply.status == 200 and reply.getheader("Cache-Control") == "no-store"
     assert "Your recovery kit matches this Sender. Keep it safe, away from this NAS." in text
+    assert 'role="status"' in text and 'aria-invalid="true"' not in text
     assert "A recovery kit was checked: it matched." in capsys.readouterr().out
 
 
@@ -206,6 +208,8 @@ def test_a_damaged_kit_on_the_page(site):
     log_in(site)
     reply, text = post(site, "nonsense")
     assert reply.status == 400 and "damaged or incomplete" in text
+    assert re.search(r'<textarea id="k"[^>]*aria-describedby="k-error" aria-invalid="true"', text)
+    assert '<div id="k-error"><div class="ui-message ui-problem" role="alert">' in text
     reply, text = post(site, "  ")
     assert reply.status == 400 and "Choose your recovery kit" in text
 

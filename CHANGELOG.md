@@ -3,6 +3,15 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.18]
+
+### Fixed
+- The Done button on the remote screen no longer covers part of the screen; it now sits just above it.
+- The remote screen leaves keyboard focus where it is when it opens. Press F6 while typing
+  on the remote screen to return to Done.
+- Screen readers can tell the Copy buttons apart and read the recovery kit check error with
+  the field. The pause link now comes first after the heading on pages that update automatically.
+
 ## [0.1.17]
 
 ### Changed

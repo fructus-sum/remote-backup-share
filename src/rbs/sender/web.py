@@ -116,18 +116,20 @@ def login_page(
     message: str = "", problems: list[str] | None = None, *, can_try: bool = True, done: str = ""
 ) -> str:
     messages = "".join(
-        f'<div class="notice error" role="alert">{esc(m)}</div>'
-        for m in [*(problems or []), message]
-        if m
+        f'<div class="notice error" role="alert">{esc(m)}</div>' for m in problems or [] if m
     )
+    if message:
+        messages += f'<div id="login-error" class="notice error" role="alert">{esc(message)}</div>'
     if done == "logout":
         messages += f'<div class="notice good" role="status">{esc(LOGGED_OUT)}</div>'
     body = ""
     if can_try:
+        invalid = ' aria-describedby="login-error" aria-invalid="true"' if message else ""
         body += (
             '<form method="post" action="/login"><label for="p">Password</label>'
             '<input id="p" type="password" name="password" autocomplete="current-password" '
-            'maxlength="500" autofocus><p><button class="primary">Log in</button></p></form>'
+            f'maxlength="500" autofocus{invalid}>'
+            '<p><button class="primary">Log in</button></p></form>'
         )
     body += f'<p class="small">{GUIDE_LINK}</p>'
     return layout("Remote Backup Share", body, messages=messages)
@@ -706,7 +708,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, web_p6.skip_defaults_page(csrf))
             if path == "/working":
                 if ctx.skip_pending():
-                    return self._send(200, web_p6.working_page(csrf, ctx.skip_waiting()))
+                    url = f"/working?{query}" if query else "/working"
+                    return self._send(200, web_p6.working_page(csrf, ctx.skip_waiting(), url=url))
                 done = "defaults" if parse_qs(query).get("done") == ["defaults"] else "saved"
                 return self._send(303, "", location=f"/skip?done={done}")
             if path == "/add":
@@ -820,7 +823,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
                 return self._send(429, page)
             if result.kind != "ok":
-                page = web_p6.kit_ask_page(csrf, "That password is not right.", view=view)
+                page = web_p6.kit_ask_page(
+                    csrf, "That password is not right.", view=view, field_error=True
+                )
                 return self._send(401, page)
             try:
                 kit = ctx.kit(ctx.directory, ctx.now())
@@ -872,7 +877,16 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             towards the login lock-out; but limited per session. Nothing is saved."""
 
             def show(status: int, message: str, level: str) -> None:
-                self._send(status, web_p6.kit_check_page(csrf, self.nonce, message, level))
+                self._send(
+                    status,
+                    web_p6.kit_check_page(
+                        csrf,
+                        self.nonce,
+                        message,
+                        level,
+                        field_error=level == "error" and status != 429,
+                    ),
+                )
 
             text = form.get("kit", "")
             if not text.strip():

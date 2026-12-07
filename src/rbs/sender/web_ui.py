@@ -256,8 +256,8 @@ def page(
         f"<style>{CSS}</style></head><body>"
         '<a class="skip" href="#main">Skip to the content</a>'
         f'<div class="{page_class}">{header(bool(csrf), nav)}'
-        f'<main id="main">{back_link}<h1>{escape(title)}</h1>'
-        f'<div class="messages">{_render(messages)}</div>{_render(body)}{updates}'
+        f'<main id="main">{back_link}<h1>{escape(title)}</h1>{updates}'
+        f'<div class="messages">{_render(messages)}</div>{_render(body)}'
         f"<footer>{escape(banner())}</footer></main>{logout}</div></body></html>"
     )
 
@@ -422,10 +422,12 @@ def copy_box(label, text, *, nonce=None):
         script = (
             f'<script nonce="{escape(nonce)}">'
             "(()=>{const box=document.currentScript.parentElement,"
-            "b=box.querySelector('button'),t=box.querySelector('textarea');let reset;"
+            "b=box.querySelector('button'),t=box.querySelector('textarea'),"
+            "name=b.getAttribute('aria-label');let reset;"
             "b.addEventListener('click',()=>{t.focus();t.select();const done=()=>{"
-            "b.textContent='Copied';clearTimeout(reset);"
-            "reset=setTimeout(()=>{b.textContent='Copy'},3000)};"
+            "b.textContent='Copied';b.setAttribute('aria-label','Copied'+name.slice(4));"
+            "clearTimeout(reset);"
+            "reset=setTimeout(()=>{b.textContent='Copy';b.setAttribute('aria-label',name)},3000)};"
             "const fallback=()=>{if(document.execCommand('copy'))done()};"
             "if(navigator.clipboard&&window.isSecureContext){"
             "navigator.clipboard.writeText(t.value).then(done,fallback)"
@@ -433,7 +435,8 @@ def copy_box(label, text, *, nonce=None):
         )
     return HTML(
         f'<div class="ui-copy"><label>{escape(label)}<textarea readonly>\n{escape(text)}'
-        '</textarea></label><button class="primary" type="button">Copy</button>'
+        f'</textarea></label><button class="primary" type="button" '
+        f'aria-label="Copy: {escape(label)}">Copy</button>'
         f"{script}</div>"
     )
 

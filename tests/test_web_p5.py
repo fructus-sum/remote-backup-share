@@ -7,7 +7,7 @@ from test_web import T0, app, auth, clock, site, status  # noqa: F401 - shared f
 from test_web_access import keeper
 from test_web_part2 import add_keeper, site2  # noqa: F401 - shared fixture
 
-from rbs.sender import web_p5, web_status, web_stops
+from rbs.sender import web_p5, web_screen, web_status, web_stops
 
 
 def test_email_progress_uses_the_latest_polled_status():
@@ -31,6 +31,47 @@ def test_email_progress_uses_the_latest_polled_status():
     row = web_status.unreachable(None, False)
     page = web_p5.email_page(k, row, True, "token", "ticket", True)
     assert 'aria-current="step"' not in page and "finished for this Keeper" not in page
+
+
+def test_remote_screen_controls_stay_in_page_flow():
+    k = keeper()
+    pages = (
+        web_p5.screen_page(k, "token", "ticket", True),
+        web_p5.email_page(k, None, True, "token", "ticket", True),
+    )
+    for page in pages:
+        row, terminal = page.split('<div class="screen-actions">', 1)[1].split(
+            '</div><div id="term"', 1
+        )
+        assert f'href="/keeper/{k.id}">Done, back to ' in row
+        assert "Click the remote screen to type. It closes after 30 minutes without typing." in row
+        exit_help = "To leave the remote screen with the keyboard, press F6."
+        assert exit_help in row
+        assert exit_help in page.split("<summary>Keys</summary>", 1)[1].split("</details>", 1)[0]
+        assert "autofocus" not in terminal.split(">", 1)[0]
+        assert 'id="keybar"' in terminal
+
+    style = web_p5.SCREEN_STYLE
+    assert not re.search(r"position\s*:\s*(fixed|sticky)\b", style)
+    touch_style = style.split("@media(pointer:coarse)", 1)[1]
+    assert re.search(r"#keybar\s*\{\s*display:grid", touch_style)
+    for unit in ("vh", "dvh"):
+        assert f"height:calc(100{unit} - var(--screen-actions-height," in style
+
+
+def test_remote_screen_script_leaves_focus_alone_until_f6():
+    script = web_screen.SCRIPT
+    onopen = script.split("ws.onopen=", 1)[1].split("ws.onmessage=", 1)[0]
+    assert ".focus(" not in onopen
+    assert script.count("term.focus()") == 1
+    assert "if(k==='keyboard'){term.focus();}" in script
+    assert re.search(
+        r"term\.attachCustomKeyEventHandler\(function\(e\)\{\s*"
+        r"if\(e\.type==='keydown'&&e\.key==='F6'\)\{\s*"
+        r"e\.preventDefault\(\);actions\.querySelector\('a'\)\.focus\(\);return false;\}\s*"
+        r"return true;",
+        script,
+    )
 
 
 def test_safety_stop_summary_and_progressive_file_list():
@@ -60,7 +101,8 @@ def test_safety_stop_summary_and_progressive_file_list():
     screen = web_p5.screen_page(k, "token", "ticket", True, review_stop=True)
     assert "Choose Show the files." in screen and "choose Approve." in screen
     assert f'href="{url}">Open it again' in screen
-    assert f'href="/keeper/{k.id}">Done, back to Pat &lt;Keeper&gt;</a>' in screen
+    done = f'href="/keeper/{k.id}">Done, back to Pat &lt;Keeper&gt;</a>'
+    assert screen.index(done) < screen.index('id="term"')
     assert "<summary>Keys</summary>" in screen
     assert screen.index('id="screen-task"') < screen.index('id="term"')
     assert screen.startswith("<!doctype html>") and '<body><a class="skip"' in screen

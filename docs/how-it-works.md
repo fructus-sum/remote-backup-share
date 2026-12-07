@@ -13,7 +13,7 @@ You can have more than one Keeper (for example two friends). Each one is paired 
 
 The two sides talk only through a private WireGuard tunnel. You forward one UDP port on your router to the Sender (51820 unless you change it). The Keeper connects to it. Nothing needs forwarding on your friend's side, and the Keeper publishes no ports.
 
-Inside the tunnel the Sender offers a Keeper only these things: its own read-only file share, the list of your top folders, and nothing else. The Sender can reach only the Keeper's remote screen and its status. See [Security](security.md).
+Inside the tunnel the Sender offers a Keeper only these things: its own read-only file share, the list of your top folders, and a way to pair when a code is active. The Sender can reach only the Keeper's remote screen and its status. See [Security](security.md).
 
 If the tunnel breaks, the Keeper finds its way back by itself. See [When things fail](#what-happens-when-things-fail).
 
@@ -58,7 +58,7 @@ Your friend (or you, on the remote screen) can change these for each folder. See
 | Changed and deleted together | 20% and at least 150 files |
 | Data changed or deleted | 25% of the amount of data |
 
-If you made the changes yourself, approve the stop on the remote screen. If you did not, keep it and look into it first. The Sender's page lists the file names involved under **See the files**. See [The Sender](sender.md#safety-stops).
+If you made the changes yourself, approve the stop on the remote screen. If you did not, keep it and look into it first. The Sender's page lists the file names involved under **Review the stop**. See [The Sender](sender.md#safety-stops).
 
 The first backup of each folder is a full copy, so it takes as long as copying everything once. After that only changes are sent.
 
@@ -72,11 +72,11 @@ The first backup of each folder is a full copy, so it takes as long as copying e
 | The Sender's container is created again (for example after an update) | The Keeper notices at its next folder check (every 10 minutes) and opens the share again |
 | A backup misses because the share cannot be read | It is tried again every 15 minutes. A failed read is never treated as deleted files |
 | A Keeper has not answered for more than 2 days | The Sender's home page says so. Nothing is emailed |
-| The Sender's encryption keys are not the ones a Keeper's backups were made with | The Sender stops sharing with that Keeper, and its row says so, so no second full copy piles up |
+| The Sender's encryption keys are not the ones a Keeper's backups were made with | The Sender stops sharing with that Keeper, and its page says so, so no second full copy piles up |
 | The Keeper's disk is short of space | Copies are skipped and the Sender's page says "The Keeper is short of space, so copies are being skipped." |
 
 See [Troubleshooting](troubleshooting.md) for what to do in each case.
 
 ## The remote screen
 
-Each Keeper has a backup screen (Backup Controller's keyboard screen). The owner can open it from the Sender's web page, in the browser, to approve safety stops, change rules and set up email. It can't delete backups. See [The Sender](sender.md#the-remote-screen).
+Each Keeper has a backup screen (Backup Controller's keyboard screen). The owner can open it from the Sender's web page, in the browser, to approve safety stops, change rules and set up email. See [The Sender](sender.md#the-remote-screen).

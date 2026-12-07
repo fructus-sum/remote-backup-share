@@ -10,6 +10,7 @@ from rbs.sender import web_ui as ui
 NO_SCREEN = "The remote screen is not available in this copy of the Sender."
 KEEPERS = "/keepers"
 EMAIL_STEPS = ("Set up email", "Confirm the address", "Start the backups")
+SCREEN_EXIT = "To leave the remote screen with the keyboard, press F6."
 CHOICE = (
     "Did you make these changes? If yes, approve. If not, keep the stop and look into it first."
 )
@@ -22,25 +23,20 @@ SCREEN_STYLE = """<style>
 #screen-task{border:1px solid var(--hair);border-radius:var(--r-box);
 background:var(--surface);padding:var(--s4)}
 #screen-task h2{margin-top:0}
-.screen-dock{position:fixed;inset:auto 0 0;z-index:2;background:var(--surface);
-border-top:1px solid var(--hair);padding:var(--s2);max-height:60vh;overflow-y:auto}
-.screen-dock .btn{width:100%}
-.screen-tools{max-width:44rem;margin:auto}
+.screen-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);
+padding-block:var(--s2)}
+.screen-actions p{flex:1 1 12rem;margin:0}
 #keybar{display:none}
 #keybar button{min-width:48px;padding:var(--s1);font-size:.85rem;overflow-wrap:anywhere}
-#term{height:max(10rem,calc(100vh - 7rem));height:max(10rem,calc(100dvh - 7rem));
+#term{height:calc(100vh - var(--screen-actions-height, 7rem));
+height:calc(100dvh - var(--screen-actions-height, 7rem));
 background:var(--ink);padding:.3rem;overflow:auto;max-width:100%}
 #screen-msg:empty{display:none}
 #screen-msg:empty + .screen-reopen,#screen-msg:not(:empty) ~ #keybar{display:none}
-main:has(.screen-dock){padding-bottom:6rem}
-html:has(.screen-dock){scroll-padding-bottom:6rem}
 @media(pointer:coarse){
   #keybar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
   gap:var(--s1);margin-top:var(--s1)}
   .desktop-keys{display:none}
-  #term{height:max(10rem,calc(100vh - 16rem));height:max(10rem,calc(100dvh - 16rem))}
-  main:has(.screen-dock){padding-bottom:15rem}
-  html:has(.screen-dock){scroll-padding-bottom:15rem}
 }
 </style>"""
 STOP_STYLE = """<style>
@@ -58,18 +54,19 @@ def _terminal(k: store.Keeper, ticket: str, url: str) -> str:
     )
     return (
         "<noscript><p>Turn on JavaScript to use the remote screen.</p></noscript>"
+        '<div class="screen-actions">'
+        f"{ui.button(f'Done, back to {k.name}', f'/keeper/{k.id}')}"
+        '<p class="small">Click the remote screen to type. It closes after 30 minutes '
+        f"without typing. {SCREEN_EXIT}</p></div>"
         f'<div id="term" role="region" aria-label="Remote screen for {escape(k.name)}" '
         f'data-path="/screen/{escape(k.id)}/ws" data-ticket="{escape(ticket)}" '
         f'data-reasons="{reasons}"></div>'
         '<p id="screen-hint" class="small" hidden>Turn your phone sideways for a bigger screen.</p>'
         '<script src="/static/xterm.js"></script><script src="/static/addon-fit.js"></script>'
         '<script src="/static/screen.js" defer></script>'
-        '<div class="screen-dock"><div class="screen-tools">'
-        f"{ui.button(f'Done, back to {k.name}', f'/keeper/{k.id}')}"
         '<p id="screen-msg" class="notice" role="status"></p>'
         f'<div class="screen-reopen">{ui.button("Open it again", url)}</div>'
         f'<div id="keybar" role="group" aria-label="Keys for the remote screen">{keys}</div>'
-        "</div></div>"
     )
 
 
@@ -83,13 +80,9 @@ def _screen_page(
             "Keys",
             "Use the arrow keys to move, Enter to choose, and Esc to go back. Tab moves "
             "between fields. Page Up and Page Down move through long lists. Press ? for help "
-            "or Ctrl+L to redraw the screen.",
+            f"or Ctrl+L to redraw the screen. {SCREEN_EXIT}",
         )
-        body += (
-            f'<div class="desktop-keys">{keys}</div>'
-            '<p class="small">Click the remote screen to type. It closes after 30 minutes '
-            "without typing.</p>"
-        )
+        body += f'<div class="desktop-keys">{keys}</div>'
         body += _terminal(k, ticket, url)
         head += (
             '<link rel="stylesheet" href="/static/xterm.css">'
@@ -97,10 +90,7 @@ def _screen_page(
         )
     else:
         messages = ui.message("problem", NO_SCREEN)
-        body += (
-            '<div class="screen-dock"><div class="screen-tools">'
-            f"{ui.button(f'Done, back to {k.name}', f'/keeper/{k.id}')}</div></div>"
-        )
+        body += ui.button(f"Done, back to {k.name}", f"/keeper/{k.id}")
     return ui.page(
         title, ui.HTML(body), nav="Keepers", csrf=csrf, messages=messages, head=ui.HTML(head)
     )

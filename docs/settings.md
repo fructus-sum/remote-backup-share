@@ -1,6 +1,6 @@
 # Settings
 
-For anyone setting up the containers. This page lists every setting, folder, port and right of the Sender and the Keeper. The Unraid templates have the same fields.
+For anyone setting up the containers. This page explains the settings, folder mappings, ports and permissions for the Sender and Keeper. The Unraid templates include the fields needed for a typical setup.
 
 Settings are environment variables. A setting marked "first start only" is read once; remove it afterwards.
 
@@ -99,4 +99,4 @@ This switches off Docker's default profile for that container only. If the Sende
 
 ## Checking the version
 
-The first line of each container's log is its version (`docker logs <container name>`). You can also run `docker exec <container name> rbs-sender --version` (`rbs-keeper --version` on the Keeper). The Sender's web page shows it small at the bottom of every page.
+See [Which version is running](updating.md#which-version-is-running).

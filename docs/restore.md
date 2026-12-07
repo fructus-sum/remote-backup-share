@@ -1,16 +1,16 @@
 # Getting your files back from a Keeper
 
-Your friend's Keeper holds a locked (encrypted) copy of your files. Only your **recovery kit** can unlock it. Your friend can't read it, and neither can anyone else.
+Your friend's Keeper holds a locked (encrypted) copy of your files. Use your **recovery kit** to unlock it. Keep the kit private.
 
 This works even if your own NAS is gone. You need two things:
 - **A copy of the locked backup folder** from your friend (part 1).
-- **Your recovery kit:** the file `gocryptfs.conf` plus its password, or the paper master key on its own.
+- **Your recovery kit:** the saved `recovery-kit.txt`, or the paper master key. If you saved `gocryptfs.conf` and its password separately, you can use those too.
 
-Want to carry on backing up with a new Sender, not only get files back? On a new Sender's web page, choose "Rebuild from your recovery kit": the same recovery kit rebuilds the Sender, and your friends' Keepers carry on with the same history.
+To carry on backing up with a replacement Sender, choose **No, I am replacing a lost Sender** on the setup page. Use the full `recovery-kit.txt` to rebuild, then pair your Keepers again.
 
 ## Part 1: for the friend who keeps the copy
 
-1. Open the folder you gave the Keeper for backups. Inside is one folder for each folder you back up (each of your top folders in `/data` is its own backup). The folder names look like random letters (the real name, such as `photos`, is the job's name on the Keeper's screen), so copy the one for the folder the owner asked for.
+1. Open the folder you gave the Keeper for backups. Inside is one folder for each folder you back up (each of the owner’s top folders in `/data` is its own backup). The folder names look like random letters (the real name, such as `photos`, is the job's name on the Keeper's screen), so copy the one for the folder the owner asked for.
 2. Open that job's `snapshots` folder. Each folder in it is one backup, named by date and time, for example `2026-11-27_020000`. The newest is also linked as `latest`.
 3. Copy **only the dated folder you were asked for** to a USB disk, or share it with your friend another way.
    - Don't copy the whole `snapshots` folder. Backups share unchanged files to save space, and a plain copy of all of them can be many times bigger than one.
@@ -27,7 +27,7 @@ You will unlock the copy, then copy your files out into a new folder. Never unlo
    - `locked`: put the dated folder from your friend in here;
    - `kit`: put your recovery kit in here. The easiest is the file `recovery-kit.txt` you saved from the Sender's web page: put it in as it is. Instead of that file you can use `gocryptfs.conf` plus a text file `password.txt` holding your password, or, if you only have the paper master key, a text file `masterkey.txt` holding just the key;
    - `restored`: leave it empty; your files appear here.
-2. Run (one line):
+2. Run this command after replacing the example paths with your own:
 
    ```
    docker run --rm -it --device /dev/fuse --cap-add SYS_ADMIN \

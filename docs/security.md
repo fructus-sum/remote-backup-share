@@ -15,14 +15,14 @@ For anyone who wants to know what is safe, what each side can see and do, and ho
 | --- | --- | --- |
 | **The friend with the Keeper** (or anyone with their NAS) | See how much is backed up and when, file sizes, dates, how many files, the shape of the folders, and the names of your top folders. Stop or delete the Keeper | Read file names or contents (the keys are not on the Keeper). Reach anything on your side except its own read-only share |
 | **A hacked Keeper** | All of the above. Hand back old or missing files when you restore | Write to your Sender (the share is read-only on the Sender's side). Reach other Keepers or your home network |
-| **A hacked Sender** | Use the remote screen on the Keepers to add or change jobs (risky changes need a code that is emailed to the owner's address) and approve safety stops | Delete backups. Lower the number of copies kept, or change the email, without the emailed code. Change the Keeper's size limit. Get a shell on the Keeper |
+| **A hacked Sender** | Use the remote screen on the Keepers to add or change jobs (risky changes need a code that is emailed to the owner's address) and approve safety stops | Schedule deletion of old backup data, lower the number of copies kept or change the email without the emailed code. Change the Keeper's size limit. Get a shell on the Keeper |
 | **Someone on your home network** | Reach the Sender's login page | Get in without the password (five wrong tries lock it for 15 minutes) |
 
 Not covered: a hostile Keeper that hands back old or partial files when you restore. Restore a copy now and then to check your backups (see [Getting your files back](restore.md)).
 
 ## Encryption
 
-Contents and file names are locked with gocryptfs, a well-known open-source encrypted file system (AES-SIV, with encrypted names), using version 2.7.0 or later. The keys never leave the Sender. The Keeper holds only locked data.
+Contents and file names are locked with gocryptfs, a well-known open-source encrypted file system (AES-SIV, with encrypted names), using version 2.7.0 or later. The Sender holds the keys and includes them in the recovery kit. The Keeper holds only locked data.
 
 What the Keeper can still see: file sizes and dates, how many files there are, the shape of the folders, name lengths, and the plain names of the folders directly inside `/data`.
 
@@ -37,7 +37,7 @@ What the Keeper can still see: file sizes and dates, how many files there are, t
 
 ## Checking that the keys are the same
 
-The Sender remembers a short fingerprint of its encryption keys for each Keeper (it reveals nothing about the keys). If the keys are different later, for example after starting fresh instead of rebuilding, the Sender stops sharing with that Keeper, and its row says "Your encryption keys are not the ones ...". This stops a second full copy from piling up. A Keeper also refuses to pair with a Sender whose keys differ from those of the backups it already holds, unless your friend decides to start a new history (see [The Keeper](keeper.md#pairing-with-different-encryption-keys)).
+The Sender remembers a short fingerprint of its encryption keys for each Keeper (it reveals nothing about the keys). If the keys are different later, for example after starting fresh instead of rebuilding, the Sender stops sharing with that Keeper, and its page says "Your encryption keys are not the ones ...". This stops a second full copy from piling up. A Keeper also refuses to pair with a Sender whose keys differ from those of the backups it already holds, unless your friend decides to start a new history (see [The Keeper](keeper.md#pairing-with-different-encryption-keys)).
 
 ## The remote screen's limits
 
@@ -45,7 +45,7 @@ The remote screen is the Keeper's own backup program screen, reached over SSH th
 
 - The login key can do nothing else: it starts that screen only, with no shell, no forwarding of any kind and no environment settings from the login. The Sender checks the Keeper's host key.
 - It needs your web login, and it ends after 30 minutes without typing. Only one screen per Keeper is open at a time.
-- It can't delete backups, and it can't change the Keeper's storage limit.
+- The Keeper sets its own storage limit. See [Deleting old backup data](keeper.md#deleting-old-backup-data) for the deletions the owner can schedule.
 - Changes that could lose backups or move the alert emails need a code that is emailed to the alert address first. Until email is set up, approving a safety stop from the remote screen is refused too.
 - The Keeper can only back up the Sender's share folder. Adding a job for any other folder on the Keeper is refused.
 - Nothing typed or shown on the screen is logged.

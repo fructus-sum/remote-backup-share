@@ -163,7 +163,7 @@ def test_helpers_escape_plain_text_and_attributes():
         ),
         (web_ui.steps([unsafe], 1), 1),
         (web_ui.disclosure(unsafe, unsafe), 2),
-        (web_ui.copy_box(unsafe, unsafe, nonce=unsafe), 3),
+        (web_ui.copy_box(unsafe, unsafe, nonce=unsafe), 4),
         (web_ui.keyhelp([(unsafe, unsafe)]), 2),
         (web_ui.section(unsafe, unsafe, id=unsafe), 3),
         (web_ui.empty(unsafe, unsafe), 2),
@@ -256,7 +256,7 @@ def test_gallery_script(tmp_path):
         "Fields",
         "Steps",
         "Disclosures",
-        "Copy box",
+        "Copy boxes",
         "Key help",
         "Empty state",
         "Back link",
@@ -264,6 +264,8 @@ def test_gallery_script(tmp_path):
     )
     for heading in headings:
         assert f"<h2>{heading}</h2>" in gallery
+    for label in ("Message for Carol", "Recovery instructions"):
+        assert f'aria-label="Copy: {label}">Copy</button>' in gallery
     assert 'This page updates itself every minute. <a href="#refresh-paused">Pause updates</a>' in (
         gallery
     )

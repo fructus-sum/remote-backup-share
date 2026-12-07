@@ -198,17 +198,18 @@ def skip_defaults_page(csrf, draft=None):
     )
 
 
-def working_page(csrf, waiting):
+def working_page(csrf, waiting, *, url):
     return ui.page(
         "Working",
         (
-            paragraph("Waiting to apply your list. This page checks again every 5 seconds."),
+            paragraph("Waiting to apply your list."),
             *(paragraph(f"Waiting for a backup on {name} to finish.") for name in waiting),
         ),
         csrf=csrf,
         nav="Your files",
         back=("Files to skip", "/skip"),
         refresh=5,
+        url=url,
     )
 
 
@@ -249,7 +250,7 @@ def recovery_page(csrf, saved):
 KIT_ACTIONS = {"download": "Download the kit", "print": "Print"}
 
 
-def kit_ask_page(csrf, error="", *, can_try=True, view=""):
+def kit_ask_page(csrf, error="", *, can_try=True, view="", field_error=False):
     submit = KIT_ACTIONS.get(view, "Show the recovery kit")
     password = ui.field(
         "Type your web page password again",
@@ -257,6 +258,7 @@ def kit_ask_page(csrf, error="", *, can_try=True, view=""):
         kind="password",
         autocomplete="current-password",
         maxlength=500,
+        error=error if field_error else None,
     )
     form = ui.HTML(
         '<form method="post" action="/kit">'
@@ -307,7 +309,9 @@ def kit_page(kit, saved, csrf, guide, print_ticket, download_ticket):
     return ui.page("Recovery kit", body, csrf=csrf, nav="Recovery", back=("Recovery", "/recovery"))
 
 
-def kit_check_page(csrf, nonce, message="", level=""):
+def kit_check_page(csrf, nonce, message="", level="", *, field_error=False):
+    invalid = ' aria-describedby="k-error" aria-invalid="true"' if field_error else ""
+    feedback = ui.message("success" if level == "good" else "problem", message) if message else ""
     body = (
         paragraph(
             "Choose your recovery kit file or paste its text. If you only have the paper kit, "
@@ -319,7 +323,7 @@ def kit_check_page(csrf, nonce, message="", level=""):
             '<input id="f" type="file" accept=".txt,text/plain">'
             '<label for="k">Or paste the text of the kit</label>'
             '<textarea id="k" name="kit" spellcheck="false" autocomplete="off" '
-            'maxlength="100000"></textarea>'
+            f'maxlength="100000"{invalid}></textarea>'
             '<p><button class="primary">Test my kit</button></p></form>'
             f'<script nonce="{escape(nonce)}">'
             "var f=document.getElementById('f'),k=document.getElementById('k');"
@@ -334,9 +338,7 @@ def kit_check_page(csrf, nonce, message="", level=""):
         csrf=csrf,
         nav="Recovery",
         back=("Recovery", "/recovery"),
-        messages=ui.message("success" if level == "good" else "problem", message)
-        if message
-        else (),
+        messages=ui.HTML(f'<div id="k-error">{feedback}</div>') if field_error else feedback,
     )
 
 
@@ -378,6 +380,13 @@ def account_page(csrf, message="", *, can_try=True, field=""):
 
 
 def guide_body(guide, nonce, printing):
+    command_number = 0
+
+    def copy_command(text):
+        nonlocal command_number
+        command_number += 1
+        return ui.copy_box(f"Command {command_number}", text, nonce=nonce)
+
     def render(markdown, *, shift=2):
         if printing:
             return ui.HTML(web_guide.to_html(markdown, shift=shift))
@@ -385,7 +394,7 @@ def guide_body(guide, nonce, printing):
             web_guide.to_html(
                 markdown,
                 shift=shift,
-                code_block=lambda text: ui.copy_box("Command", text, nonce=nonce),
+                code_block=copy_command,
             )
         )
 

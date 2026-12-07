@@ -180,8 +180,11 @@ def gallery():
             id="disclosures",
         ),
         ui.section(
-            "Copy box",
-            ui.copy_box("Message for Carol", "Open your Keeper and enter the pairing code."),
+            "Copy boxes",
+            (
+                ui.copy_box("Message for Carol", "Open your Keeper and enter the pairing code."),
+                ui.copy_box("Recovery instructions", "Keep your recovery kit somewhere safe."),
+            ),
             id="copy-box",
         ),
         ui.section(
