@@ -65,7 +65,7 @@ log_has() { # container text [seconds]: wait until the container's log has the t
   done
   return 1
 }
-skipweb() { # get | working | working-defaults | set TEXT | defaults : the "Files to skip" page, through the web page's own login
+skipweb() { # get | working | working-defaults | set TEXT | defaults | folder ID : skip pages through the web login
   sx python - "$@" <<'PY'
 import http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
 base = "http://127.0.0.1:8080"
@@ -91,6 +91,21 @@ elif sys.argv[1] == "working":
     status, page = go("/working")
 elif sys.argv[1] == "working-defaults":
     status, page = go("/working?done=defaults")
+elif sys.argv[1] == "folder":
+    path = "/files/skip/" + sys.argv[2]
+    assert go("/files/skip/images")[0] == 404
+    assert go(path, {"skip": "*.txt"})[0] == 403
+    assert go(path, {"token": token, "skip": "**"})[0] == 400
+    _, refused = go(path, {"token": token, "skip": "!keep.txt"})
+    assert "Lines can&#x27;t start with !" in refused
+    assert "Files to skip for all folders" in go("/files")[1]
+    status, page = go(path)
+    pattern = "rbs-folder-skip-test-*.tmp"
+    saved, feedback = go(path, {"token": token, "skip": pattern})
+    assert saved == 200 and ("Waiting to apply your lists." in feedback or "Saved." in feedback)
+    assert pattern in go(path)[1]
+    assert go(path, {"token": token, "skip": ""})[0] == 200
+    assert pattern not in go(path)[1]
 print(status)
 print(page)
 PY
@@ -268,15 +283,15 @@ sleep 3
 SMBD_BEFORE="$(sx pgrep -o smbd | tr -d '\r')"
 VIEW_BEFORE="$(sx pgrep -o gocryptfs | tr -d '\r')"
 out="$(skipweb set $'*.tmp\nkeep.txt\n# a note\n')"
-[ "${out%%$'\n'*}" = 200 ] && grep -q "Waiting to apply" <<<"$out" && pass "6e. saving a change shows Waiting to apply" || { fail "6e. Waiting to apply is shown"; echo "${out%%$'\n'*}"; }
+[ "${out%%$'\n'*}" = 200 ] && grep -q "Waiting to apply your lists\." <<<"$out" && pass "6e. saving a change shows Waiting to apply" || { fail "6e. Waiting to apply is shown"; echo "${out%%$'\n'*}"; }
 sleep 25
-[ "$(sx pgrep -o gocryptfs | tr -d '\r')" = "$VIEW_BEFORE" ] && [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && out="$(skipweb working)" && grep -q "Waiting to apply" <<<"$out" && pass "6f. while a Keeper has a file open the view is not touched and the page keeps waiting" || fail "6f. a change waits for open files"
+[ "$(sx pgrep -o gocryptfs | tr -d '\r')" = "$VIEW_BEFORE" ] && [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && out="$(skipweb working)" && grep -q "Waiting to apply your lists\." <<<"$out" && pass "6f. while a Keeper has a file open the view is not touched and the page keeps waiting" || fail "6f. a change waits for open files"
 kx A pkill tail
 wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -q 'open again with the new list'" && pass "6g. once the file is closed the Sender opens its view again" || fail "6g. the view is opened again"
 sleep 3
 view_is_new() { [ "$(view_plain "$IMG_ENC")" = "Thumbs.db note.txt photo1.jpg photo2.jpg photo3.jpg" ]; }
 wait_for 30 view_is_new && pass "6h. the control socket works after the remount and the view follows the new list (Thumbs.db back, keep.txt and x.tmp out)" || { fail "6h. the view follows the new list"; note "got: $(view_plain "$IMG_ENC")"; }
-out="$(skipweb working)"; [ "${out%%$'\n'*}" = 200 ] && grep -q "Saved\." <<<"$out" && ! grep -q "Waiting to apply" <<<"$out" && pass "6i. the editor confirms the change was applied" || fail "6i. the editor confirms the change was applied"
+out="$(skipweb working)"; [ "${out%%$'\n'*}" = 200 ] && grep -q "Saved\." <<<"$out" && ! grep -q "Waiting to apply your lists\." <<<"$out" && pass "6i. the editor confirms the change was applied" || fail "6i. the editor confirms the change was applied"
 tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/afterskip && echo a > /data/afterskip/a.txt'
 wait_for 60 sender_listed afterskip && pass "6j. the folder scan works after the remount (a new folder is found)" || fail "6j. the folder scan works after the remount"
 [ "$(sx pgrep -o smbd | tr -d '\r')" != "$SMBD_BEFORE" ] && pass "6k. Samba was started again for the new view" || fail "6k. Samba was started again"
@@ -293,7 +308,7 @@ unhold A
 kx A backupctl run "$IMG_JOB" >"$WORK/run.log" 2>&1
 [ "$(newest_files A "$IMG_ENC")" = "$(sender_view "$IMG_ENC")" ] && pass "6m. the next backup follows the new list" || { fail "6m. the next backup follows the new list"; tail -5 "$WORK/run.log" | sed 's/^/      | /'; }
 out="$(skipweb defaults)"
-[ "${out%%$'\n'*}" = 200 ] && grep -q -e "The defaults are back" -e "Waiting to apply" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6n. Restore the defaults removes the saved list" || fail "6n. Restore the defaults"
+[ "${out%%$'\n'*}" = 200 ] && grep -q -e "The defaults are back" -e "Waiting to apply your lists\." <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6n. Restore the defaults removes the saved list" || fail "6n. Restore the defaults"
 wait_for 90 sh -c "docker logs $SENDER 2>&1 | grep -c 'open again with the new list' | grep -qx 2"; sleep 3
 [ "$(view_plain "$IMG_ENC")" = "$NORMAL" ] && pass "6o. after the defaults are back the view skips Thumbs.db and x.tmp again" || { fail "6o. defaults applied again"; note "got: $(view_plain "$IMG_ENC")"; }
 out="$(skipweb working-defaults)"
@@ -302,6 +317,184 @@ still_up && pass "6o2. the second change did not stop or restart the Sender eith
 wait_for 120 in_sync A "$IMG_ENC" && pass "6p. Keeper A's share recovers a second time" || fail "6p. Keeper A's share recovers a second time"
 out="$(skipweb set $'ok\nbad\x01line\n')"
 [ "${out%%$'\n'*}" = 400 ] && grep -q "Line 2 has a character" <<<"$out" && sx sh -c 'test ! -e /appdata/skip.txt' && pass "6q. a list with a bad character is refused and nothing is saved" || fail "6q. a bad list is refused"
+
+if out="$(skipweb folder "$IMG_JOB")" && [ "${out%%$'\n'*}" = 200 ] &&
+   grep -q '<h1>Files to skip in images</h1>' <<<"$out" &&
+   grep -q 'Shared list (applies to every folder)' <<<"$out" &&
+   grep -q 'Also skip in images (at most 200 lines)' <<<"$out"; then
+  pass "6r. the folder skip page shows the shared list and checks ids, CSRF and bad patterns"
+else
+  fail "6r. the folder skip page"
+fi
+
+# --- 7. folder lists in the real encrypted view -----------------------------------------------
+
+echo "== 7. folder lists"
+if docker run --rm -i "${LIMITS[@]}" "${FOPTS[@]}" --entrypoint python "$SIMG" - <<'PYTEST'
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from rbs import state as st
+from rbs.sender import folders, render, skip, start, web_stops
+
+
+@contextmanager
+def view(app):
+    before = time.monotonic()
+    child = start.mount_view(app, skip.effective(app))
+    mount_ms = (time.monotonic() - before) * 1000
+    try:
+        yield mount_ms
+    finally:
+        subprocess.run(["fusermount3", "-u", render.ENC_DIR], check=True)
+        child.wait(timeout=10)
+
+
+def plain_files():
+    enc = Path(render.ENC_DIR)
+    files = set()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(5)
+        conn.connect(str(web_stops.SOCKET))
+        with conn.makefile("rwb") as stream:
+            for path in enc.rglob("*"):
+                if path.is_file() and not path.name.startswith("gocryptfs."):
+                    request = {"DecryptPath": str(path.relative_to(enc))}
+                    stream.write(json.dumps(request).encode() + b"\n")
+                    stream.flush()
+                    result = json.loads(stream.readline())
+                    assert result["ErrNo"] == 0, result
+                    files.add(result["Result"])
+    return files
+
+
+def check_files(actual, expected, problems, stage):
+    if actual != expected:
+        problems.append(
+            f"{stage}: wrongly skipped {sorted(expected - actual)!r}; "
+            f"wrongly kept {sorted(actual - expected)!r}"
+        )
+
+
+with tempfile.TemporaryDirectory() as work:
+    app = Path(work) / "settings"
+    app.mkdir()
+    data = Path(work) / "data"
+    data.mkdir()
+    render.DATA_DIR = str(data)
+    render.ENC_DIR = str(Path(work) / "view")
+    skip.EXCLUDE_FILE = Path(work) / "exclude.txt"
+    web_stops.SOCKET = Path(work) / "view.sock"
+    start.init_view(app)
+    failures = []
+    for name, sibling in (
+        ("a+b", "aab"), ("a|b", "a"), ("a^b", "ab"), ("s$", "s"),
+        ("q?", "qx"), ("x[1]", "x1"), ("a b", "ab"), ("x#y", "xy"),
+        ("x!y", "xy"), (r"a\b", "ab"), ("end ", "end"), ("Photos", "Photos2"),
+    ):
+        files = {
+            "skip.txt", "deep/skip.txt", "deep/cache/item", "deep/keep.txt",
+            "root.txt", "deep/root.txt", "deep/#skip",
+        }
+        for folder in (name, sibling):
+            for file in files:
+                path = data / folder / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        problems = []
+        supported = name != "q?"
+        if skip.folder_name_supported(name) != supported:
+            problems.append(f"folder name check should return {supported}")
+        sibling_files = {f"{sibling}/{file}" for file in files}
+        folder_files = {f"{name}/{file}" for file in files}
+        expected = sibling_files | {f"{name}/deep/keep.txt", f"{name}/deep/root.txt"}
+        try:
+            if supported:
+                skip.save_folder(app, name, "skip.txt\ncache/\n/root.txt\n\\#skip")
+            else:
+                try:
+                    skip.save_folder(app, name, "skip.txt")
+                except st.StateError as exc:
+                    if str(exc) != skip.UNSUPPORTED_NAME:
+                        problems.append(f"saving failed for the wrong reason: {exc}")
+                else:
+                    problems.append("saving an unsupported folder list succeeded")
+                expected = sibling_files | folder_files
+            with view(app):
+                check_files(plain_files(), expected, problems, "folder list")
+            if name == "Photos" and supported:
+                skip.save(app, name)
+                with view(app):
+                    check_files(plain_files(), sibling_files, problems, "shared list")
+                skip.reset(app)
+                assert skip.load_folders(app)[name], "reset removed the folder list"
+                (data / name).rename(data / "Renamed")
+                assert set(skip.orphan_lists(app).values()) == {name}, "list is not orphaned"
+                assert "/Photos/**/skip.txt" in skip.effective(app), "orphan pattern was lost"
+                (data / "Renamed").rename(data / name)
+                assert skip.orphan_lists(app) == {}, "restored folder still has an orphan list"
+                with view(app):
+                    check_files(plain_files(), expected, problems, "restored folder")
+        except Exception as exc:
+            problems.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            skip.reset(app)
+            (app / skip.FOLDERS_FILE).unlink(missing_ok=True)
+            for folder in (name, sibling, "Renamed"):
+                path = data / folder
+                if path.is_dir():
+                    shutil.rmtree(path)
+        if problems:
+            failures.append(f"{name!r} beside {sibling!r}: " + "\n    ".join(problems))
+        else:
+            print(f"Checked {name!r} and {sibling!r}.")
+
+    if failures:
+        for failure in failures:
+            print(f"Failed {failure}", flush=True)
+        raise SystemExit(1)
+
+    for number in range(5):
+        folder = data / f"timing{number}"
+        folder.mkdir()
+        for index in range(100):
+            (folder / f"keep{index}").touch()
+
+    def timing():
+        with view(app) as mount_ms:
+            with web_stops.Decryptor(web_stops.SOCKET) as dec:
+                scan = folders.scan(render.ENC_DIR, render.DATA_DIR, dec.decrypt)
+            assert len(scan.folders) == 5
+            before = time.monotonic()
+            for _ in range(10):
+                for folder in scan.folders:
+                    with os.scandir(Path(render.ENC_DIR) / folder.enc) as entries:
+                        files = [entry for entry in entries if entry.name != folders.DIRIV]
+                        assert len(files) == 100
+                        for entry in files:
+                            os.stat(entry.path)
+            lookup_ms = (time.monotonic() - before) * 1000 / 10
+        return f"mount {mount_ms:.1f} ms, list and look up 500 files {lookup_ms:.1f} ms"
+
+    skip.save(app, "")
+    print(f"No skip lines: {timing()}.")
+    for number in range(5):
+        skip.save_folder(app, f"timing{number}", "\n".join(f"skip{i}" for i in range(200)))
+    assert len(skip.effective(app)) == 1000
+    print(f"1,000 skip lines: {timing()}.")
+PYTEST
+then
+  pass "7. folder lists skip files only in the intended folders"
+else
+  fail "7. folder lists skip files only in the intended folders"
+fi
 
 echo
 echo "folders: $PASSES passed, $FAILS failed"

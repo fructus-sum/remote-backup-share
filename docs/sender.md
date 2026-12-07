@@ -2,13 +2,13 @@
 
 For the owner of the files. This page covers everything you can do on the Sender's web page.
 
-Open `http://<your machine>:8080` on your home network. It uses plain HTTP, and a Keeper cannot reach it. **Never forward this port on your router.**
+Open `http://<your machine>:8080` on your home network. It uses plain HTTP, and a Keeper cannot reach it. **Never forward this port on your router.** The menu has **Home**, **Keepers**, **Your files**, **Recovery** and **Account**.
 
 ## Password
 
 - **First set:** put `SENDER_PASSWORD` (at least 10 characters) in the Sender's settings and start it. After the first start, remove `SENDER_PASSWORD` and start the container again. The reminder appears under **Needs you** on Home until you restart without the setting.
 - If the password is missing or too short, the login page says so and tells you to use at least 10 characters.
-- **Change it:** open **Account** and choose **Change password**. It asks for the current password and the new one twice (at least 10 characters, and not the same as the old one). Then everyone is logged out. To end only your current session, choose **Log out** in **Account**.
+- **Change it:** open **Account** and enter the current password and the new one twice (at least 10 characters, and not the same as the old one). Choose **Change password**. Then everyone is logged out. To end only your current session, choose **Log out** in **Account**.
 - **Lock-out:** five wrong passwords in a row lock the login for 15 minutes ("Too many wrong passwords. You can try again at ..."). Even the right password is refused during that time. It is kept over restarts.
 - **Sessions:** you are logged out after 2 hours without use, or 12 hours in all.
 - **Forgot it:** set a different `SENDER_PASSWORD` and restart the container. A value that was already used is not applied again, so it must be a new one.
@@ -17,7 +17,7 @@ Open `http://<your machine>:8080` on your home network. It uses plain HTTP, and 
 
 A Sender without keys asks **Is this your first time setting up Remote Backup Share?**
 
-- Choose **Yes, this is a new setup** if you are setting up for the first time. Read the warning, then choose **Create new keys**. The Recovery kit page opens next so you can save the kit.
+- Choose **Yes, this is a new setup** if you are setting up for the first time. Read the warning, then choose **Create new keys**. The recovery kit page opens next and asks for your web password.
 - Choose **No, I am replacing a lost Sender** to use an existing kit. See [Rebuilding a lost Sender](#rebuilding-a-lost-sender).
 
 If Keepers are already paired with this Sender, the page warns that starting fresh means their backups can't be continued.
@@ -28,7 +28,7 @@ Home shows how your backups are doing and when the Sender last checked. Choose *
 
 **Needs you** lists the recovery kit first, then any safety stops, email steps and the first-start password reminder. You can add a Keeper before saving the kit.
 
-## Your Keepers
+## Keepers
 
 A Keeper is a friend's computer that keeps a locked copy of your files. They can't read them. Home shows a badge for each Keeper. When there's a task for that Keeper, look under **Needs you**. Here are the status messages you may see:
 
@@ -48,7 +48,7 @@ A Keeper is a friend's computer that keeps a locked copy of your files. They can
 | Nothing to back up yet. | There is no folder in `/data` yet |
 | This Keeper needs your attention. | Open the remote screen |
 | Waiting for you to set up email. | See [Email step](#email-step) |
-| Waiting for you to finish the email step. | The address is confirmed, but you still have to clear the pause |
+| Waiting for you to finish the email step. | The address is confirmed. An updated Keeper clears its email hold automatically. An older Keeper may still ask you to clear the pause |
 | Can't reach this Keeper since 28 Nov, 14:05. | The Sender can't reach it. Small print: either "The private connection is up, but the Keeper did not answer." or "The private connection is down. Is the Keeper switched on and running?" |
 | Your encryption keys are not the ones (name)'s backups were made with. Restore your settings folder or rebuild from your recovery kit. | See [Troubleshooting](troubleshooting.md) |
 
@@ -61,18 +61,18 @@ If symbolic links in your files are not backed up, Home and **Your files** repor
 ## Adding a Keeper
 
 1. On **Keepers**, choose **Add a Keeper**, type a name you will recognise (up to 64 characters) and choose **Create a code**. The Sender needs `SENDER_ENDPOINT` set to do this.
-2. Use **Copy the message for your friend** and send it privately. It includes the code and the steps your friend needs to follow. Use **Show the code only** to see the code on its own. This is your only chance to copy it. Treat it like a password.
+2. On **Code for** your Keeper, choose **Copy** under **Copy the message for your friend** and send it privately. It includes the code and the steps your friend needs to follow. Use **Show the code only** to see the code on its own. This is your only chance to copy it. Treat it like a password.
 3. Your friend follows the steps in the message (also in [The Keeper](keeper.md#installing-and-pairing)).
-4. The code works once and runs out after 24 hours. Until it is used, it appears on Home and **Keepers** with **Cancel the code**. The row also says when your friend’s Keeper is running its pairing tests.
-5. If the pairing fails, nothing is kept on either side and the same code works again until it runs out.
+4. The code works once and runs out after 24 hours. Until it is used, it appears on Home and **Keepers** with **Cancel the code**. The row also says when your friend’s Keeper is checking the connection.
+5. If your friend sees a pairing error, see [Pairing troubleshooting](troubleshooting.md#pairing-on-the-keeper).
 
 ## Removing a Keeper
 
-Open the Keeper by name and choose **Remove this Keeper**. On the confirmation page, choose **Keep this Keeper** to go back or **Remove this Keeper** to confirm. Backups to that Keeper stop. The copies already on it stay there but can't be updated, and it can't connect again without a new code. Your friend can delete the old copies themselves. You can also remove a Keeper with `rbs-sender keeper remove <Keeper ID>`.
+Open **Keepers** and choose the Keeper by name. **Remove this Keeper** is on that Keeper’s page. On the confirmation page, choose **Keep this Keeper** to go back or **Remove this Keeper** to confirm. Backups to that Keeper stop. The copies already on it stay there but can't be updated, and it can't connect again without a new code. Your friend can delete the old copies themselves. You can also remove a Keeper with `rbs-sender keeper remove <Keeper ID>`.
 
 ## Recovery kit
 
-Open **Recovery** to see whether you have saved the kit and when. The kit opens your backups if this machine is lost. You only need to save it once.
+Open **Recovery** (`/recovery`) to see whether you have saved the kit and when. A bookmark to `/kit` still opens the kit’s password prompt. The kit opens your backups if this machine is lost. You only need to save it once.
 
 - **Download the kit** gives you `recovery-kit.txt`, which includes the restore instructions.
 - **Print** opens a printable copy with the master key in large print and the restore instructions.
@@ -94,34 +94,39 @@ The results:
 
 ## Email step
 
-A new Keeper holds its backups until its email address is set up and confirmed. This stops anyone from setting the first address without you knowing. The alerts go to your address.
+A new Keeper holds its backups until you confirm the alert address. After saving your recovery kit, choose **Set up email for** your Keeper under **Needs you** on Home, or **Set up email** on the Keeper’s page.
 
-After saving your recovery kit, choose **Set up email for** your Keeper under **Needs you** on Home, or **Set up email** on the Keeper’s page. The page shows what to do above the remote screen. The progress list updates when you reload the page:
+**Your friend's Keeper machine keeps the mail password.** Use an app password or a send-only account. Never use your main mailbox password. The Sender leaves the mail password field blank when you return to the form.
 
-1. Press `m` (More), choose **Settings**, then **Email**. Choose **Set up email** and enter the mailbox details for the alerts.
-2. Still under Email, choose **Confirm this address** and type the code that is sent to that mailbox.
-3. Clear the pause: go back to the first screen, press `b` (Backups), choose **Resume all frozen jobs** and confirm. If it asks you to type `yes`, type it.
+1. Enter the mail server, port, user name, mail password and alert address. Choose **STARTTLS** or **SSL**, then choose **Save** and enter your Sender web password again. If you already confirmed an alert address, enter the code sent to the old address to confirm the change.
+2. Send a test email and check that it arrives.
+3. Under **Confirm the address**, ask for a code and enter the code sent to your alert address.
 
-Choose **Done, back to** your Keeper when you finish. It can take a minute for the Sender to show that you’ve finished.
+An updated Keeper lifts its email setup hold and starts a backup cycle by itself once you confirm the address. Any other pauses still apply. It can take a minute for the Sender to show the change.
+
+If the setup page opens the remote screen, or you choose **Use the remote screen instead**, press `m` (More), then choose **Settings**, **Email** and **Set up email**. Enter the mail details, then choose **Confirm this address** under **Email** and enter the emailed code. If an older Keeper asks you to clear the email pause, follow the instructions above its remote screen.
 
 ## The remote screen
 
-**Remote screen** on a Keeper's row opens that Keeper's own backup screen in your browser. Use it to change rules for a folder. If the Keeper has a task under **Needs you**, open the screen from that task.
+On a Keeper's page, choose **Open the remote screen** to use that Keeper's backup controls in your browser. Home also offers **Remote screen** for Keepers with no email or safety-stop task. For those tasks, use **Needs you**. The **What to do** section above the screen gives you the keys and steps for the task you opened.
 
 - It closes after 30 minutes without typing, when you log out, or when the Keeper stops answering. One screen per Keeper can be open at a time.
 - Nothing you type or see is logged.
-- It can't delete backups.
-- Choose **Done, back to** your Keeper to leave. If the screen closes, choose **Open it again** to return to the same task.
-- **On a phone:** the keys stay at the bottom of the screen. Choose **Keyboard** to type an address, a code or a word such as `yes`. Turn your phone sideways if you need more room.
+- Choose **Done, back to** your Keeper above the screen to leave. Using only the keyboard? While you are in the remote screen, press **F6** to leave it and move to the **Done** button (Tab and Esc go to the Keeper's screen, not your browser). If the screen closes, choose **Open it again** to return to the same task.
+- **On a phone:** the keys are below the remote screen. Choose **Keyboard** to type an address, a code or a word such as `yes`. Turn your phone sideways if you need more room.
 - **With a physical keyboard:** open **Keys** to see how to move around, pick an option or redraw the screen.
 
-The remote screen changes the backup rules for a folder: **More > Settings > (the folder's name)**. There you can change the name, schedule, how many copies are kept, snapshot or mirror, and what is left out. Changes that could lose backups need a code that is emailed to your address first.
+To approve a stop on the remote screen, press `s` and choose the stop. Choose **Show the files** to review them, then go back and choose **Approve**. An updated Keeper asks for the code it emails to your alert address.
+
+To change a folder’s backup rules, press `m` to open **More**, choose **Settings**, then choose the folder name. See [Changing the backup rules](keeper.md#changing-the-backup-rules).
 
 ## Safety stops
 
-When a backup stops for safety, choose **Review the stop** under **Needs you** on Home or on the Keeper’s page. The page shows the folder, the time it stopped, and the counts of changed, deleted and new files. It shows the first 20 file names, with **Show all** for the rest of the names the Sender can show. The Sender can show up to 500 names. The page says if there are more. The Keeper does not say which of the names were deleted. A name the Sender could not read appears as “(a file name that could not be read)”.
+When a backup stops for safety, choose **Review the stop** under **Needs you** on Home or on the Keeper’s page. The page shows the folder, the time it stopped, and the counts of changed, deleted and new files. Open **Deleted**, **Changed** or **New** to see the file names in each group. The page says if the list is cut short. Older stops may show a single list without saying which files were deleted. A spot check lists files that differ from their backup copies. A name the Sender could not read appears as “(a file name that could not be read)”.
 
-If you made the changes, choose **Open the remote screen**, press `s`, and choose the stop. Choose **Show the files** to review them, then go back and choose **Approve**. If you did not make the changes, leave the stop in place and look into it first.
+If you made the changes, choose **Email me a code** under **Approve these changes**. Enter the code sent to your confirmed alert address and choose **Approve**. Each stop needs its own code. If you did not make the changes, leave the stop in place and look into it first.
+
+The code stops someone who can use your Sender's web page but has no access to your mailbox from approving a stop. If the web page does not offer approval for your Keeper, use [the remote screen](#the-remote-screen).
 
 **Safety stop limits:** each folder can use its own limits, or the usual ones. Open the remote screen and choose **More > Settings > (the folder's name) > Safety stop limits**.
 
@@ -141,21 +146,35 @@ A short list of common junk files is left out of every backup, in all folders an
 
 `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, `.Trash-*`, `.Trashes`, `$RECYCLE.BIN`, `#recycle` (written `\#recycle` in the list), `@eaDir`, `*.tmp`, `~$*`, `*.part` and `*.crdownload`.
 
-In **Your files**, choose **Files to skip** to see examples and edit the list. Open **About the format** for the rules.
+In **Your files**, choose **Files to skip for all folders** to edit the shared list. Choose **Files to skip** next to a folder to add rules just for that folder. Open **About the format** for examples and rules. Clear the folder's list and save to remove it.
+After a restart, the Sender applies saved skip-list changes at once.
+
+Each list can have up to 200 lines. Together the lists can have up to 1,000 lines, including lists for folders that are gone. A folder rule such as `cache/` matches at any depth inside that folder. A rule such as `/cache` or `projects/cache` starts at the top of the folder. Folder lists can only add to the shared list. They can't use a line starting with `!` or a rule that skips the whole folder, such as `*`, `**`, `/` or `**/*`. To stop backing up a whole folder, move it out of the shared folders.
 
 - Write one name on each line, at most 200 lines of at most 200 characters each. A `*` stands for any letters, and a `?` for any one letter. A name without a slash matches in every folder.
 - A line that starts with `#` is a note. To skip a name that really starts with `#`, write `\#` first.
 - These characters can't be used: `( ) [ ] { } + | ^` and `\` (except in `\#` at the start). The page says which line has one.
-- **Restore the defaults** asks you to confirm before replacing your saved list. **Keep my list** takes you back to your edits.
-- A change starts when no Keeper is copying files, usually within a few minutes. After you save, **Working** checks every five seconds and returns to **Files to skip** when the change is ready. It names any Keepers that are still copying files. It waits for a running backup for up to 24 hours. If a Keeper still has files open after 3 hours with no backup running (a stuck connection), it is applied anyway. In both cases a copy using those files may have to run again.
-- When the list changes, the Sender opens its encrypted view and file share again. Keepers reconnect by themselves (their next folder check is every 10 minutes at most).
+- **Restore the defaults** asks you to confirm before replacing the shared list and keeps all folder lists. If the defaults would take you over 1,000 lines, remove some lines first. **Keep my list** takes you back to your edits.
+- Choose **Save** to submit your changes. **Working** checks every five seconds and returns to the page you saved from when the change is ready. It names the Keepers whose backups are still running. A running backup can delay the change for up to 24 hours. The three-hour limit applies only when files are left open and no backup is running. If either limit is reached, a copy using those files may have to run again.
+- When the list changes, the Sender stays running and opens its encrypted view and file share again. Keepers reopen the share by themselves at their next folder check.
 - Files you start skipping look deleted to the Keepers, so a safety stop may ask you to approve.
 - A skipped file is simply not in the backup. The recovery kit and restoring are not affected.
-- It is one list for all folders. Per-folder lists may come later.
+
+When you rename or remove a folder, its list appears under **Lists for folders that are gone**. Its rules apply again if a folder comes back under the old name. After renaming a folder, move the list to the new name to keep using its rules. Choose **Move to another folder** and pick the destination. The destination's lines come first and repeated lines are kept once. If the result would have more than 200 lines, shorten one of the lists first. Choose **Delete** and confirm if you no longer need the old list.
+
+If the Sender can't read the saved folder lists or they exceed the combined limit, Home shows a problem and the Sender keeps using the last rules it applied. If it has never applied any rules, it keeps the encrypted share closed.
+
+## Changing your address or port
+
+1. Set `SENDER_ENDPOINT` to the new public name and port and restart the Sender. Keep the old address and port working.
+2. Wait until Home says **Every Keeper has your new address. You can now change your router or port.** This message stays for seven days after the last Keeper confirms. Open **Keepers** to see who is still waiting. A connected Keeper keeps using the old address while it works.
+3. Change the router rule or port. Each Keeper tries the new address when it loses contact with the old one.
+
+If a Keeper was off and missed the change, open its page and copy the message under **Keeper was off?**. Your friend can use it to [set the new address](keeper.md#when-the-senders-address-changes).
 
 ## Getting files back
 
-Open **Getting files back** from **Recovery** or from the login page. The guide lists what you need, then walks you through getting a copy from your friend, restoring it with Docker, and keeping the restored files and kit safe. You can select and copy each command. Open the Linux or paper-key instructions if you need them. **Print this page** opens a view you can print from your browser.
+Open **Getting files back** from **Recovery** or from **Lost your NAS? How to get your files back** on the login page (`/restore-help`). The guide lists what you need, then walks you through getting a copy from your friend, restoring it with Docker, and keeping the restored files and kit safe. Use **Copy** beside each command. Open the Linux or paper-key instructions if you need them. **Print this page** opens a view you can print from your browser.
 
 ## Rebuilding a lost Sender
 
@@ -175,6 +194,4 @@ If a Keeper holds backups made with other keys than the Sender now has, the Keep
 
 Set `MAX_TRANSFER_SPEED_MBPS` on the Sender to the most upload speed (in megabits per second) that all backups to all Keepers may use together. It keeps a big first backup from swamping your own internet. Empty or 0 means no limit. Change it and restart the container. The log says "Uploads to Keepers are limited to N Mbit/s in total." or "Uploads to Keepers are not speed-limited." If a Keeper has a limit too, the lower one applies. If the system can't set the limit, the log says so and backups run at full speed.
 
-## Other pages
-
-- The version is shown small at the bottom of every page.
+The version is shown at the bottom of the Sender’s pages. See [Which version is running](updating.md#which-version-is-running).

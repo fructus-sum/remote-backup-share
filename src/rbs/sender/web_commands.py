@@ -1,0 +1,326 @@
+"""Forms and plain feedback for the Keeper's web commands."""
+
+from dataclasses import dataclass
+from html import escape
+
+from rbs.sender import commands, store
+from rbs.sender import web_ui as ui
+
+SECURITY = (
+    ("starttls", "Encrypted, started after connecting (STARTTLS)"),
+    ("ssl", "Encrypted from the start (SSL)"),
+)
+EMAIL_FIELDS = ("server", "port", "security", "user", "to", "from")
+EMAIL_ACTIONS = {
+    "save": "email-save",
+    "save-confirm": "email-save-confirm",
+    "test": "email-test",
+    "send": "email-confirm-send",
+    "confirm": "email-confirm",
+}
+EMAIL_STEPS = ("Set up email", "Confirm the address", "Start the backups")
+WRONG = "That code is not right."
+EXPIRED = "That code has run out of time. Send a new code."
+TOO_MANY = "Too many wrong codes. Wait a little, then ask for a new code."
+COOLDOWN = "Wait a minute before asking for another code."
+BUSY = "The Keeper is doing something for you. Try again in a moment."
+BAD_CODE = "Enter the eight numbers from the email."
+MAIL_FAILED = "The mail server said no. Check the server, port, security and password."
+AUTO_START = "Backups start by themselves once the address is confirmed"
+
+
+def _form(url: str, csrf: str, action: str, fields: str, button: str, *, stop: str = "") -> str:
+    values = {"token": csrf, "action": action}
+    if stop:
+        values["stop"] = stop
+    hidden = "".join(
+        f'<input type="hidden" name="{key}" value="{escape(value)}">'
+        for key, value in values.items()
+    )
+    return (
+        f'<form class="keeper-command" method="post" action="{escape(url)}">{hidden}{fields}'
+        f'<button type="submit" class="btn primary">{escape(button)}</button></form>'
+    )
+
+
+def _send(url: str, csrf: str, *, stop: str = "", again: bool = False) -> str:
+    return ui.button(
+        "Send a new code" if again else "Email me a code",
+        kind="default" if again else "primary",
+        form={"csrf": csrf, "action": url, "hidden": {"action": "send", "stop": stop}},
+    )
+
+
+def _code_field(*, error: str | None = None, ident: str = "code") -> str:
+    return ui.field(
+        "Code from the email",
+        "code",
+        ident=ident,
+        hint="Type the numbers. Spaces are fine.",
+        inputmode="numeric",
+        autocomplete="one-time-code",
+        error=error,
+        required=True,
+    )
+
+
+def _sent(answer: commands.Answer, *, old: bool = False, short: bool = False) -> str:
+    if old:
+        to = f", {answer.to}" if answer.to else ""
+        return f"Saved. We sent a code to your old address{to}. Type it to confirm the change."
+    to = answer.to or "the address on this Keeper"
+    return f"We sent a code to {to}." + (" It works for a short time." if short else "")
+
+
+def _problem(answer: commands.Answer) -> str | None:
+    if answer.result == "wrong_code":
+        if answer.tries_left is None:
+            return WRONG
+        return f"{WRONG} You have {answer.tries_left} tries left."
+    return {
+        "expired": EXPIRED,
+        "too_many": TOO_MANY,
+        "cooldown": COOLDOWN,
+        "busy": BUSY,
+        "bad_code": BAD_CODE,
+    }.get(answer.result)
+
+
+def stop_message(k: store.Keeper, result: commands.Answer, folder: str) -> str:
+    word = result.result
+    if word == "code_sent":
+        return ui.message("success", _sent(result, short=True))
+    if word == "approved":
+        return ui.message(
+            "success",
+            f"Approved. Backups for {folder} will carry on."
+            if folder
+            else "Approved. Backups for this folder will carry on.",
+        )
+    problems = {
+        "stop_changed": (
+            "More files changed while you were looking. Check the new list, "
+            "then ask for a new code.",
+            None,
+        ),
+        "not_open": (
+            "This stop has already been dealt with.",
+            (f"Back to {k.name}", f"/keeper/{k.id}"),
+        ),
+        "no_email": (
+            "No email address is set up for this Keeper yet.",
+            ("Set up email", f"/email/{k.id}"),
+        ),
+        "not_confirmed": (
+            "The email address has not been confirmed yet.",
+            ("Confirm it", f"/email/{k.id}"),
+        ),
+    }
+    text, link = problems.get(
+        word,
+        (
+            _problem(result)
+            or "The Keeper could not do this. Try again, or use the remote screen.",
+            None,
+        ),
+    )
+    return ui.message("problem", text, action=link)
+
+
+def stop_controls(
+    k: store.Keeper,
+    stop_id: str,
+    csrf: str,
+    result: commands.Answer | None,
+) -> str:
+    url = f"/stops/{k.id}"
+    word = result.result if result else ""
+    if word in {"code_sent", "wrong_code", "bad_code", "cooldown", "busy"}:
+        error = _problem(result) if word in {"wrong_code", "bad_code"} else None
+        controls = _form(
+            url,
+            csrf,
+            "approve",
+            _code_field(error=error, ident=f"code-{stop_id}"),
+            "Approve",
+            stop=stop_id,
+        ) + _send(url, csrf, stop=stop_id, again=True)
+    else:
+        controls = _send(url, csrf, stop=stop_id, again=word == "expired")
+    return ui.section(
+        "Approve these changes",
+        ui.HTML(
+            "<p>Approving lets backups carry on and accepts these changes. "
+            "We email a code to confirm it is you.</p>" + controls
+        ),
+    )
+
+
+@dataclass
+class EmailView:
+    action: str = ""
+    answer: commands.Answer | None = None
+    values: dict[str, str] | None = None
+    password_error: str = ""
+
+
+def _email_message(view: EmailView) -> str:
+    if view.password_error:
+        return ui.message("problem", view.password_error)
+    answer = view.answer
+    if answer is None:
+        return ""
+    word = answer.result
+    success = {
+        "saved": "Saved. Send a test email to check it works.",
+        "sent": "Test email sent. Check your inbox.",
+        "confirmed": "Address confirmed.",
+    }
+    if word == "code_sent":
+        return ui.message("success", _sent(answer, old=view.action == "save"))
+    if word in success:
+        return ui.message("success", success[word])
+    if view.action == "test" and word == "refused":
+        return ui.message("problem", MAIL_FAILED)
+    text = {
+        "refused": "The Keeper could not use these details. Check them and try again.",
+        "unreadable": "The Keeper gave an answer the Sender does not understand.",
+        "invalid_mail": (
+            "Enter a mail server, a valid port and address, and choose STARTTLS or SSL."
+        ),
+        "no_email": "No email address is set up for this Keeper yet.",
+        "not_confirmed": "The email address has not been confirmed yet.",
+    }
+    return ui.message("problem", _problem(answer) or text.get(word, text["refused"]))
+
+
+def _mail_fields(values: dict[str, str]) -> str:
+    return "".join(
+        (
+            ui.field(
+                "Mail server",
+                "server",
+                value=values.get("server", ""),
+                required=True,
+                hint="Looks like mail.example.com. Your email provider lists it.",
+            ),
+            ui.field(
+                "Port",
+                "port",
+                value=values.get("port", "587"),
+                required=True,
+                inputmode="numeric",
+                hint="Usually 587, or 465 for SSL.",
+            ),
+            ui.radios("Security", "security", SECURITY, value=values.get("security", "starttls")),
+            ui.field(
+                "User name",
+                "user",
+                value=values.get("user", ""),
+                hint="Often your full email address.",
+            ),
+            ui.field(
+                "Password",
+                "password",
+                kind="password",
+                autocomplete="new-password",
+                hint="Not shown again and not kept on the Sender.",
+            ),
+            ui.field(
+                "Send alerts to", "to", kind="email", value=values.get("to", ""), required=True
+            ),
+            ui.field(
+                "Send from (optional)",
+                "from",
+                kind="email",
+                value=values.get("from", ""),
+                hint="Leave empty to use the user name.",
+            ),
+            ui.field(
+                "Sender web password",
+                "web_password",
+                kind="password",
+                required=True,
+                autocomplete="current-password",
+                hint="Enter it again to save email settings.",
+            ),
+        )
+    )
+
+
+def email_page(
+    k: store.Keeper,
+    csrf: str,
+    current: int,
+    view: EmailView | None = None,
+) -> str:
+    view = view or EmailView()
+    url = f"/email/{k.id}"
+    word = view.answer.result if view.answer else ""
+    replacing = (
+        view.action == "save"
+        and word == "code_sent"
+        or (view.action == "save-confirm" and word != "saved")
+    )
+    confirmed = word == "confirmed" or (
+        current >= 3 and view.action not in {"save", "save-confirm", "send", "confirm"}
+    )
+    saved = current >= 2 or view.action in {"test", "send", "confirm"} or word == "saved"
+    code_error = _problem(view.answer) if word in {"wrong_code", "bad_code"} else None
+    body = ui.steps(EMAIL_STEPS, 4 if confirmed else 2 if saved and not replacing else 1)
+    body += ui.section(
+        "1. Where alerts are sent from",
+        ui.HTML(
+            "<p>The Keeper machine keeps the mail password. Use an app password or a send-only "
+            "account. Never use your main mailbox password.</p>"
+            + _form(url, csrf, "save", _mail_fields(view.values or {}), "Save")
+            + (
+                _form(url, csrf, "save-confirm", _code_field(error=code_error), "Confirm")
+                if replacing and word not in {"expired", "too_many"}
+                else ""
+            )
+        ),
+    )
+    if saved and not replacing:
+        body += ui.section(
+            "2. Send a test email", ui.HTML(_form(url, csrf, "test", "", "Send a test email"))
+        )
+        if confirmed:
+            body += ui.section(
+                "3. Confirm the address", ui.status_line("Address confirmed.", "success")
+            )
+        elif word == "sent" or view.action in {"send", "confirm"}:
+            confirm = view.action in {"send", "confirm"} and word in {
+                "code_sent",
+                "wrong_code",
+                "bad_code",
+                "cooldown",
+                "busy",
+                "unreadable",
+            }
+            controls = (
+                _form(url, csrf, "confirm", _code_field(error=code_error), "Confirm")
+                if confirm
+                else ""
+            )
+            body += ui.section(
+                "3. Confirm the address",
+                ui.HTML(controls + _send(url, csrf, again=confirm or word == "expired")),
+            )
+    if confirmed:
+        body += ui.status_line(AUTO_START, "success")
+    body += ui.disclosure(
+        "Use the remote screen instead",
+        ui.button("Open the remote screen", f"{url}?screen=1"),
+    )
+    return ui.page(
+        f"Set up email for {k.name}",
+        ui.HTML(body),
+        nav="Keepers",
+        csrf=csrf,
+        messages=ui.HTML(_email_message(view)),
+        back=("Keepers", "/keepers"),
+        head=ui.HTML("""<style>
+@media(max-width:40rem){.keeper-command .ui-field input{width:100%;box-sizing:border-box}}
+</style>"""),
+    )

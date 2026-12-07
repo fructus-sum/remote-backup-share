@@ -133,9 +133,12 @@ def test_the_keeper_example_has_what_the_keeper_needs():
     assert "First start only" in text
 
 
-def test_the_readme_says_what_a_changed_address_or_port_costs():
+def test_the_readme_describes_the_address_change_order():
     flat = re.sub(r"\s+", " ", README)
-    assert "every Keeper has to be paired again" in flat
+    announce = "set the new `SENDER_ENDPOINT` and restart the Sender"
+    confirm = "Wait for every Keeper to confirm"
+    change = "before changing your router or port"
+    assert flat.index(announce) < flat.index(confirm) < flat.index(change)
     assert "templates/unraid/rbs-sender.xml" in README or "rbs-sender.xml" in README
     assert "docs/restore.md" in README
 

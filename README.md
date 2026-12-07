@@ -75,13 +75,16 @@ services:
 
 - Every folder directly inside `/data` is its own backup. Files loose in `/data` are **not**
   backed up. Your friend can see the names of these top folders. See
-  [The Sender's web page](docs/sender.md#your-folders).
+  [The Sender's web page](docs/sender.md#your-files).
 - Forward the WireGuard port (UDP) to this machine. **Never forward the web page port.**
 - Open `http://<your machine>:8080` and log in with `SENDER_PASSWORD`. After the first start,
   remove `SENDER_PASSWORD` and start the container again.
 - Keep `/appdata`: it holds the keys. Back it up, but not into the folder that is being backed up.
-- **Changing the Sender's address or its WireGuard port later** (`SENDER_ENDPOINT`) means every
-  Keeper has to be paired again with a new code. Choose them carefully the first time.
+- To change the Sender's name or WireGuard port, set the new `SENDER_ENDPOINT` and restart the
+  Sender while the old address works. Wait for every Keeper to confirm before changing your
+  router or port. See [Changing your address or port](docs/sender.md#changing-your-address-or-port).
+- In **Your files**, use **Files to skip for all folders** for a shared list, or **Files to skip**
+  next to a folder for its own list. See [Files to skip](docs/sender.md#files-to-skip).
 
 ### The Keeper (at your friend's)
 
@@ -146,37 +149,34 @@ changing the Sender's address or port later means pairing each Keeper again.
 
 ## First steps
 
-1. Start the Sender and open its web page (`http://<your machine>:8080`). Log in with
-   `SENDER_PASSWORD`, then remove that setting and restart the container.
-2. A new Sender asks how to set up. Click **Start fresh**. (To rebuild a lost Sender, see
-   [Rebuilding a lost Sender](docs/sender.md#rebuilding-a-lost-sender).)
-3. Download the **recovery kit** and keep it away from this machine. Click "I've saved it
-   somewhere safe". Without it, nobody can unlock your backups.
-4. Click **Add a Keeper**, give it a name, and copy the **pairing code**. It works once and runs
-   out after 24 hours. Treat it like a password.
-5. Send the code to your friend. They put it in `RBS_PAIRING_CODE` and start their Keeper. It
-   says "Paired" and stops. They remove that line and start it again.
-6. On the Keeper's row, click **Set up email** and follow the steps.
-7. The page shows "Backing up normally" for that Keeper.
+1. Start the Sender, open its web page (`http://<your machine>:8080`) and log in with
+   `SENDER_PASSWORD`. Remove that setting and restart the container.
+2. At **Is this your first time setting up Remote Backup Share?**, choose **Yes, this is a new setup**.
+   Read the warning, then choose **Create new keys**. If you're replacing a lost Sender,
+   [rebuild it from your existing kit](docs/sender.md#rebuilding-a-lost-sender).
+3. Save the [recovery kit](docs/sender.md#recovery-kit) away from this machine, then choose
+   **I've saved it somewhere safe**. You need the kit to open your backups.
+4. Open **Keepers**, choose **Add a Keeper**, enter a name and choose **Create a code**. On the code
+   page, use **Copy** under **Copy the message for your friend** and send the message privately.
+   Your friend follows the [Keeper pairing steps](docs/keeper.md#installing-and-pairing).
+5. Once your friend has restarted the paired Keeper, open its page and choose **Set up email**.
+   [Confirm the alert address](docs/sender.md#email-step) and the Keeper starts backing up by itself.
 
 ## Documentation
 
 | Page | What it is for |
 | --- | --- |
+| [Documentation index](docs/README.md) | Find the guide for the Sender or Keeper task you want to do |
 | [How it works](docs/how-it-works.md) | What the Sender and the Keeper do, and what happens when things go wrong |
-| [The Sender](docs/sender.md) | Every part of the Sender's web page |
+| [The Sender](docs/sender.md) | Setup, Keeper pages, backup settings, recovery and account controls |
 | [The Keeper](docs/keeper.md) | For your friend: install, pairing, limits and rules |
 | [Settings](docs/settings.md) | Every setting, folder, port and right of both containers |
 | [Getting your files back](docs/restore.md) | Restoring from a Keeper's copy |
 | [Security](docs/security.md) | Who can see and do what, and network advice |
 | [Limits](docs/limitations.md) | What is not kept, and other known limits |
 | [Troubleshooting](docs/troubleshooting.md) | What to do when something is wrong |
-| [Updating](docs/updating.md) | New versions and how to stay on one |
+| [Updating](docs/updating.md) | How to update, what is kept and how to choose a version |
 | [Changelog](CHANGELOG.md) | What changed in each version |
-
-## Status
-
-Early testing. Expect changes.
 
 ## Problems and questions
 
@@ -191,5 +191,5 @@ Found a problem or have an idea? Open an issue.
 ## Licence
 
 Remote Backup Share is free software, released under the
-[GNU General Public License v3.0 or later](LICENSE). It comes with no warranty: try a
+[GNU General Public License v3.0 or later](LICENSE). It comes with no warranty. Try a
 restore now and then.

@@ -1,7 +1,7 @@
 import pytest
 
 from rbs import pairing_code as pc
-from rbs.keeper import pairing, render
+from rbs.keeper import endpoint, pairing, render
 
 
 def test_a_used_code_is_remembered_by_its_hash_only(tmp_path):
@@ -33,6 +33,7 @@ def test_older_pairing_is_copied_and_can_be_put_back(tmp_path):
     (tmp_path / "smb.credentials").write_text("OLDCRED")
     (tmp_path / "wg").mkdir()
     (tmp_path / "wg" / "private.key").write_text("OLDKEY")
+    (tmp_path / endpoint.FILE).write_text("OLD ADDRESS")
     pairing.backup_previous(tmp_path, names)
     # A new attempt writes over everything, then fails.
     (tmp_path / "keeper.json").write_text("NEW")
@@ -43,10 +44,11 @@ def test_older_pairing_is_copied_and_can_be_put_back(tmp_path):
     assert (tmp_path / "wg" / "private.key").read_text() == "OLDKEY"
     assert (tmp_path / "smb.credentials").read_text() == "OLDCRED"
     assert names.read_text() == "old-names-key"
+    assert (tmp_path / endpoint.FILE).read_text() == "OLD ADDRESS"
 
 
 def test_clear_state_removes_only_the_pairing(tmp_path):
-    for name in ("keeper.json", "smb.credentials", "mount-mode", pairing.USED_FILE):
+    for name in ("keeper.json", "smb.credentials", "mount-mode", pairing.USED_FILE, endpoint.FILE):
         (tmp_path / name).write_text("x")
     (tmp_path / "wg").mkdir()
     (tmp_path / "ssh").mkdir()
@@ -124,3 +126,60 @@ def test_the_final_result_is_tried_again_only_when_the_sender_does_not_answer():
     with pytest.raises(pairing.Failed):
         pairing.post_result("http://x/pair/result", {}, refused)
     assert len(calls) == 1
+
+
+def test_repair_clears_the_learned_address_and_commands_key(tmp_path, state, monkeypatch):
+    from conftest import key
+
+    from rbs import state as st
+
+    st.save(state, key(2), key(3), "test password", tmp_path)
+    commands_file = tmp_path / "commands.json"
+    commands_file.write_text(
+        '{"format": 1, "key": '
+        '"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"}'
+    )
+    assert pairing.commands.load(tmp_path, state)
+    endpoint.save(
+        tmp_path, endpoint.Addresses(next="new.example:80", last_override="other.example:80")
+    )
+    code = pc.Code(
+        "paired.example:81",
+        state.sender_pub,
+        key(2),
+        key(3),
+        state.keeper_addr,
+        state.sender_addr,
+        "t" * 32,
+        100,
+    )
+    monkeypatch.setattr(pairing.start, "NAMES_KEY", tmp_path / "names-key")
+    for name in (
+        "prepare_folders",
+        "wireguard_up",
+        "apply_firewall",
+        "wireguard_configure",
+        "start_sshd",
+    ):
+        monkeypatch.setattr(pairing.start, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(pairing.start, "wait_for_handshake", lambda seconds: True)
+    monkeypatch.setattr(pairing.start, "ensure_host_key", lambda: "host key")
+    monkeypatch.setattr(pairing.proc, "wg_genkey", lambda: key(4))
+    monkeypatch.setattr(pairing.proc, "wg_pubkey", lambda private: key(5))
+    monkeypatch.setattr(pairing.subprocess, "Popen", lambda args: None)
+    reply = {
+        "share": state.share,
+        "smb_user": state.smb_user,
+        "remote_screen_key": state.remote_screen_key,
+        "preshared_key": key(6),
+        "smb_password": "different test password",
+    }
+    monkeypatch.setattr(pairing, "post", lambda *args: reply)
+    monkeypatch.setattr(pairing, "post_result", lambda *args: {"ok": True})
+    attempt = pairing.Pairing(tmp_path, code, False)
+    monkeypatch.setattr(attempt, "_make_names_key", lambda provisional: "names key")
+    monkeypatch.setattr(attempt, "tests", lambda current: ({}, None))
+    attempt.go()
+    assert st.load(tmp_path).endpoint == code.endpoint
+    assert not (tmp_path / endpoint.FILE).exists()
+    assert not commands_file.exists()

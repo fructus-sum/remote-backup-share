@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import http.client
 import json
 import os
 import time
@@ -34,12 +35,13 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Collection
 from pathlib import Path
+from urllib.parse import urlencode
 
 import yaml
 
 from rbs import folderlist as fl
 from rbs import state as st
-from rbs.keeper import render, watch
+from rbs.keeper import commands, endpoint, render, watch
 from rbs.proc import run
 
 APPLIED = "folders-applied.json"
@@ -64,6 +66,42 @@ def fetch(state: st.KeeperState, seconds: float = ASK_SECONDS) -> tuple[object, 
     except urllib.error.URLError as exc:
         raise OSError(str(exc)) from exc
     return json.loads(data) if len(data) <= fl.MAX_BYTES else None, len(data)
+
+
+def sync_sender(directory: Path, state: st.KeeperState) -> None:
+    shake = watch.handshake_time()
+    now = time.time()
+    timing = watch.Timing.from_env()
+    if not shake or now - shake >= timing.healthy:
+        return
+    state = st.load(directory)
+    record = endpoint.load(directory)
+    have = record.next or record.effective(state.endpoint)
+    params = {"have": have}
+    if digest := commands.installed_hash(directory, state):
+        params["commands"] = digest
+    query = urlencode(params)
+    conn = http.client.HTTPConnection(state.sender_addr, fl.PORT, timeout=ASK_SECONDS)
+    try:
+        conn.request("GET", f"{fl.SENDER_PATH}?{query}")
+        reply = conn.getresponse()
+        if reply.status != 200:  # an older Sender has no address service
+            return
+        data = json.loads(reply.read(1024))
+        if isinstance(data, dict) and data.get("format") == 1:
+            commands.receive(directory, state, data.get("commands_key"))
+            endpoint.announce(
+                directory,
+                data.get("endpoint"),
+                now,
+                log,
+                lambda host: watch.resolve(host, timing.dns_timeout),
+                reply.getheader(fl.TUNNEL_SUBNET_HEADER, ""),
+            )
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
 
 
 def mount_listing(root: str = render.SOURCE_DIR) -> list[str]:

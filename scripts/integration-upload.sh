@@ -33,6 +33,7 @@ start_sender() { # [env options...]: (re)create the Sender, wait until it serves
 }
 handshake_any() { handshake "$(kname K)"; }
 slog() { docker logs "$SENDER" 2>&1; }
+slog_has() { local l; l="$(slog)"; grep -q -- "$1" <<<"$l"; } # no early-exit pipe: with pipefail, grep -q can fail the pipe
 cap_shown() { sx tc qdisc show dev wg0 2>&1 | grep -q "tbf .*rate $1"; }
 no_cap() { ! sx tc qdisc show dev wg0 2>&1 | grep -q tbf; }
 copy_secs() { # n (1 to 5): the share shows encrypted names, so the n-th big file is read; seconds to read 20 MB of the share through the tunnel
@@ -65,15 +66,15 @@ wait_for 60 ready_for_copy && pass "U1d. the Keeper can read the share" || fail 
 
 echo "== U2. 8 Mbit/s on the Sender"
 start_sender -e MAX_TRANSFER_SPEED_MBPS=8 && wait_for 60 ready_for_copy
-if slog | grep -q "Uploads to Keepers are limited to 8 Mbit/s in total." && cap_shown 8Mbit; then pass "U2a. the log says 8 Mbit/s and the cap shows on wg0"; else fail "U2a. the log says 8 Mbit/s and the cap shows on wg0"; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; slog | tail -8 | sed 's/^/      | /'; fi
+if slog_has "Uploads to Keepers are limited to 8 Mbit/s in total." && cap_shown 8Mbit; then pass "U2a. the log says 8 Mbit/s and the cap shows on wg0"; else fail "U2a. the log says 8 Mbit/s and the cap shows on wg0"; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; slog | tail -8 | sed 's/^/      | /'; fi
 t=$(copy_secs 1); note "20 MB at 8 Mbit/s took $t s"
 if [ "$t" -ge 18 ] && [ "$t" -le 28 ]; then pass "U2b. a 20 MB copy at 8 Mbit/s takes 18 to 28 s"; else fail "U2b. a 20 MB copy at 8 Mbit/s takes 18 to 28 s"; fi
 
 echo "== U3. another value, then none"
 start_sender -e MAX_TRANSFER_SPEED_MBPS=16 && wait_for 60 ready_for_copy
-if slog | grep -q "limited to 16 Mbit/s in total" && cap_shown 16Mbit; then pass "U3a. a restart with 16 shows the new rate"; else fail "U3a. a restart with 16 shows the new rate"; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
+if slog_has "limited to 16 Mbit/s in total" && cap_shown 16Mbit; then pass "U3a. a restart with 16 shows the new rate"; else fail "U3a. a restart with 16 shows the new rate"; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
 start_sender && wait_for 60 ready_for_copy
-if slog | grep -q "Uploads to Keepers are not speed-limited." && no_cap; then pass "U3b. a restart without the setting shows no cap"; else fail "U3b. a restart without the setting shows no cap"; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
+if slog_has "Uploads to Keepers are not speed-limited." && no_cap; then pass "U3b. a restart without the setting shows no cap"; else fail "U3b. a restart without the setting shows no cap"; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
 t=$(copy_secs 2); note "20 MB without a limit took $t s"
 if [ "$t" -lt 10 ]; then pass "U3c. without the setting the same copy is much faster"; else fail "U3c. without the setting the same copy is much faster"; fi
 
@@ -93,7 +94,7 @@ if [ "$t" -ge 18 ] && [ "$t" -le 28 ]; then pass "U5. the lower limit (the Keepe
 
 echo "== U6. the cap comes back after the built-in WireGuard is started again"
 start_sender -e RBS_WG_USERSPACE=1 -e MAX_TRANSFER_SPEED_MBPS=8 -e RBS_TEST_TUNNEL_CHECK_SECONDS=5 || true
-if slog | grep -q "tunnel is up (userspace)" && cap_shown 8Mbit; then pass "U6a. built-in WireGuard: the cap shows on wg0"; else fail "U6a. built-in WireGuard: the cap shows on wg0"; fi
+if slog_has "tunnel is up (userspace)" && cap_shown 8Mbit; then pass "U6a. built-in WireGuard: the cap shows on wg0"; else fail "U6a. built-in WireGuard: the cap shows on wg0"; fi
 sx pkill -f wireguard-go >/dev/null 2>&1
 if wait_for 60 sh -c "docker logs $SENDER 2>&1 | grep -q 'The private tunnel is back.'" && cap_shown 8Mbit; then pass "U6b. after the tunnel is started again the cap is back"; else fail "U6b. after the tunnel is started again the cap is back"; slog | tail -8 | sed 's/^/      | /'; sx tc qdisc show dev wg0 2>&1 | sed 's/^/      | /'; fi
 

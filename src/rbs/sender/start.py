@@ -163,11 +163,22 @@ def ensure_reader() -> tuple[int, int]:
     return entry.pw_uid, entry.pw_gid
 
 
+def _startup_patterns(directory: Path) -> list[str]:
+    try:
+        return skip.effective(directory)
+    except st.StateError as exc:
+        log(str(exc))
+        applied = skip.last_applied(directory)
+        if applied is None:
+            raise
+        return applied
+
+
 def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess.Popen:
-    """Open the encrypted view, leaving out the files on the skip list (`patterns`, or the saved
-    list)."""
+    """Open the encrypted view using the prepared exclude lines."""
     uid, gid = ensure_reader()
-    options = skip.mount_options(skip.load(directory) if patterns is None else patterns)
+    patterns = _startup_patterns(directory) if patterns is None else patterns
+    options = skip.write_exclude(patterns)
     Path(render.ENC_DIR).mkdir(exist_ok=True)
     web_stops.SOCKET.unlink(missing_ok=True)  # one left by an earlier run of the container
     child = subprocess.Popen(
@@ -181,6 +192,11 @@ def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess
     )  # fmt: skip
     for _ in range(150):
         if os.path.ismount(render.ENC_DIR):
+            try:
+                skip.record_applied(directory, patterns)
+            except OSError:
+                child.terminate()
+                raise
             return child
         if child.poll() is not None:
             break
@@ -522,7 +538,7 @@ def pairing_context(
     return pairing.Context(
         directory=directory,
         net=net,
-        endpoint=store.parse_endpoint(os.environ.get("SENDER_ENDPOINT")),
+        endpoint=store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"), net.subnet),
         reload=apply,
         tests=lambda keeper: pairing.sender_tests(directory, keeper),
         key_id=keyid.load,
@@ -545,7 +561,13 @@ def watch_pairing(directory: Path, net: store.Network, stop: threading.Event) ->
 def start_folders(directory: Path, net: store.Network, stop: threading.Event) -> folders.Folders:
     """Look at the folders in /data every minute and tell paired Keepers (on the tunnel address
     only) which ones there are."""
-    folder_list = folders.Folders(directory, log)
+    endpoint = ""
+    if os.environ.get("SENDER_ENDPOINT", "").strip():
+        try:
+            endpoint = store.parse_endpoint(os.environ["SENDER_ENDPOINT"], net.subnet)
+        except st.StateError:
+            log("The Sender address is not usable, so it will not be shared with Keepers.")
+    folder_list = folders.Folders(directory, log, endpoint=endpoint, tunnel_subnet=str(net.subnet))
     threading.Thread(target=folder_list.run, args=(stop, view_is_healthy), daemon=True).start()
     try:
         server = folders.make_server(
@@ -606,7 +628,7 @@ def start_web(
         starter.backups_running = monitor.backups_running
 
         def endpoint() -> str:
-            return store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
+            return store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"), net.subnet)
 
         ctx = web.Context(
             directory=directory,
@@ -625,6 +647,7 @@ def start_web(
             skip_pending=starter.skip_pending,
             skip_waiting=monitor.running_keepers,
             skip_changed=starter.skip_wake.set,
+            sender_address=folder_list.sender_address if folder_list else None,
         )
         server = web.make_server(ctx)
     except (st.StateError, OSError, ValueError) as exc:
@@ -718,14 +741,19 @@ class Starter:
 
     def skip_pending(self) -> bool:
         """The saved skip list is not the one the open view uses yet."""
-        return self.ready.is_set() and skip.load(self.directory) != self.applied
+        if not self.ready.is_set():
+            return False
+        try:
+            return skip.effective(self.directory) != self.applied
+        except st.StateError:
+            return False
 
     def remount(self) -> None:
         """Open the encrypted view again with the saved skip list, and Samba with it (so it
         serves the new view). The Keepers' shares go stale for a moment; they mount them again
         by themselves at their next folder check."""
         with self.guard:
-            patterns = skip.load(self.directory)
+            patterns = skip.effective(self.directory)
             log("Applying the new list of files to skip: closing the encrypted view.")
             stop_child(self.smbd, 10)
             run(["fusermount3", "-u", render.ENC_DIR], check=False)
@@ -747,7 +775,7 @@ class Starter:
         keyid.save(current)
         for name in record_key_ids(self.directory, current):
             log(f"Recorded the encryption keys now in use for {name!r}.")
-        patterns = skip.load(self.directory)
+        patterns = _startup_patterns(self.directory)
         self.view = mount_view(self.directory, patterns)
         self.applied = patterns
         log("The encrypted view of /data is open (read-only).")
@@ -871,7 +899,7 @@ def refuse_while_waiting(directory: Path) -> None:
 def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
     net, directory = settings()
     refuse_while_waiting(directory)
-    endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
+    endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"), net.subnet)
     with store.locked(directory):
         keeper, private, smb_password = store.add_keeper(
             name, directory, net, endpoint, remote_screen_key, key_id=keyid.load()
@@ -898,7 +926,7 @@ def keeper_add(name: str, out: Path, remote_screen_key: str) -> int:
 def keeper_invite(name: str) -> int:
     net, directory = settings()
     refuse_while_waiting(directory)
-    endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"))
+    endpoint = store.parse_endpoint(os.environ.get("SENDER_ENDPOINT"), net.subnet)
     sys.stdout.flush()
     saved = os.dup(1)
     os.dup2(2, 1)  # only the code itself may reach standard output

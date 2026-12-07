@@ -2,12 +2,17 @@
 """Files, skip-list changes, recovery and account routes."""
 
 import re
+from http.client import HTTPResponse
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
 
+import pytest
 from test_web import PASSWORD, app, auth, clock, log_in, site  # noqa: F401 - fixtures
 from test_web_part2 import site2  # noqa: F401 - fixture
 
-from rbs.sender import folders, skip, web_p6, web_status
+from rbs.sender import folders, skip, web, web_p6, web_status
 from rbs.sender import store as sender_store
 
 
@@ -74,6 +79,10 @@ def test_saving_waits_for_the_keeper_then_returns_to_the_editor(site):
     assert response.status == 303 and response.getheader("Location") == "/working"
     response, page = site.go("GET", "/working")
     assert response.status == 200 and '<meta http-equiv="refresh" content="5">' in page
+    assert re.search(r'<h1>Working</h1><a [^>]+href="/working\?pause=1">Pause updates</a>', page)
+    _, paused = site.go("GET", "/working?done=defaults&pause=1")
+    assert 'http-equiv="refresh"' not in paused
+    assert 'href="/working?done=defaults">Updates paused. Turn them back on' in paused
     assert "Waiting for a backup on Sam &lt;b&gt; to finish." in page
     pending.clear()
     response, _ = site.go("GET", "/working")
@@ -153,6 +162,9 @@ def test_public_guide_has_three_steps_copyable_commands_and_a_print_view(site):
         )
     )
     assert page.count('class="ui-copy"') == 5
+    assert re.findall(r'aria-label="(Copy: Command \d+)">Copy</button>', page) == [
+        f"Copy: Command {number}" for number in range(1, 6)
+    ]
     assert "docker run --rm" in page and "cp -a ~/unlocked/. ~/restored/" in page
     assert "<summary>Option B" in page and "<summary>Option C" in page
     assert 'href="/restore-help?print=1"' in page
@@ -169,3 +181,254 @@ def test_old_password_address_redirects_to_the_existing_form_and_logout(site):
     assert "<h1>Account</h1>" in page
     assert 'action="/password"' in page and 'action="/logout"' in page
     assert "Remove the password from the container settings" not in page
+
+
+@pytest.fixture
+def local_page(app, auth, clock, monkeypatch):
+    """Run HTTP requests through the real handler using in-memory streams."""
+    monkeypatch.setattr(
+        web, "ThreadingHTTPServer", lambda addr, handler: SimpleNamespace(handler=handler)
+    )
+    ctx = web.Context(
+        directory=app,
+        net=sender_store.Network.parse(None, None),
+        auth=auth,
+        monitor=web_status.Monitor(app, now=clock),
+        endpoint=lambda: "old.example.org:51820",
+        reload=lambda: True,
+        now=clock,
+    )
+    handler_class = web.make_server(ctx).handler
+
+    class Page:
+        cookie = ""
+
+        def go(self, method, path, form=None, headers=None):
+            data = urlencode(form or {})
+            head = {"Host": "backup.example.org", "Cookie": self.cookie, **(headers or {})}
+            if method == "POST":
+                head.update(
+                    {
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Content-Length": str(len(data)),
+                    }
+                )
+            header_lines = "".join(f"{key}: {value}\r\n" for key, value in head.items())
+            handler = object.__new__(handler_class)
+            handler.rfile = BytesIO(
+                f"{method} {path} HTTP/1.1\r\n{header_lines}\r\n{data}".encode()
+            )
+            handler.wfile = BytesIO()
+            handler.log_message = lambda *args: None
+            handler.handle_one_request()
+            response = HTTPResponse(
+                SimpleNamespace(makefile=lambda _: BytesIO(handler.wfile.getvalue()))
+            )
+            response.begin()
+            cookie = response.getheader("Set-Cookie")
+            if cookie:
+                self.cookie = cookie.split(";", 1)[0]
+            return response, response.read().decode()
+
+        def token(self, path="/"):
+            return re.search(r'name="token" value="([^"]+)"', self.go("GET", path)[1])[1]
+
+    page = Page()
+    page.ctx = ctx
+    return page
+
+
+def setup_folder_lists(site, monkeypatch):
+    folder = folders.Folder("photos", "encrypted")
+    gone = folders.Gone("old photos", "old encrypted", "", "photos")
+    record = folders.Record([folder], [gone])
+    folders.save_record(site.ctx.directory, record)
+    monkeypatch.setattr(skip.render, "DATA_DIR", str(site.ctx.directory))
+    site.ctx.folders = lambda: (True, folders.Scan(), record)
+    ids = {name: ident for ident, name in record.names_by_job().items()}
+    return f"/files/skip/{ids[folder.name]}", f"/files/skip/{ids[gone.name]}"
+
+
+def test_folder_skip_page_checks_ids_and_keeps_field_errors(local_page, monkeypatch):
+    site = local_page
+    editor, orphan = setup_folder_lists(site, monkeypatch)
+    assert site.go("POST", editor, {"skip": "*.log"})[0].status == 403
+    log_in(site)
+    _, home = site.go("GET", "/")
+    _, files = site.go("GET", "/files")
+    for page in (home, files):
+        assert "Files to skip for all folders" in page
+    assert editor in files and editor not in home
+    assert 'aria-label="Files to skip in photos"' in files
+    reply, page = site.go("GET", editor)
+    assert reply.status == 200 and "<h1>Files to skip in photos</h1>" in page
+    assert '<details class="ui-disclosure"><summary>Shared list (applies to every folder)' in page
+    assert "Thumbs.db" in page and "Change the shared list" in page
+    assert "Also skip in photos (at most 200 lines)" in page and 'rows="14"' in page
+    assert "Restore the defaults" not in page
+    token = site.token(editor)
+    for path in ("/files/skip/photos", "/files/skip/f-0000000000", editor + "/delete", orphan):
+        assert site.go("GET", path)[0].status == 404
+        assert site.go("POST", path, {"token": token})[0].status == 404
+    assert site.go("POST", editor, {"skip": "*.log"})[0].status == 403
+    assert (
+        site.go("POST", editor, {"token": token}, {"Origin": "http://example.org"})[0].status == 403
+    )
+    for value, error in (
+        ("!keep", "Lines can&#x27;t start with !"),
+        ("**", "This would skip the whole folder."),
+    ):
+        reply, page = site.go("POST", editor, {"token": token, "skip": value})
+        assert reply.status == 400 and error in page and "Check the list below." in page
+        assert 'aria-describedby="skip-error"' in page and 'aria-invalid="true"' in page
+    assert skip.load_folders(site.ctx.directory) == {}
+
+
+def test_unsupported_folder_skip_page_and_orphan_actions(local_page, monkeypatch):
+    site = local_page
+    editor, _ = setup_folder_lists(site, monkeypatch)
+    directory = site.ctx.directory
+    record = folders.load_record(directory)
+    record.folders.append(folders.Folder("q?", "question"))
+    folders.save_record(directory, record)
+    site.ctx.folders = lambda: (True, folders.Scan(), record)
+    (directory / "q?").mkdir()
+    (directory / skip.FOLDERS_FILE).write_text('{"format":1,"folders":{"q?":["old"]}}')
+    ident = next(ident for ident, name in record.names_by_job().items() if name == "q?")
+    path = f"/files/skip/{ident}"
+    log_in(site)
+    token = site.token()
+    _, files = site.go("GET", "/files")
+    assert 'aria-label="Files to skip in q?"' not in files
+    assert "A list for only this folder isn&#x27;t available for this name." in files
+    assert f'href="{path}/move"' in files and f'href="{path}/delete"' in files
+
+    for method, form in (("GET", None), ("POST", {"token": token, "skip": "new"})):
+        reply, page = site.go(method, path, form)
+        assert reply.status == 400
+        assert (
+            "A list for only this folder can&#x27;t be used because of the characters in its name. "
+            "Rename the folder, or use the shared list."
+        ) in page
+        assert 'href="/skip"' in page
+    assert skip.load_folders(directory) == {"q?": ["old"]}
+    assert "Use for q?" not in site.go("GET", path + "/move")[1]
+    assert site.go("POST", path + "/move", {"token": token, "to": ident})[0].status == 404
+    target = editor.rsplit("/", 1)[1]
+    assert site.go("POST", path + "/move", {"token": token, "to": target})[0].status == 303
+    assert skip.load_folders(directory) == {"photos": ["old"]}
+
+    (directory / skip.FOLDERS_FILE).write_text('{"format":1,"folders":{"q?":["old"]}}')
+    assert site.go("POST", path + "/delete", {"token": token, "confirm": "yes"})[0].status == 303
+    assert skip.load_folders(directory) == {}
+
+
+def test_folder_skip_saves_full_size_list_and_returns_to_editor(local_page, monkeypatch):
+    site = local_page
+    editor, _ = setup_folder_lists(site, monkeypatch)
+    log_in(site)
+    token = site.token(editor)
+    lines = [f"{i:03d}" + "🌿" * 197 for i in range(200)]
+    reply, _ = site.go("POST", editor, {"token": token, "skip": "\n".join(lines)})
+    assert reply.status == 303
+    working = reply.getheader("Location")
+    site.ctx.skip_pending = lambda: True
+    _, page = site.go("GET", working)
+    assert "Waiting to apply your lists." in page and f'href="{editor}"' in page
+    site.ctx.skip_pending = lambda: False
+    reply, _ = site.go("GET", working)
+    assert reply.getheader("Location") == f"{editor}?done=saved"
+    _, page = site.go("GET", reply.getheader("Location"))
+    assert "Saved." in page and lines[-1] in page
+    assert "200 extra lines to skip." in site.go("GET", "/files")[1]
+    assert site.go("POST", editor, {"token": token, "skip": ""})[0].status == 303
+    assert skip.load_folders(site.ctx.directory) == {}
+
+
+def test_orphan_move_merges_and_delete_requires_confirmation(local_page, monkeypatch):
+    site = local_page
+    editor, orphan = setup_folder_lists(site, monkeypatch)
+    move, delete = f"{orphan}/move", f"{orphan}/delete"
+    target = editor.rsplit("/", 1)[1]
+    directory = site.ctx.directory
+    skip.save_folder(directory, "old photos", "repeat\nold")
+    skip.save_folder(directory, "photos", "new\nrepeat")
+    log_in(site)
+    token = site.token()
+    _, page = site.go("GET", "/files")
+    assert "Lists for folders that are gone" in page
+    assert "2 lines. Not used while the folder is missing." in page
+    assert "Move its skip list to photos" in page and f"{move}?to={target}" in page
+    assert move in page and delete in page
+    assert "Use for photos" in site.go("GET", move)[1]
+    assert site.go("GET", f"{move}?to=photos")[0].status == 404
+    assert site.go("POST", move, {"to": target})[0].status == 403
+    assert site.go("POST", delete, {"confirm": "yes"})[0].status == 403
+    assert site.go("POST", move, {"token": token, "to": "photos"})[0].status == 404
+
+    full = [f"file{i}" for i in range(200)]
+    skip.save_folder(directory, "photos", "\n".join(full))
+    reply, page = site.go("POST", move, {"token": token, "to": target})
+    assert reply.status == 400 and "That folder&#x27;s list would be too long." in page
+    assert skip.load_folders(directory) == {"photos": full, "old photos": ["repeat", "old"]}
+    skip.save_folder(directory, "photos", "new\nrepeat")
+    assert site.go("POST", move, {"token": token, "to": target})[0].status == 303
+    assert skip.load_folders(directory) == {"photos": ["new", "repeat", "old"]}
+    assert site.go("GET", move)[0].status == 404
+
+    skip.save_folder(directory, "old photos", "repeat\nold")
+    _, page = site.go("GET", delete)
+    assert "<title>Delete the skip list?</title>" in page
+    assert "Delete this list?" in page
+    assert (
+        "The 2 lines for &#x27;old photos&#x27; are deleted. Nothing is skipped for that name."
+        in page
+    )
+    assert page.index("Keep the list") < page.index("Delete the list")
+    assert site.go("POST", delete, {"token": token})[0].getheader("Location") == delete
+    assert "old photos" in skip.load_folders(directory)
+    assert site.go("POST", delete, {"token": token, "confirm": "yes"})[0].status == 303
+    assert skip.load_folders(directory) == {"photos": ["new", "repeat", "old"]}
+
+
+def test_address_change_messages_on_home_and_keeper(local_page, monkeypatch, clock):
+    site = local_page
+    keepers = [
+        sender_store.Keeper("abcdef", "Alice", "", "", "", "", "", ""),
+        sender_store.Keeper("012345", "Bob", "", "", "", "", "", ""),
+    ]
+    monkeypatch.setattr(sender_store, "load", lambda directory: keepers)
+    directory = site.ctx.directory
+    previous, current = "old.example.org:51820", "new.example.org:51821"
+    address = folders.SenderAddress(directory, previous, now=clock)
+    site.ctx.sender_address = address
+    log_in(site)
+
+    def home():
+        return site.go("GET", "/")[1]
+
+    def keeper():
+        return site.go("GET", "/keeper/abcdef")[1]
+
+    assert "new address" not in home() and "Keeper was off?" not in keeper()
+    address = folders.SenderAddress(directory, current, now=clock)
+    site.ctx.sender_address = address
+    assert "Alice and Bob don&#x27;t have your new address yet." in home()
+    assert 'href="/keepers">See Keepers' in home()
+    assert "Doesn&#x27;t have the new address yet." in keeper()
+    assert '<details class="ui-disclosure"><summary>Keeper was off?</summary>' in keeper()
+    assert f"Add SENDER_ADDRESS={current}" in keeper()
+
+    address.reply(keepers[0].id, current)
+    assert "Bob doesn&#x27;t have your new address yet." in home()
+    assert "Has the new address." in keeper()
+    address.reply(keepers[1].id, current)
+    assert "Every Keeper has your new address. You can now change your router or port." in home()
+
+    site.ctx.sender_address = folders.SenderAddress(directory, current, now=clock)
+    confirmed = clock()
+    site.ctx.now = lambda: confirmed + 7 * 86400 - 1
+    assert "Every Keeper has your new address." in home()
+    site.ctx.now = lambda: confirmed + 7 * 86400
+    assert "Every Keeper has your new address." not in home()
+    assert "Keeper was off?" not in keeper()

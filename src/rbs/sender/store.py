@@ -48,12 +48,12 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rbs import proc
+from rbs import pairing_code, proc
 from rbs import state as st
 
 DEFAULT_DIR = Path("/appdata")
 FORMAT = 1
-DEFAULT_SUBNET = "10.254.0.0/24"
+DEFAULT_SUBNET = str(pairing_code.DEFAULT_TUNNEL_SUBNET)
 DEFAULT_PORT = 51820
 
 _NAME = re.compile(r"^[^\x00-\x1f\x7f]{1,64}$")
@@ -134,17 +134,13 @@ class Network:
         return f"{self.sender_addr}/{self.subnet.prefixlen}"
 
 
-def parse_endpoint(value: str | None) -> str:
-    text = (value or "").strip()
-    host, sep, port = text.rpartition(":")
-    if not sep or not re.match(r"^[A-Za-z0-9.-]{1,253}$", host) or not port.isdigit():
-        raise st.StateError(
-            "SENDER_ENDPOINT is needed: the public name and port your Keepers connect to, "
-            "such as home.example.org:51820."
-        )
-    if not 0 < int(port) < 65536:
-        raise st.StateError("SENDER_ENDPOINT must end in a port number.")
-    return text
+def parse_endpoint(value: str | None, subnet=pairing_code.DEFAULT_TUNNEL_SUBNET) -> str:
+    if not value or not value.strip():
+        raise st.StateError("SENDER_ENDPOINT is needed: enter the Sender’s public name and port.")
+    try:
+        return pairing_code.parse_endpoint(value, subnet)
+    except ValueError as exc:
+        raise st.StateError(f"SENDER_ENDPOINT: {exc}") from exc
 
 
 PAIRING_DIR = "pairing"
@@ -176,6 +172,14 @@ def delete_waiting(entry_id: str, directory: Path = DEFAULT_DIR) -> None:
 
 def screen_key_path(keeper_id: str, directory: Path = DEFAULT_DIR) -> Path:
     return directory / SCREEN_DIR / f"{keeper_id}.key"
+
+
+def commands_key_path(keeper_id: str, directory: Path = DEFAULT_DIR) -> Path:
+    return directory / "commands" / f"{keeper_id}.key"
+
+
+def commands_hash_path(keeper_id: str, directory: Path) -> Path:
+    return commands_key_path(keeper_id, directory).with_suffix(".confirmed")
 
 
 def next_address(net: Network, used: list[str]) -> str:
@@ -325,6 +329,9 @@ def remove_keeper(ref: str, directory: Path) -> Keeper:
     # Its remote-screen key goes too; its pinned SSH host key and names-service key lived in
     # the entry just removed.
     screen_key_path(gone.id, directory).unlink(missing_ok=True)
+    key = commands_key_path(gone.id, directory)
+    for path in (key, key.with_suffix(".key.pub"), commands_hash_path(gone.id, directory)):
+        path.unlink(missing_ok=True)
     return gone
 
 

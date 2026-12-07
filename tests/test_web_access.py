@@ -2,7 +2,7 @@
 
 import re
 
-from rbs.sender import store, web, web_p6, web_status
+from rbs.sender import store, web, web_p4, web_p6, web_status
 
 
 def keeper(name: str = "Alice") -> store.Keeper:
@@ -92,15 +92,33 @@ def test_error_and_success_messages_have_roles():
     assert 'role="status"' in web_p6.skip_page([], "t", done="saved")
 
 
-def test_field_errors_are_tied_to_the_field():
+def test_rebuild_error_is_tied_to_the_field():
+    page = web_p4.rebuild_page("t", "nonce", error="That kit is incomplete.")
+    assert re.search(
+        r'<textarea id="kit"[^>]*aria-describedby="kit-error" aria-invalid="true"', page
+    )
+    assert 'id="kit-error" class="ui-problem">That kit is incomplete.' in page
+    assert 'role="alert"' in page
+
+
+def test_skip_error_is_tied_to_the_field():
     page = web_p6.skip_page(["a"], "t", error="Line 2 is not allowed.")
     assert 'id="skip-error"' in page
     assert re.search(r'id="skip"[^>]*aria-describedby="skip-error"[^>]*aria-invalid="true"', page)
     assert "aria-invalid" not in web_p6.skip_page(["a"], "t")
+    assert 'role="alert"' in page
+
+
+def test_password_change_error_is_tied_to_the_field():
     page = web_p6.account_page("t", "Too short.", field="n")
     assert re.search(r'id="n"[^>]*aria-invalid="true" aria-describedby="pw-error"', page)
+    assert '<div id="pw-error"><div class="ui-message ui-problem" role="alert">' in page
     assert page.count("aria-invalid") == 1
     assert "aria-invalid" not in web_p6.account_page("t", "Locked.", can_try=False)
+
+
+def test_home_pause_link_is_first_after_the_heading():
+    assert re.search(r'<h1>Home</h1><a [^>]+href="/\?pause=1">Pause updates</a>', home())
 
 
 def test_skip_list_box_shows_the_default_list():

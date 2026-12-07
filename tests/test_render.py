@@ -70,8 +70,15 @@ def test_ssh_files(state):
         'command="sudo -n /usr/local/bin/backupctl tui --remote",restrict,pty '
         f"{state.remote_screen_key}\n"
     )
-    assert render.render_sudoers() == (
-        "rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/backupctl tui --remote\n"
+    commands_key = "ssh-ed25519 AAAA"
+    assert render.render_authorized_keys(state, commands_key).encode() == (
+        b'command="sudo -n /usr/local/bin/backupctl tui --remote",restrict,pty '
+        + state.remote_screen_key.encode()
+        + b'\ncommand="sudo -n /usr/local/bin/backupctl remote-command",restrict ssh-ed25519 AAAA\n'
+    )
+    assert render.render_sudoers().encode() == (
+        b"rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/backupctl tui --remote\n"
+        b"rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/backupctl remote-command\n"
     )
 
 

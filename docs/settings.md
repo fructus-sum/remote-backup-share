@@ -1,6 +1,6 @@
 # Settings
 
-For anyone setting up the containers. This page lists every setting, folder, port and right of the Sender and the Keeper. The Unraid templates have the same fields.
+For anyone setting up the containers. This page explains the settings, folder mappings, ports and permissions for the Sender and Keeper. The Unraid templates include the fields needed for a typical setup.
 
 Settings are environment variables. A setting marked "first start only" is read once; remove it afterwards.
 
@@ -57,6 +57,7 @@ Image: `ghcr.io/fructus-sum/rbs-keeper`
 | --- | --- | --- | --- |
 | `RBS_PAIRING_CODE` | The pairing code from the Sender (starts with `RBS1-`). | none | First start only. The Keeper pairs, says "Paired" and stops. |
 | `RBS_START_NEW_HISTORY` | Set to `1` to pair with a Sender that has different encryption keys from the ones the backups here were made with. The older backups are kept and new ones go to new folders next to them. | none | Only while pairing. Remove it afterwards. |
+| `SENDER_ADDRESS` | The Sender's new public name and port in `name:port` form. Use it if the Keeper missed an address change. The Keeper saves it and applies the same value once, so you can remove the setting after it connects. | none | Every start |
 | `KEEPER_LIMIT_GB` | The most the backups may use, in whole gigabytes. Empty means no limit. | no limit | Every start |
 | `MAX_TRANSFER_SPEED_MBPS` | The most backup speed, in megabits per second. A whole number up to 10000. Empty or 0 means no limit. | no limit | Every start |
 | `TZ` | Your time zone. It sets the time of the daily backup (02:00). | `Europe/London` | Written into the backup settings the first time the Keeper starts after pairing. After that, change the time zone in the backup program's settings. |
@@ -99,4 +100,4 @@ This switches off Docker's default profile for that container only. If the Sende
 
 ## Checking the version
 
-The first line of each container's log is its version (`docker logs <container name>`). You can also run `docker exec <container name> rbs-sender --version` (`rbs-keeper --version` on the Keeper). The Sender's web page shows it small at the bottom of every page.
+See [Which version is running](updating.md#which-version-is-running).
