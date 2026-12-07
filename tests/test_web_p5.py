@@ -114,3 +114,14 @@ def test_safety_stop_link_opens_the_guided_variant(site2):
     assert reply.status == 200 and "choose Approve." in guided
     _, generic = site2.go("GET", f"/screen/{k.id}")
     assert "choose the folder’s name" in generic and "choose Approve." not in generic
+
+
+def test_f6_is_listed_in_the_key_help_on_remote_screen_pages():
+    k = keeper()
+    pages = (
+        web_p5.screen_page(k, "token", "ticket", True),
+        web_p5.screen_page(k, "token", "ticket", True, review_stop=True),
+        web_p5.email_page(k, None, True, "token", "ticket", True),
+    )
+    for page in pages:
+        assert "<kbd>F6</kbd> Leave the remote screen with the keyboard" in page

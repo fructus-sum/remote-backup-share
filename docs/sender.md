@@ -110,7 +110,7 @@ On a Keeper's page, choose **Open the remote screen** to use that Keeper's backu
 
 - It closes after 30 minutes without typing, when you log out, or when the Keeper stops answering. One screen per Keeper can be open at a time.
 - Nothing you type or see is logged.
-- Choose **Done, back to** your Keeper above the screen to leave. If the screen closes, choose **Open it again** to return to the same task.
+- Choose **Done, back to** your Keeper above the screen to leave. Using only the keyboard? While you are in the remote screen, press **F6** to leave it and move to the **Done** button (Tab and Esc go to the Keeper's screen, not your browser). If the screen closes, choose **Open it again** to return to the same task.
 - **On a phone:** the keys are below the remote screen. Choose **Keyboard** to type an address, a code or a word such as `yes`. Turn your phone sideways if you need more room.
 - **With a physical keyboard:** open **Keys** to see how to move around, pick an option or redraw the screen.
 

@@ -11,6 +11,7 @@ NO_SCREEN = "The remote screen is not available in this copy of the Sender."
 KEEPERS = "/keepers"
 EMAIL_STEPS = ("Set up email", "Confirm the address", "Start the backups")
 SCREEN_EXIT = "To leave the remote screen with the keyboard, press F6."
+LEAVE_KEY = ("F6", "Leave the remote screen with the keyboard and go to the Done button.")
 CHOICE = (
     "Did you make these changes? If yes, approve. If not, keep the stop and look into it first."
 )
@@ -101,7 +102,7 @@ def screen_page(
 ) -> str:
     if review_stop:
         task = f"<p>Review the changes that stopped backups on {escape(k.name)}. {CHOICE}</p>"
-        help_box = ui.keyhelp(STOP_KEYS)
+        help_box = ui.keyhelp((*STOP_KEYS, LEAVE_KEY))
         finish = "When you have made your choice, use Done to leave the remote screen."
         url = f"/screen/{k.id}?task=stop"
     else:
@@ -111,6 +112,7 @@ def screen_page(
                 ("m", "Open More, choose Settings, then choose the folder’s name."),
                 ("Arrow keys and Enter", "Move through the choices and select one."),
                 ("Esc", "Go back."),
+                LEAVE_KEY,
             )
         )
         finish = "When you have finished making changes, use Done to leave the remote screen."
@@ -159,6 +161,7 @@ def email_page(
                     'the email address", open Backups, choose Resume all frozen jobs and confirm. '
                     "If it asks you to type yes, type it.",
                 ),
+                LEAVE_KEY,
             )
         )
         body = ui.section(
