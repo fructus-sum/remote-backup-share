@@ -146,6 +146,15 @@ def gallery():
             "Fields",
             (
                 ui.field("Keeper name", "keeper", value="Carol", autocomplete="off"),
+                ui.radios(
+                    "Security",
+                    "security",
+                    (
+                        ("starttls", "Encrypted, started after connecting (STARTTLS)"),
+                        ("ssl", "Encrypted from the start (SSL)"),
+                    ),
+                    value="starttls",
+                ),
                 ui.field(
                     "New password",
                     "password",

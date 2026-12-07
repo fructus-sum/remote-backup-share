@@ -186,7 +186,12 @@ def _summary(email, email_done, stops, extra, running, paused, shown, rows) -> R
     if not email_done and paused and isinstance(email, dict):
         return Row(
             "Waiting for you to finish the email step.",
-            " ".join(["The address is confirmed. Backups start once you clear the pause.", *extra]),
+            " ".join(
+                [
+                    "The address is confirmed. Open Set up email to check the Keeper’s progress.",
+                    *extra,
+                ]
+            ),
             "wait",
             stops=stops,
             email_step=True,

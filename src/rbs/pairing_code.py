@@ -27,6 +27,7 @@ import hmac
 import ipaddress
 import json
 import re
+import socket
 from dataclasses import asdict, dataclass
 
 PREFIX = "RBS1-"
@@ -106,9 +107,58 @@ def decode(text: str, now: float) -> Code:
     return code
 
 
+DEFAULT_TUNNEL_SUBNET = ipaddress.IPv4Network("10.254.0.0/24")
+
+
+def address_allowed(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address, subnet: ipaddress.IPv4Network
+) -> bool:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return not (
+        address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address in DEFAULT_TUNNEL_SUBNET
+        or address in subnet
+    )
+
+
+def parse_endpoint(value: object, subnet: ipaddress.IPv4Network = DEFAULT_TUNNEL_SUBNET) -> str:
+    """Check a public name and port. Raises ValueError for an unusable address."""
+    text = value.strip() if isinstance(value, str) else ""
+    host, sep, port = text.rpartition(":")
+    if (
+        not sep
+        or not _HOST.fullmatch(host)
+        or host.rstrip(".").lower() == "localhost"
+        or not port.isascii()
+        or not port.isdigit()
+        or len(port) > 5
+        or not 0 < int(port) < 65536
+    ):
+        raise ValueError(
+            "The Sender address must be a public name and port, such as home.example.org:51820."
+        )
+    try:
+        address = ipaddress.ip_address(host.rstrip("."))
+    except ValueError:
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(host.rstrip(".")))
+        except OSError:
+            return text  # a name is checked after lookup
+    if not address_allowed(address, subnet):
+        raise ValueError("The Sender address cannot be used for the tunnel.")
+    return text
+
+
 def _validate(code: Code) -> None:
-    host, sep, port = code.endpoint.rpartition(":") if isinstance(code.endpoint, str) else ("",) * 3
-    ok = bool(sep) and bool(_HOST.match(host)) and port.isdigit() and 0 < int(port) < 65536
+    try:
+        parse_endpoint(code.endpoint)
+        ok = isinstance(code.endpoint, str) and code.endpoint == code.endpoint.strip()
+    except ValueError:
+        ok = False
     ok = ok and all(key_ok(v) for v in (code.sender_pub, code.bootstrap_key, code.bootstrap_psk))
     ok = ok and isinstance(code.token, str) and bool(_TOKEN.match(code.token))
     ok = ok and isinstance(code.expires, int) and not isinstance(code.expires, bool)

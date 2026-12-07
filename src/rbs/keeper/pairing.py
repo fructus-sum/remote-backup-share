@@ -53,7 +53,7 @@ from rbs import folderlist as fl
 from rbs import pairing_code as pc
 from rbs import proc
 from rbs import state as st
-from rbs.keeper import folders, render, start
+from rbs.keeper import commands, endpoint, folders, render, start
 
 USED_FILE = "pairing-used"
 PREVIOUS = "previous"
@@ -124,7 +124,15 @@ def record_used(directory: Path, text: str) -> None:
 
 # --- the older state --------------------------------------------------------------------------
 
-_STATE_FILES = ("keeper.json", "smb.credentials", "mount-mode", KEY_ID_FILE, folders.SEED)
+_STATE_FILES = (
+    "keeper.json",
+    "smb.credentials",
+    "mount-mode",
+    KEY_ID_FILE,
+    folders.SEED,
+    endpoint.FILE,
+    commands.FILE,
+)
 
 
 def backup_previous(directory: Path, names_key: Path) -> None:
@@ -432,6 +440,8 @@ class Pairing:
             if key_id and not (isinstance(key_id, str) and _KEY_ID.match(key_id)):
                 raise st.StateError("The Sender's answer was not usable.")
             st.save(state, private, reply["preshared_key"], reply["smb_password"], d)
+            (d / endpoint.FILE).unlink(missing_ok=True)
+            (d / commands.FILE).unlink(missing_ok=True)
             self.sender_key_id = key_id
             seed = reply.get("folders")
             if isinstance(seed, dict):

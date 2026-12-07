@@ -18,6 +18,8 @@ from dataclasses import dataclass
 FORMAT = 1
 PORT = 7481
 PATH = "/v1/folders"
+SENDER_PATH = "/v1/sender"
+TUNNEL_SUBNET_HEADER = "X-RBS-Tunnel-Subnet"
 MAX_BYTES = 64 * 1024
 MAX_FOLDERS = 200
 MAX_NAME = 80

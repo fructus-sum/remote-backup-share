@@ -13,7 +13,7 @@ You can have more than one Keeper (for example two friends). Each one is paired 
 
 The two sides talk only through a private WireGuard tunnel. You forward one UDP port on your router to the Sender (51820 unless you change it). The Keeper connects to it. Nothing needs forwarding on your friend's side, and the Keeper publishes no ports.
 
-Inside the tunnel the Sender offers a Keeper only these things: its own read-only file share, the list of your top folders, and a way to pair when a code is active. The Sender can reach only the Keeper's remote screen and its status. See [Security](security.md).
+Inside the tunnel the Sender offers a Keeper only these things: its own read-only file share, the list of your top folders, and a way to pair when a code is active. The Sender can reach the Keeper's remote screen and read its status. A second key lets the Sender's web page approve safety stops and set up alert email. The key can only do those two things. See [Security](security.md).
 
 If the tunnel breaks, the Keeper finds its way back by itself. See [When things fail](#what-happens-when-things-fail).
 
@@ -58,7 +58,9 @@ Your friend (or you, on the remote screen) can change these for each folder. See
 | Changed and deleted together | 20% and at least 150 files |
 | Data changed or deleted | 25% of the amount of data |
 
-If you made the changes yourself, approve the stop on the remote screen. If you did not, keep it and look into it first. The Sender's page lists the file names involved under **Review the stop**. See [The Sender](sender.md#safety-stops).
+Choose **Review the stop** on the Sender's page to see the file names. If you made the changes, approve the stop with an emailed code. On the remote screen, press `s`, choose the stop, review the files and choose **Approve**. An updated Keeper asks for the emailed code there too. If you did not make the changes, keep the stop and look into it first. See [The Sender](sender.md#safety-stops).
+
+Set up alert email on the Sender’s web page after saving your recovery kit. Send a test email, then confirm the alert address with the emailed code. An updated Keeper lifts its setup hold and starts a backup cycle by itself. See [Email step](sender.md#email-step).
 
 The first backup of each folder is a full copy, so it takes as long as copying everything once. After that only changes are sent.
 

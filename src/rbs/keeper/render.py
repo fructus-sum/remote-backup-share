@@ -193,6 +193,7 @@ table inet rbs {{
   }}
   chain output {{
     type filter hook output priority 0; policy drop;
+    ip daddr {state.sender_addr} oifname != "{w}" drop
     oifname "lo" accept
     ct state established,related accept
     oifname != "{w}" accept
@@ -231,9 +232,13 @@ def forced_command() -> str:
     return f"sudo -n {BACKUPCTL} tui --remote"
 
 
-def render_authorized_keys(state: KeeperState) -> str:
-    return f'command="{forced_command()}",restrict,pty {state.remote_screen_key}\n'
+def render_authorized_keys(state: KeeperState, commands_key: str = "") -> str:
+    screen = f'command="{forced_command()}",restrict,pty {state.remote_screen_key}\n'
+    if not commands_key:
+        return screen
+    return screen + f'command="sudo -n {BACKUPCTL} remote-command",restrict {commands_key}\n'
 
 
 def render_sudoers() -> str:
-    return f"{REMOTE_USER} ALL=(root) NOPASSWD: {BACKUPCTL} tui --remote\n"
+    rule = f"{REMOTE_USER} ALL=(root) NOPASSWD: {BACKUPCTL}"
+    return f"{rule} tui --remote\n{rule} remote-command\n"

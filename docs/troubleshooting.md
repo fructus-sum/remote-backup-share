@@ -40,15 +40,15 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 | "Can't reach this Keeper since ...", small print "The private connection is down." | Check that your friend's Keeper is running and online, and that the Sender's UDP port is forwarded and `SENDER_ENDPOINT` is a name or address and port the Keeper can reach |
 | "Can't reach this Keeper ...", small print "The private connection is up, but the Keeper did not answer." | The Keeper container is stuck or starting. Ask your friend to restart it |
 | "Waiting for you to set up email." | Save the recovery kit, then follow the [email step](sender.md#email-step) from the Keeper’s page |
-| "Waiting for you to finish the email step." | Follow the last step under [Email step](sender.md#email-step) to clear the pause |
-| "Paused: a safety stop needs you." | Choose **Review the stop**. See [Safety stops](sender.md#safety-stops) |
+| "Waiting for you to finish the email step." | The address is confirmed. Give an updated Keeper a minute to lift the email hold and start a backup cycle. If you use an older Keeper, follow the instructions above its remote screen |
+| "Paused: a safety stop needs you." | Choose **Review the stop**. If you made the changes, approve with the code sent to your alert address. On the remote screen, press `s`, choose the stop and review the files before choosing **Approve**. An updated Keeper asks for the emailed code there too. See [Safety stops](sender.md#safety-stops) |
 | "Copy is overdue." / "Last copy failed." | If the Keeper cannot reach the share, it tries again every 15 minutes. For repeated failures, check the Keeper’s log and free space |
 | "The Keeper is short of space, so copies are being skipped." | Free space on the Keeper, or raise `KEEPER_LIMIT_GB` |
 | "Your encryption keys are not the ones (name)'s backups were made with. Restore your settings folder or rebuild from your recovery kit." | The Sender has other keys than when this Keeper's backups were made, so it no longer shares with it. Put your old settings folder back, or rebuild the Sender from your recovery kit, and restart it |
 | A home-page notice "(name) has not been in touch for 3 days. Ask its owner to check that the NAS and the Keeper container are on." | The Keeper has been silent for over 2 days. Ask your friend to check it |
 | "N links in your files are not being backed up" | See [Limits](limitations.md#links) |
 | "'photos' was renamed to 'pictures' (or is gone)." | The old backups stay on each Keeper. To stop the warnings, remove the old job on each Keeper's remote screen: More, Settings, (old name), Remove this job |
-| **Working** says "Waiting to apply your list." | Wait for the Sender to apply the list. See [Files to skip](sender.md#files-to-skip) for how long it waits |
+| **Working** says "Waiting to apply your lists." | Wait for the Sender to apply the list. See [Files to skip](sender.md#files-to-skip) for how long it waits |
 | "Line N has a character that cannot be used here" in **Files to skip** | Remove that character. `( ) [ ] { } + | ^` and `\` can't be used |
 
 ## Pairing (on the Keeper)
@@ -82,3 +82,8 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 ## Getting files back
 
 See [If something goes wrong](restore.md#if-something-goes-wrong) in the restore guide.
+
+
+## I changed my address or port
+
+If the old address still works, follow [the Sender's address change steps](sender.md#changing-your-address-or-port). If you already changed the address and a Keeper can't connect, send your friend the new public name and port. Ask them to add `SENDER_ADDRESS=name:port` to the Keeper's settings and restart it. Then check that the Keeper can open the Sender's share. Your friend can remove the setting after the Keeper connects.

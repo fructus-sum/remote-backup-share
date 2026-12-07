@@ -28,7 +28,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from rbs import state as st
+from rbs.folderlist import job_id
 from rbs.sender import (
+    commands,
     folders,
     kitcheck,
     pairing,
@@ -36,6 +38,7 @@ from rbs.sender import (
     skip,
     store,
     web_auth,
+    web_commands,
     web_guide,
     web_kit,
     web_p3,
@@ -49,6 +52,11 @@ from rbs.sender import (
 )
 
 MAX_BODY = 4096
+MAX_COMMAND_BODY = 32 * 1024
+COMMAND_ROUTE = re.compile(r"/(stops|email)/([0-9a-f]{6})")
+MAX_FOLDER_SKIP_BODY = 512 * 1024
+FOLDER_ID = r"f-[0-9a-f]{10}"
+FOLDER_SKIP_ROUTE = re.compile(rf"/files/skip/({FOLDER_ID})(?:/(move|delete))?")
 MAX_KIT_BODY = 256 * 1024  # the recovery kit pasted on the set-up page
 PORT = render.WEB_PORT
 COOKIE = "rbs_session"
@@ -223,6 +231,8 @@ def home_page(
     password_saved: bool = False,
     silent: list[str] | None = None,
     folder_snapshot: tuple | None = None,
+    address_status: dict[str, bool] | None = None,
+    folder_problem: str | None = None,
     url: str = "/",
 ) -> str:
     pairing_ids = {w.keeper_id for w in waiting if w.keeper_id}
@@ -332,6 +342,32 @@ def home_page(
         else ""
     )
     messages.extend(map(web_ui.HTML, folder_messages))
+    if folder_problem:
+        messages.append(web_ui.message("problem", folder_problem))
+    if address_status:
+        missing = [k.name for k in keepers if not address_status[k.id]]
+        if missing:
+            names = (
+                " and ".join(missing)
+                if len(missing) < 3
+                else (f"{', '.join(missing[:-1])}, and {missing[-1]}")
+            )
+            verb, pronoun = ("doesn't", "it does") if len(missing) == 1 else ("don't", "they do")
+            messages.append(
+                web_ui.message(
+                    "attention",
+                    f"{names} {verb} have your new address yet. "
+                    f"Keep the old one working until {pronoun}.",
+                    action=("See Keepers", "/keepers"),
+                )
+            )
+        else:
+            messages.append(
+                web_ui.message(
+                    "success",
+                    "Every Keeper has your new address. You can now change your router or port.",
+                )
+            )
     keeper_rows = [web_p3.keeper_card(k, row, home=True) for k, row in shown]
     keeper_rows.extend(web_p3.waiting_card(w, csrf) for w in waiting)
     if not keeper_rows:
@@ -357,7 +393,7 @@ def home_page(
         web_ui.HTML(folder_html),
         web_ui.button_row(
             web_ui.button("Recovery kit", "/recovery", kind="quiet"),
-            web_ui.button("Files to skip", "/skip", kind="quiet"),
+            web_ui.button("Files to skip for all folders", "/skip", kind="quiet"),
             web_ui.button("Getting files back", "/restore-help", kind="quiet"),
         ),
     )
@@ -397,8 +433,10 @@ class Context:
     skip_waiting: Callable[[], list[str]] = lambda: []  # Keepers whose running backup it awaits
     skip_pending: Callable[[], bool] = lambda: False  # the saved skip list is not applied yet
     skip_changed: Callable[[], None] = lambda: None  # tells the Sender to look at it now
+    sender_address: folders.SenderAddress | None = None
     checks: dict[str, list[float]] = field(default_factory=dict)  # kit checks per session
     checks_lock: threading.Lock = field(default_factory=threading.Lock)
+    command_runner: commands.Runner = field(init=False)
 
     def check_allowed(self, session: str) -> bool:
         """At most CHECKS_PER_WINDOW kit checks per session in CHECKS_WINDOW seconds."""
@@ -415,6 +453,7 @@ class Context:
             return True
 
     def __post_init__(self) -> None:
+        self.command_runner = commands.Runner(self.directory)
         if self.assets is None:
             self.assets = web_screen.load_assets(
                 Path(os.environ.get("RBS_XTERM_DIR", str(web_screen.XTERM_DIR)))
@@ -542,11 +581,15 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             try:
                 self._route(method)
             except st.StateError as exc:
-                self._send(400, error_page(str(exc)))
+                safe = method == "POST" and COMMAND_ROUTE.fullmatch(self.path.partition("?")[0])
+                self._send(400, error_page("The Sender could not do that." if safe else str(exc)))
             except OSError:
                 pass  # the browser went away
             except Exception as exc:
-                pairing.log(f"web page error: {exc}")
+                if method == "POST" and COMMAND_ROUTE.fullmatch(self.path.partition("?")[0]):
+                    pairing.log("Keeper command page failed.")
+                else:
+                    pairing.log(f"web page error: {exc}")
                 try:
                     self._send(500, error_page("The Sender could not do that."))
                 except OSError:
@@ -567,8 +610,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if method == "POST":
                 if not self._origin_ok():
                     return self._send(403, error_page("That request did not come from this page."))
-                big = path in ("/setup/rebuild", "/kit/check", "/skip")
-                form = self._form(MAX_KIT_BODY if big else MAX_BODY)
+                folder_skip = path.startswith("/files/skip/")
+                big = folder_skip or path in ("/setup/rebuild", "/kit/check", "/skip")
+                limit = MAX_FOLDER_SKIP_BODY if folder_skip else MAX_KIT_BODY if big else MAX_BODY
+                if COMMAND_ROUTE.fullmatch(path):
+                    limit = MAX_COMMAND_BODY
+                form = self._form(limit)
                 if form is None:
                     return self._send(400, error_page("That request was not understood."))
                 if path == "/login":
@@ -664,11 +711,14 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if path == "/":
                 done = parse_qs(query).get("done", [""])[0]
                 rows, checked = ctx.monitor.snapshot()
+                keepers = store.load(ctx.directory)
                 page = home_page(
-                    store.load(ctx.directory), pending(ctx.directory), rows, checked, csrf,
+                    keepers, pending(ctx.directory), rows, checked, csrf,
                     done, ctx.links(), kit_saved=bool(web_kit.saved_date(ctx.directory)),
                     password_saved=ctx.env_password in ("saved", "unchanged"), silent=ctx.silent(),
                     folder_snapshot=ctx.folders() if ctx.folders else None,
+                    address_status=self._address_status(keepers),
+                    folder_problem=skip.folder_problem(ctx.directory),
                     url=f"/?{query}" if query else "/",
                 )  # fmt: skip
                 return self._send(200, page)
@@ -677,8 +727,13 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._static(match[1])
             match = re.fullmatch(r"/(screen|stops|email)/([0-9a-f]{6})", path)
             if match:
+                params = parse_qs(query)
                 return self._keeper_page(
-                    match[1], match[2], csrf, review_stop=parse_qs(query).get("task") == ["stop"]
+                    match[1],
+                    match[2],
+                    csrf,
+                    review_stop=params.get("task") == ["stop"],
+                    screen=params.get("screen") == ["1"],
                 )
             if path == "/password":
                 return self._send(303, "", location="/account")
@@ -695,10 +750,23 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, web_p6.kit_check_page(csrf, self.nonce))
             if path == "/files":
                 scan = ctx.folders() if ctx.folders else (False, None, None)
+                try:
+                    lists = skip.load_folders(ctx.directory)
+                    orphans = skip.orphan_lists(ctx.directory)
+                    problem = None
+                except st.StateError as exc:
+                    lists, orphans, problem = {}, {}, str(exc)
                 return self._send(
                     200,
                     web_p6.files_page(
-                        csrf, scan, store.load(ctx.directory), ctx.monitor.snapshot(), ctx.links()
+                        csrf,
+                        scan,
+                        store.load(ctx.directory),
+                        ctx.monitor.snapshot(),
+                        ctx.links(),
+                        lists,
+                        orphans,
+                        problem,
                     ),
                 )
             if path == "/skip":
@@ -706,12 +774,11 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, web_p6.skip_page(skip.load(ctx.directory), csrf, done=done))
             if path == "/skip/defaults":
                 return self._send(200, web_p6.skip_defaults_page(csrf))
+            match = FOLDER_SKIP_ROUTE.fullmatch(path)
+            if match:
+                return self._folder_skip(path, match, csrf, query=query)
             if path == "/working":
-                if ctx.skip_pending():
-                    url = f"/working?{query}" if query else "/working"
-                    return self._send(200, web_p6.working_page(csrf, ctx.skip_waiting(), url=url))
-                done = "defaults" if parse_qs(query).get("done") == ["defaults"] else "saved"
-                return self._send(303, "", location=f"/skip?done={done}")
+                return self._working(query, csrf)
             if path == "/add":
                 return self._send(303, "", location="/keepers/add")
             if path == "/keepers/add":
@@ -733,6 +800,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 keeper = self._keeper(match[1])
                 if keeper is None:
                     return self._send(404, error_page("That Keeper is not here any more.", csrf))
+                address_status = self._address_status(store.load(ctx.directory))
                 return self._send(
                     200,
                     web_p3.keeper_page(
@@ -740,6 +808,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                         ctx.monitor.snapshot()[0].get(keeper.id),
                         csrf,
                         kit_saved=bool(web_kit.saved_date(ctx.directory)),
+                        has_address=address_status.get(keeper.id),
+                        endpoint=ctx.sender_address.endpoint if address_status else "",
+                        nonce=self.nonce,
                     ),
                 )
             match = re.fullmatch(r"/remove/([0-9a-f]{6})", path)
@@ -750,28 +821,177 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, web_p3.remove_page(keeper, csrf))
             self._send(404, error_page("There is nothing here.", csrf))
 
-        def _keeper_page(self, kind: str, keeper_id: str, csrf: str, *, review_stop: bool) -> None:
+        def _read_stops(self, keeper: store.Keeper) -> list[web_stops.Stop] | None:
+            try:
+                return ctx.stops(keeper)
+            except (OSError, web_stops.Unreadable):
+                return None
+
+        def _email_current(self, keeper: store.Keeper) -> int:
+            row = ctx.monitor.snapshot()[0].get(keeper.id)
+            if row is None:
+                return 1
+            if row.email_current:
+                return row.email_current
+            return (
+                4
+                if not row.email_step
+                and row.level != "bad"
+                and row.text != "Checking this Keeper..."
+                else 1
+            )
+
+        def _keeper_page(
+            self, kind: str, keeper_id: str, csrf: str, *, review_stop: bool, screen: bool
+        ) -> None:
             keeper = self._keeper(keeper_id)
             if keeper is None:
                 return self._send(404, error_page("That Keeper is not here any more.", csrf))
             available = bool(ctx.assets)
+            capable = kind != "screen" and commands.ready(ctx.directory, keeper)
             if kind == "stops":
-                try:
-                    stops = ctx.stops(keeper)
-                except (OSError, web_stops.Unreadable):
-                    stops = None
                 return self._send(
                     200,
-                    web_p5.stops_page(keeper, stops, csrf, folders.job_names(ctx.directory)),
+                    web_p5.stops_page(
+                        keeper,
+                        self._read_stops(keeper),
+                        csrf,
+                        folders.job_names(ctx.directory),
+                        can_approve=capable,
+                    ),
+                )
+            saved = bool(web_kit.saved_date(ctx.directory))
+            if kind == "email" and saved and capable and not screen:
+                return self._send(
+                    200, web_commands.email_page(keeper, csrf, self._email_current(keeper))
                 )
             ticket = ctx.tickets.issue(self.session.sha, keeper.id) if available else ""
             if kind == "screen":
                 page = web_p5.screen_page(keeper, csrf, ticket, available, review_stop=review_stop)
             else:
                 row = ctx.monitor.snapshot()[0].get(keeper.id)
-                saved = bool(web_kit.saved_date(ctx.directory))
-                page = web_p5.email_page(keeper, row, saved, csrf, ticket, available)
+                page = web_p5.email_page(
+                    keeper, row, saved, csrf, ticket, available, automatic=capable
+                )
             self._send(200, page, terminal=True)
+
+        def _approve_stop(self, keeper: store.Keeper, form: dict[str, str], csrf: str) -> None:
+            stop_id = form.get("stop", "")
+            action = form.get("action", "")
+            if not commands.stop_id_ok(stop_id) or action not in {"send", "approve"}:
+                return self._send(400, error_page("That request was not understood.", csrf))
+            stops = self._read_stops(keeper)
+            names = folders.job_names(ctx.directory)
+            stop = next((stop for stop in stops or [] if stop.id == stop_id), None)
+            folder = names.get(stop.job, stop.job) if stop else ""
+            fields = {"stop": stop_id}
+            if action == "approve":
+                fields["code"] = "".join(form.get("code", "").split())
+            if stops is None:
+                answer = commands.Answer()
+            elif stop is None:
+                answer = commands.Answer("not_open")
+            elif stop.groups is None and not stop.spot_check:
+                answer = commands.Answer("refused")
+            elif "code" in fields and not re.fullmatch(r"[0-9]{8}", fields["code"]):
+                answer = commands.Answer("bad_code")
+            else:
+                answer = ctx.command_runner.run(keeper, "stop-approve", fields)
+            if answer.result == "approved":
+                refreshed = self._read_stops(keeper)
+                stops = [
+                    stop
+                    for stop in (stops if refreshed is None else refreshed)
+                    if stop.id != stop_id
+                ]
+                ctx.monitor.trigger()
+            elif answer.result in {"stop_changed", "not_open"}:
+                stops = self._read_stops(keeper)
+            return self._send(
+                200,
+                web_p5.stops_page(
+                    keeper,
+                    stops,
+                    csrf,
+                    names,
+                    can_approve=True,
+                    feedback=(stop_id, folder, answer),
+                ),
+            )
+
+        def _email_command(self, keeper: store.Keeper, form: dict[str, str], csrf: str) -> None:
+            if not web_kit.saved_date(ctx.directory):
+                return self._send(403, error_page("Save your recovery kit first.", csrf))
+            step = form.get("action", "")
+            action = web_commands.EMAIL_ACTIONS.get(step)
+            if action is None:
+                return self._send(400, error_page("That request was not understood.", csrf))
+            view = web_commands.EmailView(action=step)
+            current = self._email_current(keeper)
+            fields: dict[str, str | int] = {}
+            status = 200
+            if step == "save":
+                mail_password = form.get("password", "")
+                web_password = form.get("web_password", "")
+                # Keep only non-secret fields and do not echo a password copied into another field.
+                values = {key: form.get(key, "").strip() for key in web_commands.EMAIL_FIELDS}
+                view.values = {
+                    key: value
+                    if not any(s and s in value for s in (mail_password, web_password))
+                    else ""
+                    for key, value in values.items()
+                }
+                if len(web_password) > 500:
+                    return self._send(400, error_page("That request was not understood.", csrf))
+                checked = ctx.auth.attempt(web_password, new_session=False)
+                if checked.kind == "locked":
+                    view.password_error = lock_message(checked.until)
+                    status = 429
+                elif checked.kind != "ok":
+                    view.password_error = "That password is not right."
+                    status = 401
+                elif not (
+                    values["security"] in {"starttls", "ssl"}
+                    and re.fullmatch(r"[0-9]{1,5}", values["port"])
+                    and 1 <= int(values["port"]) <= 65535
+                    and values["server"]
+                    and values["to"]
+                    and "@" in values["to"]
+                    and (not values["from"] or "@" in values["from"])
+                    and all(len(value) <= 1000 for value in (*values.values(), mail_password))
+                ):
+                    view.answer = commands.Answer("invalid_mail")
+                    status = 400
+                else:
+                    fields = {**values, "port": int(values["port"]), "password": mail_password}
+                    if not values["from"]:
+                        if "@" in values["user"]:
+                            fields["from"] = values["user"]
+                        else:
+                            del fields["from"]
+            elif step in {"confirm", "save-confirm"}:
+                code = "".join(form.get("code", "").split())
+                if re.fullmatch(r"[0-9]{8}", code):
+                    fields["code"] = code
+                else:
+                    view.answer = commands.Answer("bad_code")
+            if view.answer is None and not view.password_error:
+                view.answer = ctx.command_runner.run(keeper, action, fields)
+                if view.answer.result in {"saved", "confirmed"}:
+                    ctx.monitor.trigger()
+            return self._send(status, web_commands.email_page(keeper, csrf, current, view))
+
+        def _keeper_command(
+            self, kind: str, keeper_id: str, form: dict[str, str], csrf: str
+        ) -> None:
+            keeper = self._keeper(keeper_id)
+            if keeper is None:
+                return self._send(404, error_page("That Keeper is not here any more.", csrf))
+            if not commands.ready(ctx.directory, keeper):
+                return self._send(403, error_page("Use the remote screen for this Keeper.", csrf))
+            if kind == "stops":
+                return self._approve_stop(keeper, form, csrf)
+            return self._email_command(keeper, form, csrf)
 
         def _refuse(self, status: int, message: str) -> None:
             self._send(status, error_page(message))
@@ -935,6 +1155,117 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(400, page)
             self._send(303, "", location="/?done=rebuilt" if path == "/setup/rebuild" else "/kit")
 
+        def _address_status(self, keepers):
+            return (
+                ctx.sender_address.change_status(keepers, ctx.now()) if ctx.sender_address else {}
+            )
+
+        def _current_folders(self):
+            return {job_id(f.enc): f.name for f in folders.load_record(ctx.directory).folders}
+
+        def _working(self, query, csrf):
+            options = parse_qs(query)
+            source = options.get("from", [""])[0]
+            done = "defaults" if options.get("done") == ["defaults"] else "saved"
+            back = ("Files to skip", "/skip")
+            location = f"/skip?done={done}"
+            if re.fullmatch(FOLDER_ID, source):
+                name = self._current_folders().get(source)
+                if name is not None:
+                    back = (f"Files to skip in {name}", f"/files/skip/{source}")
+                    location = f"{back[1]}?done=saved"
+                else:
+                    back = ("Your files", "/files")
+                    location = "/files"
+            elif source == "files":
+                back = ("Your files", "/files")
+                location = "/files"
+            if ctx.skip_pending():
+                url = f"/working?{query}" if query else "/working"
+                return self._send(
+                    200, web_p6.working_page(csrf, ctx.skip_waiting(), url=url, back=back)
+                )
+            return self._send(303, "", location=location)
+
+        def _folder_skip(self, path, match, csrf, *, query="", form=None):
+            ident, action = match.groups()
+            targets = self._current_folders()
+            if action:
+                name = skip.orphan_lists(ctx.directory).get(ident)
+            else:
+                name = targets.get(ident)
+            if name is None:
+                return self._send(
+                    404, error_page("That folder or list is not here any more.", csrf)
+                )
+
+            if action is None and not skip.folder_name_supported(name):
+                return self._send(400, web_p6.unsupported_folder_skip_page(csrf))
+            if action == "move":
+                targets = {
+                    ident: target
+                    for ident, target in targets.items()
+                    if skip.folder_name_supported(target)
+                }
+
+            lines = skip.load_folders(ctx.directory).get(name, [])
+            options = parse_qs(query)
+            preferred = options.get("to", [None])[0]
+            if preferred is not None and (action != "move" or preferred not in targets):
+                return self._send(404, error_page("That folder is not here any more.", csrf))
+            text = "\n".join(lines)
+            error = None
+            if form is not None:
+                try:
+                    if action == "move":
+                        target = form.get("to", "")
+                        if target not in targets:
+                            return self._send(
+                                404, error_page("That folder is not here any more.", csrf)
+                            )
+                        preferred = target
+                        skip.move_folder(ctx.directory, ident, target)
+                    elif action == "delete":
+                        if form.get("confirm") != "yes":
+                            return self._send(303, "", location=path)
+                        skip.delete_orphan(ctx.directory, ident)
+                    else:
+                        text = form.get("skip", "")
+                        skip.save_folder(ctx.directory, name, text)
+                except (st.StateError, OSError) as exc:
+                    error = (
+                        str(exc) if isinstance(exc, st.StateError) else "Could not save the list."
+                    )
+                    if (
+                        action == "move"
+                        and error == f"There are too many lines (at most {skip.MAX_PATTERNS})."
+                    ):
+                        error = "That folder's list would be too long."
+                    elif error == "A line in a folder's list cannot start with !.":
+                        error = "Lines can't start with !"
+                else:
+                    ctx.skip_changed()
+                    source = "files" if action else ident
+                    return self._send(303, "", location=f"/working?from={source}")
+
+            if action == "move":
+                page = web_p6.move_list_page(
+                    csrf, path, name, targets, preferred=preferred, error=error
+                )
+            elif action == "delete":
+                page = web_p6.delete_list_page(csrf, path, name, len(lines), error=error)
+            else:
+                page = web_p6.folder_skip_page(
+                    csrf,
+                    path,
+                    name,
+                    skip.load(ctx.directory),
+                    text,
+                    error=error,
+                    saved=options.get("done") == ["saved"],
+                )
+            return self._send(400 if error else 200, page)
+
         def _skip(self, path: str, form: dict[str, str], csrf: str) -> None:
             defaults = path == "/skip/defaults"
             if defaults and form.get("confirm") != "yes":
@@ -966,6 +1297,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._setup(path, form, csrf)
             if ctx.waiting() and path not in ("/password", "/logout"):
                 return self._send(303, "", location="/")
+            command = COMMAND_ROUTE.fullmatch(path)
+            if command:
+                return self._keeper_command(command[1], command[2], form, csrf)
             if path == "/kit":
                 return self._kit(form, csrf)
             if path == "/password":
@@ -985,6 +1319,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
             if path in ("/skip", "/skip/defaults"):
                 return self._skip(path, form, csrf)
+            match = FOLDER_SKIP_ROUTE.fullmatch(path)
+            if match:
+                return self._folder_skip(path, match, csrf, form=form)
             if path in ("/add", "/keepers/add"):
                 name = form.get("name", "").strip()
                 try:

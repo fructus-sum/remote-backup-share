@@ -6,6 +6,8 @@ For the friend who keeps a copy of someone else's files. You do not need to unde
 
 You keep a locked (encrypted) copy of a friend's files on your NAS or computer, in dated versions. **You can't read the files, and nobody who has your NAS can.** If your friend's NAS is lost, they ask you for a copy.
 
+The Keeper in release 0.1.20 uses Backup Controller 0.6.0.
+
 You need Docker and enough free space for your friend’s files and the copies you keep. Ask your friend how much space their files take. The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
 
 ## Installing and pairing
@@ -14,7 +16,7 @@ You need Docker and enough free space for your friend’s files and the copies y
 2. Use the Compose example in the [README](../README.md#the-keeper-at-your-friends), or the Unraid template. Put the code in `RBS_PAIRING_CODE`, set your time zone, and map the five folders. Every setting is explained in [Settings](settings.md#the-keeper).
 3. Start the container. It checks the connection and says **Paired. Remove the pairing settings and start the container again.** Then it stops. That is normal.
 4. Remove `RBS_PAIRING_CODE` and start the container again. It now runs normally.
-5. Your friend sets up an email address for alerts on their Sender's page (the "email step"). Until that is done, the Keeper holds its backups. The log says "Backups are on hold: Waiting for the owner to confirm the email address." You do not need to do anything.
+5. Your friend sets up an email address for alerts on their Sender's page (the "email step"). Until that is done, the Keeper holds its backups. The log says "Backups are on hold: Waiting for the owner to confirm the email address." When your friend confirms the address, the Keeper lifts the email hold and starts a backup cycle. The log says “Email confirmed. The backup hold was lifted and a backup cycle started.” You do not need to do anything.
 
 If you start the container again with a used code, it says "This pairing code has already been used. Remove it from the container settings and start again."
 
@@ -57,7 +59,7 @@ To hand a copy to your friend, see [Getting your files back](restore.md#part-1-f
 
 ## Email alerts
 
-The Keeper sends its alerts (failed backups, safety stops, a monthly report) to the email address your friend sets up for it, not to you. Your friend sets it up from their Sender's page. You do not have to enter any mailbox details.
+The Keeper sends its alerts (failed backups, safety stops, a monthly report) to the email address your friend sets up for it, not to you. Your friend sets it up from their Sender's page. You do not have to enter any mailbox details. The Keeper stores the mail password your friend supplies.
 
 ## Changing the backup rules
 
@@ -81,7 +83,7 @@ Press `m` (More), choose **Settings**, then the folder's name (the plain name, f
 
 Move with the arrow keys, open with Enter, go back with Esc, press `?` for help and `q` to quit.
 
-On the remote screen, changes that could lose backups (keeping fewer copies, changing the folder, mode or what is left out, looser safety limits, a new schedule, removing a job, email changes) first email a code to the alert address. On the Keeper's own terminal they need no code.
+On the remote screen, changes that could lose backups (keeping fewer copies, changing the folder, mode or what is left out, looser safety limits, a new schedule, removing a job, email changes) first email a code to the alert address. Approving a safety stop on the remote screen also needs an emailed code. On the Keeper's own terminal these actions need no code.
 
 The Keeper can only back up the Sender's share folder. Adding a job for any other folder (for example the Keeper's own settings or backups) is refused.
 
@@ -100,3 +102,10 @@ From the remote screen, your friend can schedule deletion of backups from remove
 ## What the Keeper does when it starts
 
 In order: it brings up the private tunnel, sets its firewall, applies the speed limit, mounts your friend's share read-only, writes the first settings, limits the program to the share folder, sets up each folder's job, and starts the backup program. The log says what it is doing, in plain words, and its first line is the version.
+
+
+## When the Sender's address changes
+
+While your Keeper is connected, it can learn the Sender's new name and port. It keeps using the working address until it loses contact. It then tries the addresses it holds and switches when the Sender answers on the new one.
+
+If your Keeper was off and missed the change, ask the owner for the new name and port. Add `SENDER_ADDRESS=name:port` to the Keeper's settings, using the address they gave you, and restart the Keeper. After it connects, you can remove the setting. Pairing again clears saved address changes.

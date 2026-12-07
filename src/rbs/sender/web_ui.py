@@ -100,7 +100,7 @@ text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;justi
 min-height:48px;text-align:center;max-width:100%}
 .primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .danger{background:var(--bad);border-color:var(--bad);color:var(--accent-ink)}
-input[type=text],input[type=password],input[type=file],textarea{font:inherit;width:100%;
+input[type=text],input[type=password],input[type=email],input[type=file],textarea{font:inherit;width:100%;
 padding:var(--s2);border:1px solid var(--line);border-radius:var(--r-control);min-height:48px;
 background:var(--surface);color:var(--ink)}
 input[type=file]{height:48px}
@@ -108,6 +108,7 @@ textarea{font-family:monospace;font-size:.8rem;height:10rem}
 #skip{height:22rem}
 label{display:block;margin:var(--s2) 0 var(--s1)}
 form{margin:0}
+main form+form{margin-top:var(--s2)}
 ol li{margin:var(--s2) 0}
 pre{background:var(--surface);border:1px solid var(--hair);border-radius:var(--r-control);
 padding:var(--s3);white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
@@ -149,6 +150,9 @@ background:var(--bad);border-color:var(--bad);color:var(--accent-ink)}
 .ui-field textarea[rows]{height:auto}
 .ui-field.has-error :is(input,textarea){border-color:var(--bad)}
 .ui-field .ui-problem{color:var(--state-ink)}
+.ui-radios{border:0;padding:0;margin:var(--s3) 0}
+.ui-radios label{display:flex;align-items:baseline;gap:var(--s2);margin:var(--s2) 0}
+.ui-radios input{width:auto;height:auto;flex:none}
 .ui-steps{padding-inline-start:var(--s6)}
 .ui-steps [aria-current=step]{font-weight:bold}
 .ui-disclosure summary{min-height:48px;cursor:pointer;padding:var(--s3) 0}
@@ -359,8 +363,10 @@ def field(
     required=False,
     maxlength=None,
     spellcheck=None,
+    inputmode=None,
+    ident=None,
 ):
-    ident = escape(name)
+    ident = escape(ident or name)
     descriptions = []
     feedback = ""
     if hint is not None:
@@ -369,7 +375,7 @@ def field(
     if error is not None:
         descriptions.append(f"{ident}-error")
         feedback += f'<div id="{ident}-error" class="ui-problem">{escape(error)}</div>'
-    attrs = f'id="{ident}" name="{ident}"'
+    attrs = f'id="{ident}" name="{escape(name)}"'
     if required:
         attrs += " required"
     if maxlength is not None:
@@ -380,6 +386,8 @@ def field(
         attrs += ' aria-invalid="true"'
     if autocomplete is not None:
         attrs += f' autocomplete="{escape(autocomplete)}"'
+    if inputmode is not None:
+        attrs += f' inputmode="{escape(inputmode)}"'
     if spellcheck is not None:
         attrs += f' spellcheck="{str(bool(spellcheck)).lower()}"'
     if kind == "textarea":
@@ -391,6 +399,19 @@ def field(
     css = "ui-field has-error" if error is not None else "ui-field"
     return HTML(
         f'<div class="{css}"><label for="{ident}">{escape(label)}</label>{control}{feedback}</div>'
+    )
+
+
+def radios(label, name, choices, *, value):
+    options = []
+    for key, text in choices:
+        checked = " checked" if key == value else ""
+        options.append(
+            f'<label><input type="radio" name="{escape(name)}" value="{escape(key)}"'
+            f"{checked}> {escape(text)}</label>"
+        )
+    return HTML(
+        f'<fieldset class="ui-radios"><legend>{escape(label)}</legend>{"".join(options)}</fieldset>'
     )
 
 

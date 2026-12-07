@@ -1,6 +1,7 @@
 """The Keeper's start-up. Runs under tini and ends by becoming `backupctl container run`.
 
 Order (see the design): checks, WireGuard, firewall, SMB mount, size limit, sshd, then BC.
+The email hold guarantees no backup runs until an address is confirmed.
 """
 
 from __future__ import annotations
@@ -8,13 +9,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from rbs import proc, speed
 from rbs import state as st
-from rbs.keeper import folders, render, watch
+from rbs.keeper import commands, endpoint, folders, render, watch
 from rbs.proc import run, wg_interface_create
 from rbs.version import banner
 
@@ -59,7 +62,13 @@ def prepare_folders() -> None:
 
 
 def wireguard_configure(
-    state: st.KeeperState, private_key: str, preshared_key: str, runner: Callable = run
+    state: st.KeeperState,
+    private_key: str,
+    preshared_key: str,
+    runner: Callable = run,
+    *,
+    address_record: endpoint.Addresses | None = None,
+    point_at_sender: bool = True,
 ) -> None:
     """Load the keys into wg0 (replacing all peers) and point the peer at the Sender."""
     conf = render.render_wg_conf(state, private_key, preshared_key)
@@ -69,7 +78,8 @@ def wireguard_configure(
         runner(["wg", "setconf", "wg0", str(path)])
     finally:
         path.unlink(missing_ok=True)
-    set_endpoint(state, runner)
+    if point_at_sender:
+        set_endpoint(state, runner, address_record=address_record)
 
 
 def wireguard_up(
@@ -78,6 +88,8 @@ def wireguard_up(
     userspace: bool,
     runner: Callable = run,
     keys: tuple[str, str] | None = None,
+    *,
+    address_record: endpoint.Addresses | None = None,
 ) -> str:
     """Bring up wg0. Returns "kernel" or "userspace". `keys` (private, preshared) are used
     when given (pairing's one-time keys), otherwise the saved ones."""
@@ -86,7 +98,7 @@ def wireguard_up(
         st.load_private_key(directory),
         st.load_preshared_key(directory),
     )
-    wireguard_configure(state, private, preshared, runner)
+    wireguard_configure(state, private, preshared, runner, address_record=address_record)
     runner(["ip", "addr", "add", f"{state.keeper_addr}/32", "dev", "wg0"])
     runner(["ip", "link", "set", "wg0", "up"])
     runner(["ip", "route", "add", f"{state.sender_addr}/32", "dev", "wg0"])
@@ -110,24 +122,38 @@ def set_endpoint_to(state: st.KeeperState, target: str, runner: Callable = run) 
     return runner(["wg", "set", "wg0", "peer", state.sender_pub, "endpoint", target], check=False)
 
 
-def set_endpoint(state: st.KeeperState, runner: Callable = run) -> int:
+def set_endpoint(
+    state: st.KeeperState,
+    runner: Callable = run,
+    *,
+    address_record: endpoint.Addresses | None = None,
+) -> int:
     """Look the Sender's name up (with a time limit) and point the peer at the answer. When the
     name cannot be looked up the peer keeps its last address; the watcher tries again later."""
     address = watch.resolve(state.host, watch.Timing.from_env().dns_timeout)
     if address is None:
         log("The Sender's name could not be looked up yet; the tunnel will try again.")
         return 1
+    if address_record and not endpoint.resolved_allowed(address, state, address_record):
+        log("The Sender's name points to an address that cannot be used for the tunnel.")
+        return 1
     return set_endpoint_to(
         state, watch.with_port(address, state.endpoint.rpartition(":")[2]), runner
     )
 
 
-def restart_tunnel(state: st.KeeperState, directory: Path, speed: int | None) -> None:
+def restart_tunnel(
+    state: st.KeeperState,
+    directory: Path,
+    speed: int | None,
+    *,
+    address_record: endpoint.Addresses | None = None,
+) -> None:
     """The built-in WireGuard has died: clear what it left, start it again and put the
     tunnel, its address, route and speed limit back."""
     run(["ip", "link", "del", "wg0"], check=False)
     proc.WG_SOCKET.unlink(missing_ok=True)
-    wireguard_up(state, directory, True)
+    wireguard_up(state, directory, True, address_record=address_record)
     apply_speed_limit(speed)
 
 
@@ -281,12 +307,16 @@ def ensure_host_key() -> str:
     return " ".join(pub.split()[:2])
 
 
-def start_sshd(state: st.KeeperState) -> None:
+def start_sshd(state: st.KeeperState, commands_key: str = "") -> None:
     ensure_host_key()
     st.write_atomic(Path(render.SSHD_CONFIG), render.render_sshd_config(state), 0o644)
-    st.write_atomic(Path(render.AUTHORIZED_KEYS), render.render_authorized_keys(state), 0o644)
-    st.write_atomic(Path(render.SUDOERS_FILE), render.render_sudoers(), 0o440)
-    run(["visudo", "-cf", render.SUDOERS_FILE])
+    sudoers = Path(render.SUDOERS_FILE)
+    with tempfile.TemporaryDirectory(dir=sudoers.parent, prefix=".") as temp:
+        candidate = Path(temp) / sudoers.name
+        st.write_atomic(candidate, render.render_sudoers(), 0o440)
+        run(["visudo", "-cf", str(candidate)])
+        os.replace(candidate, sudoers)
+    commands.install(state, commands_key)
     run(["/usr/sbin/sshd", "-e", "-f", render.SSHD_CONFIG])
 
 
@@ -318,8 +348,8 @@ def hold_until_email_confirmed(
 ) -> bool:
     """Until the owner has confirmed the email address, no backup may run: a Keeper without a
     confirmed address could have its first address set by a hacked Sender. The freeze is
-    cleared from the Keeper's own screen once the address is confirmed. Returns True when it
-    placed a freeze."""
+    lifted by the Keeper's watcher once Backup Controller reports that an address is confirmed.
+    Returns True when it placed a freeze."""
     if confirmed() or frozen():
         return False
     runner(["backupctl", "freeze", "--reason", EMAIL_FREEZE_REASON])
@@ -340,8 +370,21 @@ def start(directory: Path) -> int:
     limit = render.parse_limit(os.environ.get("KEEPER_LIMIT_GB"))
     speed = render.parse_speed(os.environ.get("MAX_TRANSFER_SPEED_MBPS"))
     state = st.load(directory)
+    record = endpoint.apply_override(
+        directory,
+        state,
+        os.environ.get("SENDER_ADDRESS", "").strip(),
+        lambda host: watch.resolve(host, watch.Timing.from_env().dns_timeout),
+        log,
+    )
+    effective = record.effective(state.endpoint)
     prepare_folders()
-    mode = wireguard_up(state, directory, os.environ.get("RBS_WG_USERSPACE") == "1")
+    mode = wireguard_up(
+        replace(state, endpoint=effective),
+        directory,
+        os.environ.get("RBS_WG_USERSPACE") == "1",
+        address_record=record if record.override or record.checked == effective else None,
+    )
     log(f"The private tunnel is up ({mode}).")
     apply_firewall(state)
     apply_speed_limit(speed)
@@ -358,7 +401,7 @@ def start(directory: Path) -> int:
         run(["backupctl", "names-endpoint", "new-key"])
     run(["backupctl", "storage", "set-limit", limit])
     hold_until_email_confirmed()
-    start_sshd(state)
+    start_sshd(state, commands.load(directory, state))
     subprocess.Popen(
         [sys.executable, "-m", "rbs.keeper", "watch-tunnel"],
         start_new_session=True,

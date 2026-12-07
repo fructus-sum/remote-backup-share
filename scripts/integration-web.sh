@@ -4,9 +4,8 @@
 # browser (over a WebSocket), safety-stop file names and the "Keeper silent" notice. A real Sender and one real Keeper, throw-away containers
 # on one Docker network, nothing published; all removed on exit.
 # The lock-out is shortened with the test-only setting RBS_TEST_LOCKOUT_SECONDS, and the silent
-# limit with RBS_TEST_SILENT_SECONDS. Typing the mailbox details into the remote screen's email
-# form is NOT automated (it needs a real mailbox form); that step is checked by hand. The test
-# sets the mailbox up with BC's own mail catcher and API, as BC's container test does.
+# limit with RBS_TEST_SILENT_SECONDS. The email form and stop approval use the Keeper's
+# mail catcher over TLS. The remote screen is also checked in the browser.
 # usage: scripts/integration-web.sh   (builds the images first if they are missing)
 set -uo pipefail
 
@@ -32,13 +31,25 @@ start_sender() { # [docker env options...]: (re)start the Sender on the same vol
   SENDER_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SENDER")"
 }
 sender_ready_web() { local l; l="$(docker logs "$SENDER" 2>&1)"; grep -q "The web page is ready" <<<"$l" && connects "$SENDER" 10.254.0.1 445; }
-web() { # METHOD PATH [args...]: sets W_STATUS, W_BODY, W_TIME, W_COOKIE (uses the cookie jar $JAR)
-  local out
-  out="$(docker exec "$ID-web" python /t/web_client.py "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" "$@" 2>&1)"
+web_reply() { # OUTPUT of web_client.py: sets W_STATUS, W_BODY, W_TIME, W_COOKIE
+  local out="$1"
   W_STATUS="$(printf '%s\n' "$out" | sed -n 's/^STATUS //p' | head -1)"
   W_TIME="$(printf '%s\n' "$out" | sed -n 's/^TIME //p' | head -1)"
   W_COOKIE="$(printf '%s\n' "$out" | sed -n 's/^COOKIE //p' | head -1)"
   W_BODY="$out"
+}
+web() { # METHOD PATH [args...]
+  web_reply "$(docker exec "$ID-web" python /t/web_client.py "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" "$@" 2>&1)"
+}
+command_web() { # PATH, with form fields on stdin
+  local path="$1"
+  web_reply "$(docker exec -i "$ID-web" python -c '
+import runpy, sys
+path, base, jar = sys.argv[1:]
+fields = sys.stdin.read().splitlines()
+sys.argv = ["/t/web_client.py", base, jar, "POST", path, "--token-from", path, *fields]
+runpy.run_path("/t/web_client.py", run_name="__main__")
+' "$path" "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" 2>&1)"
 }
 ws() { # KEEPER_ID [client options] [steps]: the remote screen over a WebSocket
   docker exec "$ID-web" python /t/web_client.py "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" WS "$@" 2>&1
@@ -256,46 +267,82 @@ web GET /
 
 echo "== 10. the email step"
 page_has_soon 40 'href="/email/' && pass "10a. after the kit is saved, Home offers Set up email" || fail "10a. Home offers Set up email"
-web GET "/email/$AID"
-has "Confirm this address" && has "Resume all frozen jobs" && has "Waiting for the owner to confirm the email address" && has 'id="term"' && pass "10b. the email page has the numbered steps and the remote screen" || fail "10b. the email page"
-# The mailbox is set up with BC's mail catcher and Python API, as BC's own container test does.
-git -C "$HOME/code/BackupController" show v0.5.13:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
-docker cp "$WORK/mailsink.py" "$(kname A):/tmp/mailsink.py"
-kx A sh -c '
-mkdir -p /marks/mail
-printf "host = 127.0.0.1\nport = 2525\nsecurity = none\nfrom_addr = backup@example.org\n" > /etc/backup-controller/smtp.credentials
-chown backup-controller:backup-controller /etc/backup-controller/smtp.credentials; chmod 600 /etc/backup-controller/smtp.credentials
-python3 - <<PY
-p = "/etc/backup-controller/config.yaml"
-s = open(p).read()
-a = "    enabled: false\n    to: configured-during-install"
-assert a in s
-open(p, "w").write(s.replace(a, "    enabled: true\n    to: owner@example.org"))
+for _ in $(seq 40); do
+  web GET "/email/$AID"
+  has 'name="security" value="ssl"' && break
+  sleep 2
+done
+has 'name="security" value="ssl"' && has "Use the remote screen instead" && ! has 'value="none"' && pass "10b. commands key confirmed and the email form is ready" || fail "10b. email form with confirmed commands key"
+web GET "/email/$AID?screen=1"
+has 'id="term"' && has "Confirm this address" && has "Backups start by themselves" && pass "10h. the remote screen is still available for email" || fail "10h. the remote screen fallback"
+# Use BC's existing mail catcher with TLS and a test-only SMTP login.
+git -C "$HOME/code/BackupController" show v0.6.0:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
+python3 - "$WORK/mailsink.py" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+source = path.read_text().replace("import socketserver", "import socketserver\nimport ssl")
+source = source.replace(
+    'self.reply("250 sink")',
+    'self.reply("250-sink\\r\\n250 AUTH PLAIN")\n'
+    '            elif word.startswith("AUTH PLAIN "):\n'
+    '                self.reply("235 authenticated")',
+)
+source = source.replace(
+    "        server.serve_forever()",
+    '        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n'
+    '        context.load_cert_chain("/tmp/mail-cert.crt", "/tmp/mail-cert.key")\n'
+    "        server.socket = context.wrap_socket(server.socket, server_side=True)\n"
+    "        server.serve_forever()",
+)
+path.write_text(source)
 PY
-(python3 /tmp/mailsink.py >/tmp/sink.log 2>&1 &)
-sleep 1'
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext subjectAltName=DNS:localhost -keyout "$WORK/mail-cert.key" -out "$WORK/mail-cert.crt" >/dev/null 2>&1
+docker cp "$WORK/mailsink.py" "$(kname A):/tmp/mailsink.py"
+docker cp "$WORK/mail-cert.key" "$(kname A):/tmp/mail-cert.key"
+docker cp "$WORK/mail-cert.crt" "$(kname A):/tmp/mail-cert.crt"
+kx A sh -c 'cp /tmp/mail-cert.crt /usr/local/share/ca-certificates/rbs-test-mail.crt && update-ca-certificates' >"$WORK/mail-trust.log" 2>&1
+docker exec -d "$(kname A)" python3 /tmp/mailsink.py
+sleep 1
+MAIL_PW="test-only mail password"
+{
+  printf '%s\n' "action=save" "server=localhost" "port=2525" "security=ssl" "user=backup@example.org"
+  printf '%s\n' "password=$MAIL_PW" "to=owner@example.org" "web_password=$PW1"
+} | {
+  command_web "/email/$AID"
+  # command_web runs in a pipeline subshell, so check the response here.
+  [ "$W_STATUS" = 200 ] && has "Saved. Send a test email" && ! has "$MAIL_PW" && ! has "$PW1"
+} && pass "10i. web email settings saved without refilling either password" || fail "10i. web email settings saved"
 out="$(ws "$AID" "expect:Backup Controller" "send:m" "expect:Recent activity" "send:jjjjj" "sleep:1" "send:\r" "expect:Choose a job to change" "send:jjj" "sleep:1" "send:\r" "expect:Confirm this address" close)"
 [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 4 ] && pass "10e. in the remote screen, More > Settings > Email > Confirm this address exists" || { fail "10e. More > Settings > Email > Confirm this address"; printf '%s\n' "$out" | grep -E '^(EXPECT|WSSTATUS)'; }
-kx A python3 - >"$WORK/confirm.out" 2>&1 <<'PY'
+web POST "/email/$AID" action=test --token-from "/email/$AID"
+has "Test email sent." && pass "10j. web test email sent" || fail "10j. web test email sent"
+web POST "/email/$AID" action=send --token-from "/email/$AID"
+has "We sent a code to o***@example.org." && pass "10k. email confirmation code sent" || fail "10k. email confirmation code sent"
+mail_code() {
+  docker exec -i "$(kname A)" python3 - <<'PY'
 import email, glob, re
-from backup_controller.cli import settings_change as sc
-from backup_controller.config.loader import load_config
-from backup_controller.core import remote_email_note
-from backup_controller.core.web_manifest import write_manifest
-S = "/etc/backup-controller/config.yaml"
-remote_email_note.record(); write_manifest(load_config(S))
-print("SEND", type(sc.send_confirm_code(S, remote=True)).__name__)
-f = sorted(glob.glob("/marks/mail/*.eml")); msg = email.message_from_bytes(open(f[-1], "rb").read())
-m = re.search(r"enter this code: (\d{4}) (\d{4})", msg.get_payload(decode=True).decode())
-print("CONFIRM", type(sc.confirm_address(S, m[1] + m[2])).__name__)
+for path in sorted(glob.glob("/marks/mail/*.eml"), reverse=True):
+    with open(path, "rb") as handle:
+        msg = email.message_from_binary_file(handle)
+    match = re.search(r"(?:enter this code|Your code): (\d{4}) ?(\d{4})", msg.get_payload(decode=True).decode())
+    if match:
+        print(f"{match[1]} {match[2]}")
+        break
+else:
+    raise SystemExit(1)
 PY
-grep -q "^CONFIRM Saved" "$WORK/confirm.out" && pass "10c. the address is confirmed (code from BC's mail catcher)" || { fail "10c. the address is confirmed"; cat "$WORK/confirm.out" | tail -5; }
-if page_has_soon 90 "Waiting for you to finish the email step."; then pass "10d. confirmed but still paused: Home says to finish the email step"; else fail "10d. Home says to finish the email step"; fi
-out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Resume all frozen jobs" "send:jjjjjjj" "sleep:1" "send:\r" "expect:Clear every freeze" "sleep:1" "send:y" "expect:type 'yes'" "send:yes\r" "expect:cleared" "sleep:2" "send:\r" "sleep:2" close)"
-if [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 5 ] && ! kx A backupctl status 2>&1 | grep -q FROZEN; then pass "10f. Backups > Resume all frozen jobs in the remote screen clears the pause"; else fail "10f. the remote screen clears the pause"; printf '%s\n' "$out" | grep -E '^EXPECT'; fi
+}
+EMAIL_CODE="$(mail_code)"
+printf '%s\n' "action=confirm" "code=$EMAIL_CODE" | {
+  command_web "/email/$AID"
+  has "Address confirmed." && has "Backups start by themselves once the address is confirmed"
+} && pass "10c. web address confirmed with the mail catcher's code" || fail "10c. web address confirmed"
+wait_for 120 sh -c "! docker exec $(kname A) backupctl status 2>&1 | grep -q FROZEN" && pass "10f. the Keeper clears the email hold itself" || fail "10f. the Keeper clears the email hold"
 wait_for 180 sh -c "! docker exec $(kname A) pgrep -x rsync"
 if poll_gone 60 "finish the email step" && ! has 'href="/email/'; then pass "10g. the row goes back to the normal wording"; else fail "10g. the row goes back to the normal wording"; fi
-note "not automated (checked by hand): typing the mailbox details into More > Settings > Email > Set up email"
 
 # --- 11. safety stop with real file names -----------------------------------------------------
 
@@ -313,8 +360,22 @@ if wait_for 40 sh -c "docker exec $(kname A) backupctl incidents 2>&1 | grep -q 
 if page_has_soon 90 "Review the stop"; then pass "11b. Home says a safety stop needs you, with Review the stop"; else fail "11b. Home has Review the stop"; fi
 web GET "/stops/$AID"
 n="$(printf '%s\n' "$W_BODY" | grep -o '<li>files/many/stopfile-[0-9]*-ünï.txt</li>' | wc -l)"
-[ "$W_STATUS" = 200 ] && [ "$n" -ge 100 ] && has "The Keeper does not say which of these were deleted." && pass "11c. the page shows the real, decrypted file names ($n of them)" || fail "11c. the page shows the decrypted names ($n)"
+[ "$W_STATUS" = 200 ] && [ "$n" -ge 100 ] && has "Deleted (3)" && has "Changed (131)" && pass "11c. the page shows the real, decrypted file names ($n of them)" || { fail "11c. the page shows the decrypted names ($n)"; printf '%s\n' "$W_BODY" | grep -o '<summary[^>]*>[^<]*</summary>' | head -8; printf '%s\n' "$W_BODY" | grep -o 'does not say which[^<]*\|cut short[^<]*\|must be updated[^<]*' | head -3; }
 printf '%s\n' "$W_BODY" | grep -q '<li>[A-Za-z0-9_-]\{20,\}' && fail "11d. no encrypted name is shown" || pass "11d. no encrypted name is shown"
+STOP_ID="$(printf '%s' "$W_BODY" | sed -n 's/.*name="stop" value="\([^"]*\)".*/\1/p' | head -1)"
+web POST "/stops/$AID" action=send "stop=$STOP_ID" --token-from "/stops/$AID"
+has "We sent a code to o***@example.org." && pass "11i. sends a stop approval code" || fail "11i. sends a stop approval code"
+APPROVE_CODE="$(mail_code)"
+WRONG_CODE="0000 0000"
+[ "$APPROVE_CODE" != "$WRONG_CODE" ] || WRONG_CODE="1111 1111"
+printf '%s\n' "action=approve" "stop=$STOP_ID" "code=$WRONG_CODE" | {
+  command_web "/stops/$AID"
+  has "That code is not right." && has "tries left."
+} && pass "11j. wrong code leaves the stop in place" || fail "11j. wrong code leaves the stop in place"
+printf '%s\n' "action=approve" "stop=$STOP_ID" "code=$APPROVE_CODE" | {
+  command_web "/stops/$AID"
+  has "Approved. Backups for" && has "This Keeper has no safety stops waiting."
+} && pass "11k. the emailed code approves the stop immediately" || fail "11k. stop approval"
 # A stand-in names service with bad paths: a Keeper entry on the Sender's own tunnel address.
 docker cp "$REPO/docker/test/standin_names.py" "$SENDER:/tmp/standin_names.py"
 sx python - <<'PY'
@@ -330,6 +391,7 @@ docker exec -d "$SENDER" python /tmp/standin_names.py 10.254.0.1
 sleep 2
 web GET /stops/ab12cd
 if [ "$W_STATUS" = 200 ] && has "(a file name that could not be read)" && ! has "Something went wrong" && ! has "etc/passwd" && ! has "<script>alert"; then pass "11e. bad paths from a Keeper show the plain fallback, not an error"; else fail "11e. bad paths show the plain fallback ($W_STATUS)"; fi
+has "The Keeper does not say which of these were deleted." && has "Open the remote screen" && ! has "Email me a code" && pass "11l. older Keeper stops keep the remote-screen route" || fail "11l. older Keeper fallback"
 sx sh -c 'kill $(cat /tmp/standin.pid)'
 sx python - <<'PY'
 import json

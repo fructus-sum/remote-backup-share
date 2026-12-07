@@ -21,11 +21,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from rbs import state as st
-from rbs.keeper import render
+from rbs.keeper import endpoint, render
+
+CANDIDATE_SECONDS = 15
 
 
 def log(message: str) -> None:
@@ -105,6 +107,14 @@ def handshake_time() -> int | None:
     return 0
 
 
+def peer_endpoint() -> str | None:
+    proc = subprocess.run(
+        ["wg", "show", "wg0", "endpoints"], capture_output=True, text=True, check=False
+    )
+    parts = proc.stdout.split()
+    return parts[1] if proc.returncode == 0 and len(parts) == 2 else None
+
+
 class Watcher:
     """The decisions. Every outside action is passed in, so the tests can fake them.
 
@@ -124,11 +134,23 @@ class Watcher:
         reapply: Callable[[], None],
         restart: Callable[[], None],
         say: Callable[[str], None] = log,
+        addresses: Callable[[], endpoint.Addresses] = endpoint.Addresses,
+        promote: Callable[[str], bool] = lambda target: True,
+        allowed_address: Callable[[str], bool] = lambda address: True,
+        clock: Callable[[], float] | None = None,
+        peer_address: Callable[[], str | None] | None = None,
     ) -> None:
         self.host, self.port, self.userspace, self.t = host, port, userspace, timing
         self.handshake, self.lookup = handshake, lookup
         self.set_endpoint, self.reapply, self.restart = set_endpoint, reapply, restart
         self.say = say
+        self.addresses, self.promote = addresses, promote
+        self.allowed_address, self.clock = allowed_address, clock
+        self.peer_address = peer_address
+        self.saved = f"{host}:{port}"
+        self.checked = False
+        self.try_fallback = False
+        self.switched_at: float | None = None
         self.started = now
         self.last_address: str | None = None  # the last address that worked as a lookup result
         self.last_refresh = float("-inf")
@@ -150,32 +172,71 @@ class Watcher:
 
     # --- the name ------------------------------------------------------------------------
 
-    def refresh(self, now: float, *, force: bool) -> None:
+    def refresh(self, now: float, *, force: bool) -> bool:
         """Look the Sender's name up and point the peer at the answer. On a failed lookup the
         last good address stays in use. `force` sets it even when it has not changed."""
         self.last_refresh = now
         address = self.lookup(self.host)
+        if address is not None and self.checked and not self.allowed_address(address):
+            self._limited(
+                "address", "The Sender's name points to an address that cannot be used.", now
+            )
+            address = None
         if address is None:
             if not self.dns_failed:
                 self.dns_failed = True
                 self.say("The Sender's name could not be looked up; using its last address.")
             if self.last_address is None:
-                return
+                return False
             address = self.last_address
         else:
             self.dns_failed = False
             if address != self.last_address:
                 force = True
-        if force and self.set_endpoint(with_port(address, self.port)):
+        if force:
+            if not self.set_endpoint(with_port(address, self.port)):
+                return False
             self.last_address = address
+        return True
 
     # --- one look at the tunnel ----------------------------------------------------------
 
     def step(self, now: float) -> None:
         shake = self.handshake()
         dead = shake is None
-        last_contact = max(shake or 0, self.started)
-        if not dead and now - last_contact < self.t.healthy:
+        record = self.addresses()
+        if record.checked and not record.override and record.checked != self.saved:
+            if self.promote(record.checked):
+                self.saved = record.checked
+        current = record.effective(self.saved)
+        fallback = record.fallback(self.saved)
+        last_contact = (shake or self.started) if fallback else max(shake or 0, self.started)
+        healthy_for = (
+            min(self.t.healthy, CANDIDATE_SECONDS) if fallback and not shake else self.t.healthy
+        )
+        target = f"{self.host}:{self.port}"
+        if self.switched_at is not None and target not in (current, fallback):
+            self._try_address(current, current, record, now, shake)
+            return
+        fresh = now - last_contact < healthy_for
+        new_handshake = self.switched_at is None or (shake or 0) > self.switched_at
+        promoting = self.switched_at is not None and (
+            target != current or record.override == target
+        )
+        if new_handshake and promoting:
+            new_handshake = self.peer_address is None or (
+                self.last_address is not None
+                and self.peer_address() == with_port(self.last_address, self.port)
+            )
+        if not dead and fresh and new_handshake:
+            if promoting:
+                if not self.promote(target):
+                    return
+                self.saved = target
+            elif self.switched_at is None:
+                self._select(current, bool(record.override or record.checked == current))
+            self.switched_at = None
+            self.try_fallback = False
             self._healthy(now)
             return
         if self.lost_since is None:
@@ -189,9 +250,48 @@ class Watcher:
             )
         if now < self.next_round:
             return
+        if (fallback or self.switched_at is not None) and not (dead and self.userspace):
+            target = fallback if fallback and self.try_fallback else current
+            self.try_fallback = not self.try_fallback
+            self._try_address(target, current, record, now, shake)
+            return
+        if dead and self.userspace:
+            self.switched_at = None
+            self.try_fallback = False
+        self._select(current, bool(record.override or record.checked == current))
         self._recover(now, dead)
         self.next_round = now + self.backoff
         self.backoff = min(self.backoff * 2, self.t.backoff_max)
+
+    def _select(self, target: str, checked: bool) -> None:
+        host, _, port = target.rpartition(":")
+        if (host, port) != (self.host, self.port):
+            self.last_address = None
+            self.last_refresh = float("-inf")
+            self.dns_failed = False
+        self.host, self.port, self.checked = host, port, checked
+
+    def _try_address(
+        self, target: str, current: str, record: endpoint.Addresses, now: float, shake: int | None
+    ) -> None:
+        before = (self.host, self.port, self.checked, self.last_address)
+        self._select(target, target != self.saved or record.checked == target or target != current)
+        if (
+            target == current
+            and now - self.detected >= self.t.reapply
+            and (now - self.last_reapply >= self.t.reapply)
+        ):
+            self._limited("reapply", "Still no contact. Setting the tunnel up again.", now)
+            self.reapply()
+            self.last_reapply = now
+            self.switched_at = now
+            before = (self.host, self.port, self.checked, self.last_address)
+        if self.refresh(now, force=True):
+            switched = self.clock() if self.clock else now
+            self.switched_at = max(switched, shake or 0)
+        else:
+            self.host, self.port, self.checked, self.last_address = before
+        self.next_round = (self.clock() if self.clock else now) + CANDIDATE_SECONDS
 
     def _healthy(self, now: float) -> None:
         if self.lost_since is not None:
@@ -221,6 +321,24 @@ class Watcher:
 # --- the processes --------------------------------------------------------------------------
 
 
+def lift_email_hold() -> None:
+    from backup_controller.core.events import emit
+    from backup_controller.core.freeze import clear_freeze, global_freeze
+
+    from rbs.keeper import start
+
+    freeze = global_freeze()
+    if freeze is None or freeze.reason != start.EMAIL_FREEZE_REASON:
+        return
+    if start.email_confirmed() and clear_freeze("global"):
+        try:
+            emit("freeze_cleared", scope="global")
+        finally:
+            child = subprocess.Popen([render.BACKUPCTL, "run"], stdin=subprocess.DEVNULL)
+            threading.Thread(target=child.wait, daemon=True).start()
+            log("Email confirmed. The backup hold was lifted and a backup cycle started.")
+
+
 def run_worker(
     directory: Path,
     *,
@@ -230,12 +348,23 @@ def run_worker(
 ) -> None:
     """The worker: check the tunnel for ever. A failure in one check is logged and the next
     check carries on."""
-    from rbs.keeper import start
+    from rbs.keeper import folders, start
 
     state = st.load(directory)
     userspace = os.environ.get("RBS_WG_USERSPACE") == "1"
     speed = render.parse_speed(os.environ.get("MAX_TRANSFER_SPEED_MBPS"))
     timing = Timing.from_env()
+
+    def restart() -> None:
+        record = endpoint.load(directory)
+        current = record.effective(watcher.saved)
+        start.restart_tunnel(
+            replace(state, endpoint=current),
+            directory,
+            speed,
+            address_record=record if record.override or record.checked == current else None,
+        )
+
     watcher = Watcher(
         state.host,
         state.endpoint.rpartition(":")[2],
@@ -245,11 +374,22 @@ def run_worker(
         lookup=lambda host: resolve(host, timing.dns_timeout),
         set_endpoint=lambda target: start.set_endpoint_to(state, target) == 0,
         reapply=lambda: start.wireguard_configure(
-            state, st.load_private_key(directory), st.load_preshared_key(directory)
+            state,
+            st.load_private_key(directory),
+            st.load_preshared_key(directory),
+            point_at_sender=False,
         ),
-        restart=lambda: start.restart_tunnel(state, directory, speed),
+        restart=restart,
+        addresses=lambda: endpoint.load(directory),
+        promote=lambda target: endpoint.promote(directory, target),
+        allowed_address=lambda address: endpoint.resolved_allowed(
+            address, state, endpoint.load(directory)
+        ),
+        clock=clock,
+        peer_address=peer_endpoint,
     )
     failed_at = float("-inf")
+    maintenance_failed_at = float("-inf")
     while True:
         try:
             watcher.step(clock())
@@ -258,9 +398,18 @@ def run_worker(
             if now - failed_at >= timing.log_gap:
                 failed_at = now
                 log(f"The tunnel check hit a problem and will try again ({type(exc).__name__}).")
+        try:
+            lift_email_hold()
+            folders.sync_sender(directory, state)
+        except Exception as exc:
+            now = clock()
+            if now - maintenance_failed_at >= timing.log_gap:
+                maintenance_failed_at = now
+                log(f"The Keeper check hit a problem and will try again ({type(exc).__name__}).")
         if once:
             return
-        sleep(timing.check)
+        wait = watcher.next_round - clock() if watcher.lost_since is not None else timing.check
+        sleep(min(timing.check, wait) if wait > 0 else timing.check)
 
 
 def supervise_worker(

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Integration test for the tunnel coming back by itself: a real Sender and real Keepers on one Docker
-# network (nothing published, all removed on exit). No container is restarted and nothing is paired
-# again; the Sender is reached by its container name (Docker's DNS) as SENDER_ENDPOINT.
+# network (nothing published, all removed on exit). The Sender is reached by Docker's DNS.
+# The final address change recreates the Sender and brings back a stopped Keeper without pairing.
 #   1. the Sender gets a new address: the Keeper notices, looks the name up again, is back in
 #      contact, and a backup works
 #   2. the Keeper gets a new address: the Sender reaches it again (remote screen, web page)
@@ -9,6 +9,9 @@
 #      then also moves, the tunnel comes back once the name works again; nothing gets stuck
 #   4. the watcher process is killed: it is started again and logged
 #   5. the built-in WireGuard dies in a Keeper and in the Sender: both come back without a restart
+#   6. the Sender moves while the tunnel is healthy
+#   7. a new name and port are learned and used, and a stopped Keeper uses SENDER_ADDRESS
+#   8. with wg0 down, a request to port 7481 cannot leave on the Docker network
 # The Sender runs with the built-in WireGuard (so 5 can test it); the Keepers use the kernel's.
 # The RBS_TEST_TUNNEL_* settings shorten the waits (a handshake renews about every 2 minutes, so
 # "lost contact" still takes 1 to 3 minutes to be noticed).
@@ -86,7 +89,7 @@ wcl POST /login "password=$PW" >/dev/null
 CODE="$(invite K)"
 pair K "$CODE" "${FAST[@]}" -e RBS_TEST_TUNNEL_REFRESH_SECONDS=600
 [ "$PAIR_RC" = 0 ] && pass "0c. Keeper K pairs" || { fail "0c. Keeper K pairs"; echo "$PAIR_OUT" | tail -8; exit 1; }
-run_keeper K "${FAST[@]}" -e RBS_TEST_TUNNEL_REFRESH_SECONDS=600
+run_keeper K "${FAST[@]}" -e RBS_TEST_TUNNEL_REFRESH_SECONDS=600 -e RBS_TEST_FOLDERS_SECONDS=5
 keeper_up K && wait_for 60 handshake "$(kname K)" && pass "0d. K is running with the tunnel up" || { fail "0d. K is running"; docker logs "$(kname K)" 2>&1 | tail; exit 1; }
 KID="$(field K id)"
 backup_now && pass "0e. a first backup works" || { fail "0e. a first backup works"; tail -5 "$WORK/k.log"; }
@@ -191,6 +194,113 @@ move "$SENDER" "$SNEW2"
 wait_for 90 points_at "$(kname U)" "$SNEW2:51820" && pass "6a. U points at the Sender's new address within the refresh time" || fail "6a. U points at the new address"
 [ "$(count "$(kname U)" "Lost contact")" = "$ULOST" ] && pass "6b. without ever logging a loss" || fail "6b. without logging a loss"
 wait_for 90 connects "$(kname U)" 10.254.0.1 445 && pass "6c. U reaches the Sender again" || fail "6c. U reaches the Sender again"
+
+# --- 7. the Sender announces a new name and port ----------------------------------------------
+
+echo "== 7. a new name and port are used without pairing again"
+ALIAS="$ID-new-address"
+NEW_PORT=51821
+ADDRESS="$ALIAS:$NEW_PORT"
+NEW_IP="$(free_address 7)"
+docker stop "$(kname U)" >/dev/null
+
+run_moved_sender() { # IP listening-port: the same data, keys and Keeper list as before
+  docker run -d --name "$SENDER" --network "$NET" --network-alias "$ALIAS" --ip "$1" \
+    "${LIMITS[@]}" "${SOPTS[@]}" -e "SENDER_ENDPOINT=$ADDRESS" -e "SENDER_WG_PORT=$2" \
+    -e TZ=Europe/Berlin -e "SENDER_PASSWORD=$PW" -e RBS_WG_USERSPACE=1 \
+    -v "$DATA_MOUNT" -v "$ID-app:/appdata" "$SIMG" >/dev/null
+}
+confirmed() {
+  sx python -c 'import json,sys; from pathlib import Path
+from rbs.sender.folders import CONFIRMED_FILE
+data = json.loads((Path("/appdata") / CONFIRMED_FILE).read_text())
+sys.exit(data["keepers"].get(sys.argv[1]) != sys.argv[2])' "$KID" "$ADDRESS"
+}
+saved_address() {
+  kx "$1" python -c 'import sys; from rbs.state import load
+sys.exit(load().endpoint != sys.argv[1])' "$ADDRESS"
+}
+
+docker rm -f "$SENDER" >/dev/null
+run_moved_sender "$SNEW2" 51820
+if wait_for 90 sender_ready && wait_for 300 confirmed; then
+  pass "7a. K learns and confirms the new address through the old port"
+else
+  fail "7a. K learns and confirms the new address through the old port"
+fi
+! saved_address K && points_at "$(kname K)" "$SNEW2:51820" \
+  && pass "7b. K keeps using the working old address" || fail "7b. K keeps using the old address"
+
+docker rm -f "$SENDER" >/dev/null
+SENDER="$ID-sender-moved"
+run_moved_sender "$NEW_IP" "$NEW_PORT"
+if wait_for 90 sender_ready && wait_for 360 saved_address K \
+  && points_at "$(kname K)" "$NEW_IP:$NEW_PORT" \
+  && [ "$(docker inspect -f '{{.State.StartedAt}}' "$(kname K)")" = "$KSTART" ]; then
+  pass "7c. K switches to the new address with the old name and port gone"
+else
+  fail "7c. K switches to the new address with the old name and port gone"
+fi
+wait_for 60 timeout 5 docker exec "$(kname K)" ls /mnt/sources/sender || true
+backup_now && pass "7d. K backs up after the switch" || { fail "7d. K backs up"; tail -5 "$WORK/k.log"; }
+
+docker rm "$(kname U)" >/dev/null
+run_keeper U -e RBS_WG_USERSPACE=1 "${FAST[@]}" -e "SENDER_ADDRESS=$ADDRESS"
+if keeper_up U && points_at "$(kname U)" "$NEW_IP:$NEW_PORT" \
+  && connects "$(kname U)" 10.254.0.1 445; then
+  pass "7e. the stopped Keeper uses SENDER_ADDRESS without pairing again"
+else
+  fail "7e. the stopped Keeper uses SENDER_ADDRESS"
+fi
+
+# --- 8. no folder or address requests can leave with wg0 down ----------------------------------
+
+echo "== 8. port 7481 stays off the Docker network when wg0 is down"
+LAN_TEST='table ip lan_test {
+  chain output {
+    type filter hook output priority 1; policy accept;
+    ip daddr 10.254.0.1 oifname != "wg0" tcp dport 7481 counter
+  }
+}'
+# The Keeper's priority-0 output chain drops leaks before the priority-1 counter.
+if ! nft_load="$(printf '%s\n' "$LAN_TEST" | kx K nft -f - 2>&1)"; then
+  fail "8. nft load failed: $nft_load"
+elif ! route_del="$(kx K ip route del 10.254.0.1/32 dev wg0 2>&1)"; then
+  fail "8. route del failed: $route_del"
+elif ! link_down="$(kx K ip link set wg0 down 2>&1)"; then
+  fail "8. link down failed: $link_down"
+else
+  route_status=0
+  route_check="$(kx K ip route get 10.254.0.1 2>&1)" || route_status=$?
+  if { [ "$route_status" = 0 ] && grep -q ' dev eth[^[:space:]]*' <<<"$route_check"; } ||
+     { [ "$route_status" != 0 ] && grep -Eq '^RTNETLINK answers: (Network|Host) is unreachable$' <<<"$route_check"; }; then
+    # connects uses docker exec in the container named by its first argument.
+    connect_status=0
+    connect_output="$(connects "$(kname K)" 10.254.0.1 7481 2>&1)" || connect_status=$?
+    counter_status=0
+    counter="$(kx K nft list chain ip lan_test output 2>&1)" || counter_status=$?
+    failed_steps=()
+    if [ "$connect_status" != 1 ] || [ -n "$connect_output" ]; then
+      failed_steps+=("connect attempt")
+    fi
+    if [ "$counter_status" != 0 ] || ! grep -q 'counter packets 0 bytes 0' <<<"$counter"; then
+      failed_steps+=("counter check")
+    fi
+    if [ "${#failed_steps[@]}" = 0 ]; then
+      pass "8. no port 7481 packets leave on the Docker network"
+    else
+      fail "8. failed steps: ${failed_steps[*]}"
+      note "route check (exit $route_status): $route_check"
+      note "connect attempt inside $(kname K) (expected exit 1, got $connect_status): $connect_output"
+      note "counter (exit $counter_status): $counter"
+    fi
+  else
+    fail "8. route check failed (exit $route_status): $route_check"
+  fi
+fi
+kx K nft delete table ip lan_test
+kx K ip link set wg0 up
+kx K ip route replace 10.254.0.1/32 dev wg0
 
 echo
 echo "passed: $PASSES, failed: $FAILS"

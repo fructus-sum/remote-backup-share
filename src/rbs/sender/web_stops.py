@@ -41,6 +41,17 @@ class Stop:
     counts: dict[str, int | float] = field(default_factory=dict)
     names: list[str] = field(default_factory=list)  # plain names or UNREADABLE
     more: int = 0  # names not shown
+    groups: dict[str, list[str]] | None = None
+    totals: dict[str, int] = field(default_factory=dict)
+    cut: bool = False
+
+    @property
+    def spot_check(self) -> bool:
+        return self.counts.get("mismatched", 0) > 0
+
+
+def stop_id_ok(value: object) -> bool:
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
 class Unreadable(Exception):
@@ -124,7 +135,7 @@ def clean(
         if not isinstance(raw, dict):
             continue
         stop_id, job, created = raw.get("id"), raw.get("job"), raw.get("created")
-        if not isinstance(stop_id, str) or not _ID.match(stop_id):
+        if not stop_id_ok(stop_id):
             continue
         stop = Stop(
             id=stop_id,
@@ -141,21 +152,38 @@ def clean(
                     and not isinstance(value, bool)
                 ):
                     stop.counts[key] = value
-        names = raw.get("paths")
-        names = names if isinstance(names, list) else []
-        for item in names[:MAX_READ]:
-            if budget <= 0:
-                stop.more += 1
-                continue
-            budget -= 1
-            front = (folders or {}).get(stop.job)
-            full = f"{front}/{item}" if front and isinstance(item, str) else item
-            plain = decrypt(full) if encrypted_ok(item) else None
-            if plain is not None and not plain_ok(plain):
-                plain = None
-            stop.names.append(plain if plain is not None else UNREADABLE)
-        stop.more += max(0, len(names) - MAX_READ)
-        stop.names.sort(key=lambda n: (n == UNREADABLE, n.lower()))
+        front = (folders or {}).get(stop.job)
+
+        def read_names(values: object, front: str | None, stop: Stop) -> list[str]:
+            nonlocal budget
+            if not isinstance(values, list):
+                return []
+            shown = []
+            for item in values[: min(MAX_READ, budget)]:
+                full = f"{front}/{item}" if front and isinstance(item, str) else item
+                plain = decrypt(full) if encrypted_ok(item) else None
+                shown.append(plain if plain_ok(plain) else UNREADABLE)
+            stop.more += len(values) - len(shown)
+            budget -= len(shown)
+            return sorted(shown, key=lambda n: (n == UNREADABLE, n.lower()))
+
+        groups = raw.get("names")
+        if isinstance(groups, dict) and not stop.spot_check:
+            stop.groups = {}
+            totals = raw.get("names_total")
+            for kind in ("deleted", "modified", "new"):
+                values = groups.get(kind)
+                stop.groups[kind] = read_names(values, front, stop)
+                available = len(values) if isinstance(values, list) else 0
+                total = totals.get(kind) if isinstance(totals, dict) else None
+                stop.totals[kind] = (
+                    total if type(total) is int and available <= total <= 10**12 else available
+                )
+            stop.cut = raw.get("names_cut") is True or any(
+                stop.totals[k] > len(names) for k, names in stop.groups.items()
+            )
+        else:
+            stop.names = read_names(raw.get("paths"), front, stop)
         stops.append(stop)
     return stops
 

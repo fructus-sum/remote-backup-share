@@ -19,12 +19,15 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from rbs import folderlist as fl
+from rbs import pairing_code
 from rbs import state as st
-from rbs.sender import render, store, web_stops
+from rbs.sender import commands, render, store, web_stops
 
 FILE = "folders.json"
+CONFIRMED_FILE = "sender-addresses.json"
 SCAN_SECONDS = 60
 MAX_GONE = 20
 DIRIV = "gocryptfs.diriv"
@@ -142,10 +145,113 @@ def job_names(directory: Path) -> dict[str, str]:
     return load_record(directory).names_by_job()
 
 
+class SenderAddress:
+    def __init__(
+        self,
+        directory: Path,
+        endpoint: str = "",
+        log: Callable[[str], None] = print,
+        *,
+        now: Callable[[], float] = time.time,
+    ):
+        self.path = directory / CONFIRMED_FILE
+        self.endpoint = endpoint
+        self.log = log
+        self.now = now
+        self.lock = threading.Lock()
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if raw["format"] != 1:
+                raw = {}
+            self.confirmed = dict(raw.get("keepers", {}))
+            self.confirmed_at = {
+                keeper: timestamp
+                for keeper, timestamp in dict(raw.get("confirmed_at", {})).items()
+                if type(timestamp) in (int, float)
+            }
+        except (OSError, ValueError, TypeError, KeyError):
+            raw = {}
+            self.confirmed = {}
+            self.confirmed_at = {}
+        previous = raw.get("endpoint")
+        self.changed = raw.get("changed") is True
+        if endpoint and endpoint != previous:
+            self.changed = bool(
+                previous or any(have != endpoint for have in self.confirmed.values())
+            )
+            if self.changed:
+                self.confirmed = {k: have for k, have in self.confirmed.items() if have != endpoint}
+            self.confirmed_at = {}
+            self._save(self.confirmed, self.confirmed_at)
+
+    def _save(self, confirmed, confirmed_at) -> bool:
+        try:
+            st.write_atomic(
+                self.path,
+                json.dumps(
+                    {
+                        "format": 1,
+                        "keepers": confirmed,
+                        "endpoint": self.endpoint,
+                        "changed": self.changed,
+                        "confirmed_at": confirmed_at,
+                    }
+                ),
+            )
+        except OSError:
+            self.log("Could not save which Sender address the Keeper has.")
+            return False
+        return True
+
+    def reply(self, keeper_id: str | None, have: str) -> dict:
+        if self.endpoint and keeper_id and have:
+            try:
+                have = pairing_code.parse_endpoint(have)
+            except ValueError:
+                have = ""
+            with self.lock:
+                if have and self.confirmed.get(keeper_id) != have:
+                    updated = {**self.confirmed, keeper_id: have}
+                    confirmed_at = {**self.confirmed_at, keeper_id: self.now()}
+                    if self._save(updated, confirmed_at):
+                        self.confirmed = updated
+                        self.confirmed_at = confirmed_at
+        return {"format": 1, "endpoint": self.endpoint} if self.endpoint else {"format": 1}
+
+    def status(self, keepers: list[store.Keeper]) -> tuple[dict[str, bool], bool]:
+        """Whether each Keeper has the current address, and whether any still needs it."""
+        with self.lock:
+            status = {
+                k.id: bool(self.endpoint and self.confirmed.get(k.id) == self.endpoint)
+                for k in keepers
+            }
+        return status, bool(self.endpoint and not all(status.values()))
+
+    def change_status(self, keepers: list[store.Keeper], now: float) -> dict[str, bool]:
+        """Show a change until seven days after the last current Keeper confirms."""
+        if not self.endpoint or not self.changed:
+            return {}
+        with self.lock:
+            status = {k.id: self.confirmed.get(k.id) == self.endpoint for k in keepers}
+            last = max(
+                (t for k, t in self.confirmed_at.items() if self.confirmed.get(k) == self.endpoint),
+                default=None,
+            )
+        recent = last is not None and 0 <= now - last < 7 * 86400
+        return status if recent or not all(status.values()) else {}
+
+
 class Folders:
     """The latest scan, kept in memory and in `folders.json`."""
 
-    def __init__(self, directory: Path, log: Callable[[str], None] = print) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        log: Callable[[str], None] = print,
+        *,
+        endpoint: str = "",
+        tunnel_subnet: str = "",
+    ) -> None:
         self.directory = directory
         self.log = log
         self.lock = threading.Lock()
@@ -153,6 +259,8 @@ class Folders:
         self.last = Scan()
         self.ready = False  # a scan has finished since this start
         self.wake = threading.Event()
+        self.sender_address = SenderAddress(directory, endpoint, log)
+        self.tunnel_subnet = tunnel_subnet
 
     def refresh(
         self,
@@ -210,7 +318,7 @@ class Folders:
 
 
 def make_server(
-    folders: Folders, allowed: Callable[[str], bool], address: str, port: int = fl.PORT
+    folders: Folders, allowed: Callable[[str], str | bool | None], address: str, port: int = fl.PORT
 ) -> ThreadingHTTPServer:
     """`GET /v1/folders` on the tunnel address. `allowed(client)` is true for a paired Keeper
     whose share is offered."""
@@ -223,6 +331,9 @@ def make_server(
         def _send(self, status: int, body: dict) -> None:
             data = json.dumps(body).encode("utf-8")
             self.send_response(status)
+            if self.path.partition("?")[0] == fl.SENDER_PATH and status == 200:
+                if folders.tunnel_subnet:
+                    self.send_header(fl.TUNNEL_SUBNET_HEADER, folders.tunnel_subnet)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Connection", "close")
@@ -230,8 +341,23 @@ def make_server(
             self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-            if not allowed(self.client_address[0]):
+            keeper = allowed(self.client_address[0])
+            if not keeper:
                 return self._send(403, {"error": "Not allowed."})
+            if self.path.partition("?")[0] == fl.SENDER_PATH:
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                keeper_id = keeper if isinstance(keeper, str) else None
+                reply = folders.sender_address.reply(keeper_id, query.get("have", [""])[0])
+                if keeper_id:
+                    key = commands.offer(
+                        folders.directory,
+                        keeper_id,
+                        self.client_address[0],
+                        query.get("commands", [""])[0],
+                    )
+                    if key:
+                        reply["commands_key"] = key
+                return self._send(200, reply)
             if self.path != fl.PATH:
                 return self._send(404, {"error": "Not found."})
             body = folders.payload()
@@ -249,10 +375,10 @@ def make_server(
 
 def keeper_allowed(
     directory: Path, withheld: Callable[[list[store.Keeper]], frozenset[str]]
-) -> Callable[[str], bool]:
-    def allowed(client: str) -> bool:
+) -> Callable[[str], str | None]:
+    def allowed(client: str) -> str | None:
         keepers = store.load(directory)
         blocked = withheld(keepers)
-        return any(k.addr == client and k.id not in blocked for k in keepers)
+        return next((k.id for k in keepers if k.addr == client and k.id not in blocked), None)
 
     return allowed

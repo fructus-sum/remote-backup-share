@@ -171,6 +171,12 @@ def save(
     write_atomic(
         directory / "smb.credentials", render_smb_credentials(state.smb_user, smb_password)
     )
+    save_endpoint(directory, state)
+
+
+def save_endpoint(directory: Path, state: KeeperState) -> None:
+    """Save the pairing settings without rewriting the keys or share login."""
+    state.validate()
     write_atomic(directory / "keeper.json", json.dumps(asdict(state), indent=2) + "\n")
 
 

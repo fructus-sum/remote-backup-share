@@ -3,6 +3,29 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.20]
+
+### Changed
+
+- The Keeper now uses Backup Controller 0.6.0.
+- The safety-stop page groups files into deleted, changed and new when the Keeper provides those groups.
+- You can approve a safety stop on the Sender's web page with a code sent to your alert address.
+  Approval on the remote screen now asks for an emailed code too.
+- You can set up a Keeper's alert email on the Sender's web page. Use STARTTLS or SSL and
+  enter your Sender web password again when saving.
+- A new Keeper starts backing up automatically once you confirm the alert address.
+- Keepers already waiting on email with a confirmed alert address start backing up after
+  the update.
+
+## [0.1.19]
+
+### Added
+
+- You can skip files in a single folder as well as across all folders. The lists can hold up to
+  1,000 lines together. You can move or delete a list when its folder is gone.
+- Keepers can learn and switch to a new Sender name or port without pairing again. A Keeper
+  that missed the change can use the `SENDER_ADDRESS` setting.
+
 ## [0.1.18]
 
 ### Fixed

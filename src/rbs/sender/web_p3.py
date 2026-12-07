@@ -98,7 +98,14 @@ def keepers_page(
 
 
 def keeper_page(
-    keeper: store.Keeper, status: web_status.Row | None, csrf: str, *, kit_saved: bool
+    keeper: store.Keeper,
+    status: web_status.Row | None,
+    csrf: str,
+    *,
+    kit_saved: bool,
+    has_address: bool | None = None,
+    endpoint: str = "",
+    nonce: str | None = None,
 ) -> str:
     row = _status(status)
     tasks = []
@@ -142,6 +149,25 @@ def keeper_page(
         for name, sentence, level in row.folders
     ]
     detail = ui.HTML(f"<p>{escape(row.detail)}</p>") if row.detail else ""
+    address = ()
+    if has_address is not None:
+        address = (
+            ui.message("success", "Has the new address.")
+            if has_address
+            else ui.message(
+                "attention",
+                "Doesn't have the new address yet. It hasn't been in touch since you changed it.",
+            ),
+            ui.disclosure(
+                "Keeper was off?",
+                ui.copy_box(
+                    "Message for your friend",
+                    f"My Sender's address is now {endpoint}. Add SENDER_ADDRESS={endpoint} "
+                    "to the Keeper's settings and restart it. You can remove it afterwards.",
+                    nonce=nonce,
+                ),
+            ),
+        )
     kind, label = _badge(row)
     return ui.page(
         keeper.name,
@@ -149,6 +175,7 @@ def keeper_page(
             ui.status_line(row.text, kind),
             ui.badge(kind, label),
             detail,
+            address,
             ui.section("Needs you", tasks) if tasks else "",
             ui.section("Folders", folder_rows) if folder_rows else "",
             checklist,

@@ -15,7 +15,7 @@ For anyone who wants to know what is safe, what each side can see and do, and ho
 | --- | --- | --- |
 | **The friend with the Keeper** (or anyone with their NAS) | See how much is backed up and when, file sizes, dates, how many files, the shape of the folders, and the names of your top folders. Stop or delete the Keeper | Read file names or contents (the keys are not on the Keeper). Reach anything on your side except its own read-only share |
 | **A hacked Keeper** | All of the above. Hand back old or missing files when you restore | Write to your Sender (the share is read-only on the Sender's side). Reach other Keepers or your home network |
-| **A hacked Sender** | Use the remote screen on the Keepers to add or change jobs (risky changes need a code that is emailed to the owner's address) and approve safety stops | Schedule deletion of old backup data, lower the number of copies kept or change the email without the emailed code. Change the Keeper's size limit. Get a shell on the Keeper |
+| **A hacked Sender** | Use the remote screen on the Keepers to add or change jobs (risky changes need a code that is emailed to the owner's address) | Approve safety stops on an updated Keeper without the emailed code. Schedule deletion of old backup data, lower the number of copies kept or change the email without the emailed code. Change the Keeper's size limit. Get a shell on the Keeper |
 | **Someone on your home network** | Reach the Sender's login page | Get in without the password (five wrong tries lock it for 15 minutes) |
 
 Not covered: a hostile Keeper that hands back old or partial files when you restore. Restore a copy now and then to check your backups (see [Getting your files back](restore.md)).
@@ -31,7 +31,7 @@ What the Keeper can still see: file sizes and dates, how many files there are, t
 - **The Sender's web page is for your home network only.** It uses plain HTTP. Never forward port 8080 on your router, and don't put it behind a reverse proxy that can be reached from the internet. It can't be reached through the tunnel either.
 - **Forward only the WireGuard UDP port** (51820 unless you changed it), to the Sender. Nothing needs forwarding on your friend's side.
 - **The Keeper publishes no ports.** It connects out to the Sender.
-- Through the tunnel, the Keeper accepts connections only from its own paired Sender, and only for two things: the remote screen, and the status and file names that the Sender's page shows. Everything else is refused. The Keeper does not pass traffic on to any other network.
+- Through the tunnel, the Keeper accepts connections only from its own paired Sender, for the remote screen, the status and file names that the Sender's page shows, and the web page's stop approval and email setup. Everything else is refused. The Keeper does not pass traffic on to any other network.
 - The Sender lets a paired Keeper in through the tunnel for three things only: its own read-only file share, the short list of top folders, and (while pairing) the pairing step. Everything else from the tunnel is refused, and the Sender does not forward traffic either.
 - Each Keeper gets its own keys and its own login for the share. Removing a Keeper deletes them.
 
@@ -44,11 +44,16 @@ The Sender remembers a short fingerprint of its encryption keys for each Keeper 
 The remote screen is the Keeper's own backup program screen, reached over SSH through the tunnel.
 
 - The login key can do nothing else: it starts that screen only, with no shell, no forwarding of any kind and no environment settings from the login. The Sender checks the Keeper's host key.
-- It needs your web login, and it ends after 30 minutes without typing. Only one screen per Keeper is open at a time.
+- A second SSH key lets the web page approve stops and set up alert email. It can only do those two things. The Sender checks the Keeper’s host key for these requests too.
+- The remote screen needs your web login, and it ends after 30 minutes without typing. Only one screen per Keeper is open at a time.
 - The Keeper sets its own storage limit. See [Deleting old backup data](keeper.md#deleting-old-backup-data) for the deletions the owner can schedule.
-- Changes that could lose backups or move the alert emails need a code that is emailed to the alert address first. Until email is set up, approving a safety stop from the remote screen is refused too.
+- Changes that could lose backups or move the alert emails need a code that is emailed to the alert address first. On an updated Keeper, approving a safety stop needs a code sent to the confirmed alert address, whether you use the web page or the remote screen. This protects against someone using your Sender's web page without access to your mailbox.
 - The Keeper can only back up the Sender's share folder. Adding a job for any other folder on the Keeper is refused.
 - Nothing typed or shown on the screen is logged.
+
+## Alert email password
+
+Saving email settings on the Sender's web page asks for your Sender web password again. The Keeper machine keeps the mail password. Use an app password or a send-only account. Never use your main mailbox password.
 
 ## Where a Keeper may connect from
 

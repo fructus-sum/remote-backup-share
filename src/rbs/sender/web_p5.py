@@ -4,7 +4,7 @@ import json
 from html import escape
 from math import isfinite
 
-from rbs.sender import store, web_screen, web_status, web_stops
+from rbs.sender import commands, store, web_commands, web_screen, web_status, web_stops
 from rbs.sender import web_ui as ui
 
 NO_SCREEN = "The remote screen is not available in this copy of the Sender."
@@ -17,7 +17,11 @@ CHOICE = (
 )
 STOP_KEYS = (
     ("s", "Open Safety stops and choose the stop."),
-    ("Enter", "Choose Show the files. If you made the changes, go back and choose Approve."),
+    (
+        "Enter",
+        "Choose Show the files. If you made the changes, go back and choose Approve. "
+        "Then enter the code from the email.",
+    ),
     ("Esc", "Go back without approving to keep the stop in place."),
 )
 SCREEN_STYLE = """<style>
@@ -43,6 +47,7 @@ background:var(--ink);padding:.3rem;overflow:auto;max-width:100%}
 STOP_STYLE = """<style>
 .stop-counts{display:flex;flex-wrap:wrap;gap:var(--s4);list-style:none;padding:0}
 .stop-counts strong{font-size:1.55rem}
+@media(max-width:40rem){.keeper-command .ui-field input{width:100%;box-sizing:border-box}}
 </style>"""
 
 
@@ -128,6 +133,8 @@ def email_page(
     csrf: str,
     ticket: str,
     available: bool,
+    *,
+    automatic: bool = False,
 ) -> str:
     title = f"Set up email for {k.name}"
     if not kit_saved:
@@ -143,34 +150,40 @@ def email_page(
         body = ui.steps(EMAIL_STEPS, 4)
         messages = ui.message("success", "The email step is finished for this Keeper.")
     else:
-        help_box = ui.keyhelp(
+        email_keys = (
             (
-                (
-                    "m",
-                    "Open More, choose Settings, then Email. Choose Set up email and enter "
-                    "the mailbox details.",
-                ),
-                (
-                    "Enter",
-                    "Under Email, choose Confirm this address and type the code sent "
-                    "to the mailbox.",
-                ),
+                "m",
+                "Open More, choose Settings, then Email. Choose Set up email and enter "
+                "the mailbox details.",
+            ),
+            (
+                "Enter",
+                "Under Email, choose Confirm this address and type the code sent to the mailbox.",
+            ),
+        )
+        if not automatic:
+            email_keys += (
                 (
                     "b",
                     'Go back to the first screen. To clear "Waiting for the owner to confirm '
                     'the email address", open Backups, choose Resume all frozen jobs and confirm. '
                     "If it asks you to type yes, type it.",
                 ),
-                LEAVE_KEY,
+            )
+        help_box = ui.keyhelp((*email_keys, LEAVE_KEY))
+        finish = (
+            web_commands.AUTO_START + "."
+            if automatic
+            else (
+                "Use Done after you clear the pause. It can take a minute for the Sender "
+                "to see that you’ve finished."
             )
         )
         body = ui.section(
             "What to do",
             ui.HTML(
-                f"<p>Set the address that {escape(k.name)} sends alerts to. Backups can start "
-                f"once you confirm the address and clear the pause.</p>{help_box}"
-                "<p>Use Done after you clear the pause. It can take a minute for the Sender "
-                "to see that you’ve finished.</p>"
+                f"<p>Set the address that {escape(k.name)} sends alerts to.</p>"
+                f"{help_box}<p>{finish}</p>"
             ),
             id="screen-task",
         )
@@ -181,7 +194,8 @@ def email_page(
                 '<p class="small">This list updates when you reload the page</p>'
             ),
         )
-        return _screen_page(k, title, body, csrf, ticket, available, f"/email/{k.id}")
+        url = f"/email/{k.id}?screen=1" if automatic else f"/email/{k.id}"
+        return _screen_page(k, title, body, csrf, ticket, available, url)
     return ui.page(
         title, body, nav="Keepers", csrf=csrf, messages=messages, back=("Keepers", KEEPERS)
     )
@@ -191,23 +205,23 @@ def _file_list(names: list[str]) -> str:
     return "<ul>" + "".join(f"<li>{escape(name)}</li>" for name in names) + "</ul>"
 
 
-def _stop_section(stop: web_stops.Stop, folder: str, number: int) -> str:
-    when = web_status.parse_time(stop.created)
-    heading = f"Stopped {web_status.clock(when)}" if when is not None else "Safety stop"
-    if folder:
-        heading = f"{folder} · {heading}"
-    counts = []
-    for key, label in (("modified", "changed"), ("deleted", "deleted"), ("new", "new")):
-        count = stop.counts.get(key)
-        amount = (
-            "—"
-            if count is None or (isinstance(count, float) and not isfinite(count))
-            else str(int(count))
+def _stop_names(stop: web_stops.Stop) -> str:
+    if stop.groups is not None:
+        names = "".join(
+            ui.disclosure(
+                f"{label} ({stop.totals[key]:,})",
+                ui.HTML(_file_list(stop.groups[key])),
+                open=key == "deleted" and stop.totals[key] <= 20,
+            )
+            for key, label in (("deleted", "Deleted"), ("modified", "Changed"), ("new", "New"))
+            if key != "new" or stop.totals[key]
         )
-        counts.append(f"<li><strong>{amount}</strong> {label}</li>")
-    summary = ui.section(
-        heading, ui.HTML(f'<ul class="stop-counts">{"".join(counts)}</ul>'), id=f"stop-{number}"
-    )
+        if stop.cut:
+            shown = sum(map(len, stop.groups.values()))
+            total = sum(stop.totals.values())
+            detail = f": showing {shown:,} of {total:,}" if shown < total else ""
+            names += f'<p class="small">The list is cut short{detail}.</p>'
+        return names
     names = _file_list(stop.names[:20]) if stop.names else "<p>No file names are available.</p>"
     if len(stop.names) > 20:
         names += ui.disclosure(
@@ -215,8 +229,64 @@ def _stop_section(stop: web_stops.Stop, folder: str, number: int) -> str:
         )
     if stop.more:
         names += f'<p class="small">The Sender could not show {stop.more} more file names.</p>'
-    choice = f"<p>{CHOICE}</p>" if number == 1 else ""
-    return ui.HTML(summary + choice + ui.disclosure("File names", ui.HTML(names), open=True))
+    if not stop.spot_check:
+        names += "<p>The Keeper does not say which of these were deleted.</p>"
+    return ui.disclosure("File names", ui.HTML(names), open=True)
+
+
+def _stop_counts(stop: web_stops.Stop) -> str:
+    counts = []
+    kinds = (("modified", "changed"), ("deleted", "deleted"), ("new", "new"))
+    if stop.spot_check:
+        kinds = (("mismatched", "different"),)
+    for key, label in kinds:
+        count = stop.totals.get(key, stop.counts.get(key))
+        amount = (
+            "—"
+            if count is None or (isinstance(count, float) and not isfinite(count))
+            else str(int(count))
+        )
+        counts.append(f"<li><strong>{amount}</strong> {label}</li>")
+    return f'<ul class="stop-counts">{"".join(counts)}</ul>'
+
+
+def _stop_section(
+    k: store.Keeper,
+    stop: web_stops.Stop,
+    folder: str,
+    number: int,
+    csrf: str,
+    can_approve: bool,
+    result: commands.Answer | None,
+) -> str:
+    when = web_status.parse_time(stop.created)
+    heading = f"Stopped {web_status.clock(when)}" if when is not None else "Safety stop"
+    if folder:
+        heading = f"{folder} · {heading}"
+    content = _stop_counts(stop) + f"<p>{CHOICE}</p>" + _stop_names(stop)
+    keep = (
+        "<p>To keep the stop, do nothing. Backups of this folder stay stopped "
+        "until you approve.</p>"
+    )
+    remote = f"/screen/{k.id}?task=stop"
+    if can_approve and (stop.groups is not None or stop.spot_check):
+        content += web_commands.stop_controls(k, stop.id, csrf, result)
+        content += ui.section("Keep the stop", ui.HTML(keep))
+        content += ui.disclosure(
+            "Other options",
+            ui.HTML(ui.button("Open the remote screen", remote) + ui.keyhelp(STOP_KEYS)),
+        )
+    else:
+        content += ui.section("Keep the stop", ui.HTML(keep))
+        content += ui.message(
+            "info",
+            "This Keeper must be updated before you can approve here. "
+            "Use the remote screen for now.",
+        )
+        content += ui.keyhelp(STOP_KEYS) + ui.button(
+            "Open the remote screen", remote, kind="primary"
+        )
+    return ui.section(heading, ui.HTML(content), id=f"stop-{number}")
 
 
 def stops_page(
@@ -224,14 +294,26 @@ def stops_page(
     stops: list[web_stops.Stop] | None,
     csrf: str,
     job_names: dict[str, str] | None = None,
+    *,
+    can_approve: bool = False,
+    feedback: tuple[str, str, commands.Answer] | None = None,
 ) -> str:
     title = f"Safety stops for {k.name}"
     messages = ()
     control = ui.button("Open the remote screen", f"/screen/{k.id}?task=stop", kind="primary")
+    if feedback:
+        stop_id, folder, answer = feedback
+        messages = ui.HTML(web_commands.stop_message(k, answer, folder))
+    else:
+        stop_id, answer = "", None
     if stops is None:
-        messages = ui.message(
-            "problem",
-            "The Sender could not read the list of files from this Keeper. Try again in a moment.",
+        messages = (
+            messages,
+            ui.message(
+                "problem",
+                "The Sender could not read the list of files from this Keeper. "
+                "Try again in a moment.",
+            ),
         )
         body = control
     elif not stops:
@@ -239,14 +321,18 @@ def stops_page(
     else:
         title = f"{k.name}: backups stopped to protect your files"
         sections = [
-            _stop_section(stop, (job_names or {}).get(stop.job, ""), number)
+            _stop_section(
+                k,
+                stop,
+                (job_names or {}).get(stop.job, ""),
+                number,
+                csrf,
+                can_approve,
+                answer if stop.id == stop_id else None,
+            )
             for number, stop in enumerate(stops, 1)
         ]
-        body = ui.HTML(
-            "".join(sections)
-            + "<p>The Keeper does not say which of these were deleted.</p>"
-            + ui.section("Approve or keep the stop", ui.HTML(ui.keyhelp(STOP_KEYS) + control))
-        )
+        body = ui.HTML("".join(sections))
     return ui.page(
         title,
         body,

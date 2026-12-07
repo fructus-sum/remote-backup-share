@@ -2,6 +2,7 @@
 
 from html import escape
 
+from rbs.folderlist import job_id
 from rbs.sender import skip, web_auth, web_guide, web_kit, web_status
 from rbs.sender import web_ui as ui
 
@@ -22,11 +23,17 @@ def paragraph(text):
     return ui.HTML(f"<p>{escape(text)}</p>")
 
 
+def line_count(count, *, extra=False):
+    adjective = "extra " if extra else ""
+    noun = "line" if count == 1 else "lines"
+    return f"{count} {adjective}{noun}"
+
+
 def token(csrf):
     return f'<input type="hidden" name="token" value="{escape(csrf)}">'
 
 
-def folder_rows(names, keeper_rows, checked=None):
+def folder_rows(names, keeper_rows, checked=None, *, ids=None, lists=None):
     by_folder = {}
     unavailable = []
     for keeper_name, status in keeper_rows:
@@ -49,11 +56,25 @@ def folder_rows(names, keeper_rows, checked=None):
         level = max((level for level, _ in statuses), key=web_status.LEVEL_RANK.get, default="wait")
         kind, label = FOLDER_BADGES[level]
         detail = " ".join(sentence for _, sentence in statuses) or "No backup status yet."
-        result.append(ui.row(name, detail, badge=ui.badge(kind, label)))
+        actions = ()
+        supported = skip.folder_name_supported(name)
+        if not supported:
+            detail += " A list for only this folder isn't available for this name."
+        elif ids and name in ids:
+            actions = (
+                ui.button(
+                    "Files to skip",
+                    f"/files/skip/{ids[name]}",
+                    aria_label=f"Files to skip in {name}",
+                ),
+            )
+        if supported and lists and lists.get(name):
+            detail += f" {line_count(len(lists[name]), extra=True)} to skip."
+        result.append(ui.row(name, detail, badge=ui.badge(kind, label), actions=actions))
     return result
 
 
-def files_page(csrf, folders, keepers, snapshot, links):
+def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem):
     rows, checked = snapshot
     ready, scan, record = folders
     names = (
@@ -61,8 +82,13 @@ def files_page(csrf, folders, keepers, snapshot, links):
         if ready
         else list(dict.fromkeys(name for row in rows.values() for name, _, _ in row.folders))
     )
+    ids = {f.name: job_id(f.enc) for f in record.folders} if ready else {}
     body = folder_rows(
-        names, ((keeper.name, rows[keeper.id]) for keeper in keepers if keeper.id in rows), checked
+        names,
+        ((keeper.name, rows[keeper.id]) for keeper in keepers if keeper.id in rows),
+        checked,
+        ids=ids,
+        lists=lists,
     )
     if not body:
         body.append(
@@ -94,6 +120,8 @@ def files_page(csrf, folders, keepers, snapshot, links):
             if found:
                 body.append(paragraph(f"{label} are left out of backups. {', '.join(found)}"))
         for gone in record.gone:
+            ident = job_id(gone.enc)
+            target = ids.get(gone.renamed_to)
             change = (
                 f"{gone.name} was renamed to {gone.renamed_to} (or is gone)."
                 if gone.renamed_to
@@ -105,14 +133,42 @@ def files_page(csrf, folders, keepers, snapshot, links):
                     f"{change} Its backups stay on each Keeper. To stop the warnings, open "
                     f"each Keeper’s remote screen and choose More, Settings, {gone.name}, "
                     "then Remove this job.",
+                    action=(
+                        f"Move its skip list to {gone.renamed_to}",
+                        f"/files/skip/{ident}/move?to={target}",
+                    )
+                    if ident in orphans and target and skip.folder_name_supported(gone.renamed_to)
+                    else None,
                 )
             )
     if links:
         noun = "1 link in your files is" if links == 1 else f"{links} links in your files are"
         body.append(ui.message("attention", f"{noun} not being backed up."))
+    gone_rows = [
+        ui.row(
+            name,
+            f"{line_count(len(lists[name]))}. "
+            + (
+                "Not used while the folder is missing."
+                if skip.folder_name_supported(name)
+                else "This list can't be used because of the characters in the folder name."
+            ),
+            actions=(
+                ui.button("Move to another folder", f"/files/skip/{ident}/move"),
+                ui.button("Delete", f"/files/skip/{ident}/delete"),
+            ),
+        )
+        for ident, name in orphans.items()
+        if name in lists
+    ]
     return ui.page(
         "Your files",
-        (ui.section("Your folders", body), ui.button("Files to skip", "/skip")),
+        (
+            ui.section("Your folders", body),
+            ui.section("Lists for folders that are gone", gone_rows) if gone_rows else (),
+            ui.button("Files to skip for all folders", "/skip"),
+        ),
+        messages=ui.message("problem", problem) if problem else (),
         nav="Your files",
         csrf=csrf,
         back=("Home", "/"),
@@ -135,19 +191,10 @@ def skip_page(patterns, csrf, *, error=None, text=None, done=""):
         ui.HTML(
             "<p>Use <code>Thumbs.db</code> to skip files with that name or "
             "<code>*.tmp</code> to skip temporary files with names ending in .tmp. "
-            "The list applies to all folders and all Keepers.</p>"
+            "The list applies to all folders and all Keepers. To skip files in only one folder, "
+            "choose Files to skip next to it on Your files.</p>"
         ),
-        ui.disclosure(
-            "About the format",
-            ui.HTML(
-                "<p>Write one name on each line. A <code>*</code> matches any number of "
-                "characters and a <code>?</code> matches one. A line starting with "
-                "<code>#</code> is a note. To skip a name starting with #, write "
-                "<code>\\#</code> first. You can’t use <code>( ) [ ] { } + | ^</code> "
-                "or a backslash anywhere else. Use up to 200 characters on each line. "
-                "A name without a slash matches in every folder.</p>"
-            ),
-        ),
+        skip_format(),
         ui.HTML(
             f'<form method="post" action="/skip">{token(csrf)}{editor}'
             f"{paragraph(SKIP_NOTICE)}{paragraph(skip.WARNING)}"
@@ -169,6 +216,125 @@ def skip_page(patterns, csrf, *, error=None, text=None, done=""):
             if saved
             else ()
         ),
+    )
+
+
+def skip_format(name=None):
+    extra = (
+        (
+            paragraph(f"Names here only match inside {name}."),
+            paragraph(
+                "You can't start a line with !. "
+                "A list for one folder can only add to the shared list."
+            ),
+        )
+        if name is not None
+        else ()
+    )
+    return ui.disclosure(
+        "About the format",
+        (
+            ui.HTML(
+                "<p>Write one name on each line. A <code>*</code> matches any number of "
+                "characters and a <code>?</code> matches one. A line starting with "
+                "<code>#</code> is a note. To skip a name starting with #, write "
+                "<code>\\#</code> first. You can’t use <code>( ) [ ] { } + | ^</code> "
+                "or a backslash anywhere else. Use up to 200 characters on each line. "
+                "A name without a slash matches in every folder.</p>"
+            ),
+            extra,
+        ),
+    )
+
+
+def unsupported_folder_skip_page(csrf):
+    return ui.page(
+        "Files to skip",
+        ui.button("Use the shared list", "/skip"),
+        csrf=csrf,
+        nav="Your files",
+        back=("Your files", "/files"),
+        messages=ui.message("problem", skip.UNSUPPORTED_NAME),
+    )
+
+
+def folder_skip_page(csrf, path, name, shared, text, *, error=None, saved=False):
+    shared_text = "\n".join(shared)
+    editor = ui.field(
+        f"Also skip in {name} (at most {skip.MAX_PATTERNS} lines)",
+        "skip",
+        kind="textarea",
+        value=text,
+        error=error,
+        autocomplete="off",
+        rows=14,
+    ).replace('id="skip"', 'id="skip" spellcheck="false"')
+    return ui.page(
+        f"Files to skip in {name}",
+        (
+            paragraph(f"Use *.tmp to skip temporary files, only inside {name}."),
+            ui.disclosure(
+                "Shared list (applies to every folder)",
+                (
+                    ui.HTML(f"<pre>{escape(shared_text)}</pre>"),
+                    ui.button("Change the shared list", "/skip"),
+                ),
+            ),
+            skip_format(name),
+            ui.HTML(
+                f'<form method="post" action="{escape(path)}">{token(csrf)}{editor}'
+                f"{paragraph(SKIP_NOTICE)}{paragraph(skip.WARNING)}"
+                '<button class="btn primary">Save</button></form>'
+            ),
+        ),
+        csrf=csrf,
+        nav="Your files",
+        back=("Your files", "/files"),
+        messages=ui.message("problem", "Check the list below.")
+        if error
+        else ui.message("success", "Saved.")
+        if saved
+        else (),
+    )
+
+
+def move_list_page(csrf, path, name, targets, *, preferred=None, error=None):
+    buttons = [
+        ui.button(f"Use for {target}", form={"action": path, "csrf": csrf, "hidden": {"to": ident}})
+        for ident, target in sorted(targets.items(), key=lambda item: item[0] != preferred)
+    ]
+    return ui.page(
+        "Move to another folder",
+        (
+            paragraph(f"Choose a folder for the list from '{name}'."),
+            buttons or ui.empty("There are no folders to move this list to."),
+        ),
+        csrf=csrf,
+        nav="Your files",
+        back=("Your files", "/files"),
+        messages=ui.message("problem", error) if error else (),
+    )
+
+
+def delete_list_page(csrf, path, name, count, *, error=None):
+    verb = "is" if count == 1 else "are"
+    return ui.page(
+        "Delete the skip list?",
+        ui.confirm(
+            "Delete this list?",
+            f"The {line_count(count)} for '{name}' {verb} deleted. "
+            "Nothing is skipped for that name.",
+            ui.button(
+                "Delete the list",
+                kind="danger",
+                form={"action": path, "csrf": csrf, "hidden": {"confirm": "yes"}},
+            ),
+            ui.button("Keep the list", "/files"),
+        ),
+        csrf=csrf,
+        nav="Your files",
+        back=("Your files", "/files"),
+        messages=ui.message("problem", error) if error else (),
     )
 
 
@@ -198,16 +364,16 @@ def skip_defaults_page(csrf, draft=None):
     )
 
 
-def working_page(csrf, waiting, *, url):
+def working_page(csrf, waiting, *, url, back=("Files to skip", "/skip")):
     return ui.page(
         "Working",
         (
-            paragraph("Waiting to apply your list."),
+            paragraph("Waiting to apply your lists."),
             *(paragraph(f"Waiting for a backup on {name} to finish.") for name in waiting),
         ),
         csrf=csrf,
         nav="Your files",
-        back=("Files to skip", "/skip"),
+        back=back,
         refresh=5,
         url=url,
     )

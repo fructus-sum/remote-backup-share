@@ -57,6 +57,7 @@ Image: `ghcr.io/fructus-sum/rbs-keeper`
 | --- | --- | --- | --- |
 | `RBS_PAIRING_CODE` | The pairing code from the Sender (starts with `RBS1-`). | none | First start only. The Keeper pairs, says "Paired" and stops. |
 | `RBS_START_NEW_HISTORY` | Set to `1` to pair with a Sender that has different encryption keys from the ones the backups here were made with. The older backups are kept and new ones go to new folders next to them. | none | Only while pairing. Remove it afterwards. |
+| `SENDER_ADDRESS` | The Sender's new public name and port in `name:port` form. Use it if the Keeper missed an address change. The Keeper saves it and applies the same value once, so you can remove the setting after it connects. | none | Every start |
 | `KEEPER_LIMIT_GB` | The most the backups may use, in whole gigabytes. Empty means no limit. | no limit | Every start |
 | `MAX_TRANSFER_SPEED_MBPS` | The most backup speed, in megabits per second. A whole number up to 10000. Empty or 0 means no limit. | no limit | Every start |
 | `TZ` | Your time zone. It sets the time of the daily backup (02:00). | `Europe/London` | Written into the backup settings the first time the Keeper starts after pairing. After that, change the time zone in the backup program's settings. |

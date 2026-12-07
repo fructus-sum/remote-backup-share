@@ -36,11 +36,11 @@ For those, do one of these:
 - Folders whose name starts with `.`, `@` or `#`, `lost+found`, and folders with a name longer than 80 characters, are not backed up.
 - A Keeper can have at most 200 folders.
 - If you rename a folder, it is a new backup: its first backup is a full copy, and the old backups stay on each Keeper under the old name even after the old job is removed.
-- **Files to skip is one list for all folders.**
+- **Files to skip** allows up to 200 lines per list and 1,000 lines across the shared list and all folder lists.
 
 ## Addresses
 
-**Changing the Sender's address or its WireGuard port later** (`SENDER_ENDPOINT`) means every Keeper has to be paired again with a new code. Choose them carefully the first time. A home internet address that changes is fine, as long as the name in `SENDER_ENDPOINT` still finds your Sender: the Keeper looks the name up again by itself.
+Keepers can learn a new Sender name or WireGuard port while they are connected. Keep the old address working until every Keeper confirms the new one. A Keeper that missed the change can use `SENDER_ADDRESS`. A changing home internet address works as long as the name in `SENDER_ENDPOINT` still finds the Sender. See [Changing your address or port](sender.md#changing-your-address-or-port).
 
 ## Copies and space
 
@@ -51,7 +51,7 @@ For those, do one of these:
 ## Keys and Keepers
 
 - If the Sender gets different encryption keys, it stops sharing with each Keeper whose backups were made with the old ones. Put the old settings folder back, or rebuild from the recovery kit.
-- A Keeper starts backing up after you confirm the email address and clear the pause. See [Email step](sender.md#email-step).
+- An updated Keeper starts backing up automatically after you confirm the email address. See [Email step](sender.md#email-step).
 - The recovery kit never changes, but if you start fresh on a new Sender, you must save a new kit.
 
 ## Network

@@ -80,8 +80,11 @@ services:
 - Open `http://<your machine>:8080` and log in with `SENDER_PASSWORD`. After the first start,
   remove `SENDER_PASSWORD` and start the container again.
 - Keep `/appdata`: it holds the keys. Back it up, but not into the folder that is being backed up.
-- **Changing the Sender's address or its WireGuard port later** (`SENDER_ENDPOINT`) means every
-  Keeper has to be paired again with a new code. Choose them carefully the first time.
+- To change the Sender's name or WireGuard port, set the new `SENDER_ENDPOINT` and restart the
+  Sender while the old address works. Wait for every Keeper to confirm before changing your
+  router or port. See [Changing your address or port](docs/sender.md#changing-your-address-or-port).
+- In **Your files**, use **Files to skip for all folders** for a shared list, or **Files to skip**
+  next to a folder for its own list. See [Files to skip](docs/sender.md#files-to-skip).
 
 ### The Keeper (at your friend's)
 
@@ -157,7 +160,7 @@ changing the Sender's address or port later means pairing each Keeper again.
    page, use **Copy** under **Copy the message for your friend** and send the message privately.
    Your friend follows the [Keeper pairing steps](docs/keeper.md#installing-and-pairing).
 5. Once your friend has restarted the paired Keeper, open its page and choose **Set up email**.
-   [Confirm the address and clear the pause](docs/sender.md#email-step) so backups can start.
+   [Confirm the alert address](docs/sender.md#email-step) and the Keeper starts backing up by itself.
 
 ## Documentation
 
