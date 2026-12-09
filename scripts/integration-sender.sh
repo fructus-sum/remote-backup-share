@@ -129,6 +129,7 @@ pair_keeper() { # name (A|B|C) [extra docker run options]: invite, then pair a K
 }
 kx() { local c="$1"; shift; docker exec -i "$c" "$@"; }
 report_field() { sed -n "s|^ *$1 *: *\(.*\)|\1|p" "$2" | head -1; }
+report_counts() { sed -n "s|^ *New files: \([0-9]*\), changed: \([0-9]*\), deleted at the source: \([0-9]*\).*|\1 / \2 / \3|p" "$1" | head -1; }
 newest_snapshot() { kx "$1" sh -c "ls -1d /backups/$(denc)/snapshots/* | sort | tail -1"; }
 
 # Unlock a snapshot folder of Keeper volume $1 (forward mode) and compare it with /data.
@@ -227,7 +228,7 @@ if kx "$KA" sh -c 'echo x > /mnt/sources/sender/new.txt' 2>/dev/null; then fail 
 t0=$(date +%s)
 kx "$KA" backupctl container run-now >"$WORK/a1.log" 2>&1; rc=$?
 FULL_SECONDS=$(( $(date +%s) - t0 ))
-note "run-now exit $rc, $FULL_SECONDS s; $(report_field 'new/changed/deleted' "$WORK/a1.log")"
+note "run-now exit $rc, $FULL_SECONDS s; $(report_counts "$WORK/a1.log")"
 snap="$(newest_snapshot "$KA")"
 [ -n "$snap" ] && pass "3e. a snapshot exists ($(basename "$snap"))" || { fail "3e. a snapshot exists"; tail -8 "$WORK/a1.log" | sed 's/^/      | /'; }
 kx "$KA" grep -rl 'CANARY-CONTENT' /backups >/dev/null 2>&1 && fail "3f. the canary contents are not in the backup" || pass "3f. the canary contents are not in the backup"
@@ -248,7 +249,7 @@ out="$(decrypt_check "$ID-ka" masterkey 2>&1)"; rc=$?
 echo "== 5. folder renames (the gocryptfs bug)"
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'mv /data/projects/team/deep /data/projects/team/deep-new && mv /data/projects /data/projects-2025 && sync' && pass "5a. a top folder and a nested folder are renamed" || fail "5a. folders renamed"
 kx "$KA" backupctl container run-now >"$WORK/a2.log" 2>&1; rc=$?
-note "run 2 exit $rc: $(report_field 'new/changed/deleted' "$WORK/a2.log")"
+note "run 2 exit $rc: $(report_counts "$WORK/a2.log")"
 # A renamed folder looks like a mass delete plus a mass add, so Backup Controller stops and waits
 # for approval (backupctl approve <incident id>); the test approves it and runs again.
 inc="$(kx "$KA" backupctl incidents 2>&1)"
@@ -258,7 +259,7 @@ if [ -n "$incid" ]; then
   note "a safety stop was raised ($incid): $(printf '%s' "$inc" | tr -s ' \n' ' ' | cut -c1-160)"
   kx "$KA" backupctl approve "$incid" >"$WORK/approve.log" 2>&1; note "approve: exit $?"
   kx "$KA" backupctl container run-now >"$WORK/a2.log" 2>&1; rc=$?
-  note "run 2 again exit $rc: $(report_field 'new/changed/deleted' "$WORK/a2.log")"
+  note "run 2 again exit $rc: $(report_counts "$WORK/a2.log")"
 else
   fail "5a2. the rename raised the expected safety stop"
   head -6 "$WORK/a2.log" | sed 's/^/      | a2: /'; printf '%s\n' "$inc" | head -6 | sed 's/^/      | inc: /'
@@ -272,11 +273,11 @@ note "$(echo "$out" | head -1)"
 echo "== 6. moved file"
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'cd /data/photos/2024 && f=$(ls | head -1) && i1=$(stat -c %i "$f") && cp -p "$f" "$f.new" && mv "$f.new" "$f" && [ "$i1" != "$(stat -c %i "$f")" ]' && pass "6a. a file is copied to a new inode (same content and date)" || fail "6a. a file is copied to a new inode"
 kx "$KA" backupctl run "$(jid)" >"$WORK/a3.log" 2>&1; rc=$?
-ch="$(report_field 'new/changed/deleted' "$WORK/a3.log")"
+ch="$(report_counts "$WORK/a3.log")"
 note "run exit $rc: $ch"
 # The folder's own 16-byte name file (gocryptfs.diriv) carries the folder's change date, and moving
 # the file changed that date; nothing else may be copied.
-tr="$(report_field 'transferred' "$WORK/a3.log")"
+tr="$(report_field 'Copied' "$WORK/a3.log")"
 if [ "$ch" = "0 / 0 / 0" ] || { [ "$ch" = "0 / 1 / 0" ] && [ "$tr" = "16 B" ]; }; then pass "6b. nothing but the folder's 16-byte name file is copied for the moved file"; else fail "6b. nothing but the folder's name file is copied for the moved file"; tail -8 "$WORK/a3.log" | sed 's/^/      | /'; fi
 
 # --- 7. isolation -----------------------------------------------------------------------------
@@ -318,7 +319,7 @@ echo "== 9. restart the Sender"
 # snapshot a little later; take that one now, so the run after the restart is the clean one.
 sleep 65
 kx "$KA" backupctl run "$(jid)" >"$WORK/a3b.log" 2>&1
-note "run before the restart: $(report_field 'new/changed/deleted' "$WORK/a3b.log")"
+note "run before the restart: $(report_counts "$WORK/a3b.log")"
 hash_view() { sx sh -c 'cd /enc && find . -type f | sort | xargs -d "\n" sha256sum | sha256sum | cut -c1-16'; }
 H1="$(hash_view)"
 PUB1="$(sx cat /appdata/wg/public.key)"; CONF1="$(sx sha256sum /appdata/gocryptfs.conf | cut -c1-16)"
@@ -333,7 +334,7 @@ sx sh -c 'wg show wg0 peers | wc -l' | grep -q '^2$' && pass "9d. both peers are
 wait_for 90 handshake "$KA" && wait_for 90 handshake "$KB" && pass "9e. both Keepers reconnect" || fail "9e. both Keepers reconnect"
 wait_for 60 kx "$KA" sh -c 'ls /mnt/sources/sender | grep -q .' && wait_for 60 kx "$KB" sh -c 'ls /mnt/sources/sender | grep -q .' && pass "9f. both shares read again" || fail "9f. both shares read again"
 kx "$KA" backupctl run "$(jid)" >"$WORK/a4.log" 2>&1; rc=$?
-ch="$(report_field 'new/changed/deleted' "$WORK/a4.log")"; note "run after restart: exit $rc, $ch"
+ch="$(report_counts "$WORK/a4.log")"; note "run after restart: exit $rc, $ch"
 if [ "$ch" = "0 / 0 / 0" ] && [ "$rc" = 0 ]; then pass "9g. a new snapshot after the restart sends nothing"; else fail "9g. a new snapshot after the restart sends nothing"; tail -12 "$WORK/a4.log" | sed 's/^/      | /'
   bad="$(sed -n 's/.*first: \([^)]*\))/\1/p' "$WORK/a4.log" | head -1)"
   if [ -n "$bad" ]; then
@@ -352,7 +353,7 @@ for i in 1 2 3 4 5; do
   start_sender
   wait_for 60 sender_ready || { note "restart $i: the Sender did not start"; bad=$((bad + 1)); continue; }
   kx "$KA" backupctl run "$(jid)" >"$WORK/r$i.log" 2>&1; rc=$?   # straight away, no waiting
-  if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/r$i.log"; then note "restart $i: backup worked first time"; else bad=$((bad + 1)); note "restart $i: exit $rc: $(grep -E 'reason|failed' "$WORK/r$i.log" | head -2 | tr -s ' ' | tr '\n' ' ')"; fi
+  if [ "$rc" = 0 ] && grep -q 'backed up' "$WORK/r$i.log"; then note "restart $i: backup worked first time"; else bad=$((bad + 1)); note "restart $i: exit $rc: $(grep -E 'Why:|failed' "$WORK/r$i.log" | head -2 | tr -s ' ' | tr '\n' ' ')"; fi
 done
 [ "$bad" = 0 ] && pass "11a. after each of 5 Sender restarts the next backup works first time" || fail "11a. after each of 5 Sender restarts the next backup works first time ($bad failed)"
 
@@ -373,7 +374,7 @@ note "rsync was running: $(kx "$KA" pgrep -x rsync | wc -l) process(es); the Sen
 sleep 120
 start_sender
 wait "$runpid"; rc=$?
-reason="$(sed -n 's/^ *reason *: *//p' "$WORK/o1.log" | head -1)"
+reason="$(sed -n 's/^ *Why: *//p' "$WORK/o1.log" | head -1)"
 if [ "$rc" = 0 ]; then note "the run waited for the Sender and finished"; else note "the run failed cleanly (exit $rc): $reason"; fi
 after_files="$(kx "$KA" sh -c "find /backups/$(denc)/snapshots -type f | wc -l")"
 # Either way nothing may have been deleted: the earlier snapshots are all still there, and the files in them.

@@ -276,7 +276,7 @@ has 'name="security" value="ssl"' && has "Use the remote screen instead" && ! ha
 web GET "/email/$AID?screen=1"
 has 'id="term"' && has "Confirm this address" && has "Backups start by themselves" && pass "10h. the remote screen is still available for email" || fail "10h. the remote screen fallback"
 # Use BC's existing mail catcher with TLS and a test-only SMTP login.
-git -C "$HOME/code/BackupController" show v0.6.0:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.7.0:scripts/container-test/mailsink.py > "$WORK/mailsink.py"
 python3 - "$WORK/mailsink.py" <<'PY'
 import sys
 from pathlib import Path
@@ -352,11 +352,11 @@ wait_for 180 sh -c "! docker exec $(kname A) pgrep -x rsync"
 kx A backupctl container run-now >"$WORK/r1.log" 2>&1
 tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'cd /data/many && for i in $(seq -w 1 130); do echo "changed $i" > "stopfile-$i-ünï.txt"; touch -d @1700100000 "stopfile-$i-ünï.txt"; done; rm -f stopfile-19[0-2]-*'
 for _ in 1 2 3 4; do
-  kx A backupctl incidents 2>&1 | grep -q " open " && break
+  kx A backupctl incidents 2>&1 | grep -Eq '^ +[^ ]+ +[^ ]+ +open ' && break
   wait_for 120 sh -c "! docker exec $(kname A) pgrep -x rsync"
   kx A backupctl container run-now >"$WORK/r2.log" 2>&1
 done
-if wait_for 40 sh -c "docker exec $(kname A) backupctl incidents 2>&1 | grep -q ' open '"; then pass "11a. a real safety stop was raised on the Keeper"; else fail "11a. a real safety stop was raised"; head -8 "$WORK/r2.log" | sed 's/^/      | /'; kx A sh -c 'tail -n 4 /var/log/backup-controller/events-current.jsonl | cut -c1-250' | sed 's/^/      | /'; fi
+if wait_for 40 sh -c "docker exec $(kname A) backupctl incidents 2>&1 | grep -Eq '^ +[^ ]+ +[^ ]+ +open '"; then pass "11a. a real safety stop was raised on the Keeper"; else fail "11a. a real safety stop was raised"; head -8 "$WORK/r2.log" | sed 's/^/      | /'; kx A sh -c 'tail -n 4 /var/log/backup-controller/events-current.jsonl | cut -c1-250' | sed 's/^/      | /'; fi
 if page_has_soon 90 "Review the stop"; then pass "11b. Home says a safety stop needs you, with Review the stop"; else fail "11b. Home has Review the stop"; fi
 web GET "/stops/$AID"
 n="$(printf '%s\n' "$W_BODY" | grep -o '<li>files/many/stopfile-[0-9]*-ünï.txt</li>' | wc -l)"
