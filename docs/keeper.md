@@ -6,7 +6,7 @@ For the friend who keeps a copy of someone else's files. You do not need to unde
 
 You keep a locked (encrypted) copy of a friend's files on your NAS or computer, in dated versions. **You can't read the files, and nobody who has your NAS can.** If your friend's NAS is lost, they ask you for a copy.
 
-The Keeper in release 0.1.20 uses Backup Controller 0.6.0.
+The Keeper in release 0.1.21 uses Backup Controller 0.7.0.
 
 You need Docker and enough free space for your friend’s files and the copies you keep. Ask your friend how much space their files take. The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
 
@@ -91,7 +91,9 @@ A folder your friend adds later gets its own job automatically with the [usual b
 
 ## Deleting old backup data
 
-From the remote screen, your friend can schedule deletion of backups from removed jobs, files set aside for safety, and leftovers from mirror backups. This needs a code sent to the confirmed alert address. The Keeper sends a notice right away and waits seven days before deleting the data, so the deletion can be cancelled.
+From **More** on the remote screen, your friend can open **Backups of removed jobs**, **Files set aside for safety** or **Mirror cleanup**. Choose **Book deletion in 7 days (needs an emailed code)** and enter the code sent to the confirmed alert address. The Keeper sends a notice right away. To cancel before the deletion happens, choose the booked deletion on either screen.
+
+After seven days the deletion can go ahead once the backup disk is available, nothing is paused and no backup is running. If the mirror files marked for cleanup have changed, or a job uses the removed job's backup folder again, the Keeper cancels the booking and sends an email.
 
 ## Removing a Keeper
 

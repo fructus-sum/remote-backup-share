@@ -58,7 +58,7 @@ Your friend (or you, on the remote screen) can change these for each folder. See
 | Changed and deleted together | 20% and at least 150 files |
 | Data changed or deleted | 25% of the amount of data |
 
-Choose **Review the stop** on the Sender's page to see the file names. If you made the changes, approve the stop with an emailed code. On the remote screen, press `s`, choose the stop, review the files and choose **Approve**. An updated Keeper asks for the emailed code there too. If you did not make the changes, keep the stop and look into it first. See [The Sender](sender.md#safety-stops).
+Choose **Review the stop** on the Sender's page to see the file names. If you made the changes, approve the stop with an emailed code. On the remote screen, press `s`, choose the stop, review the files and choose **Approve this change**. An updated Keeper asks for the emailed code there too. If you did not make the changes, keep the stop and look into it first. See [The Sender](sender.md#safety-stops).
 
 Set up alert email on the Sender’s web page after saving your recovery kit. Send a test email, then confirm the alert address with the emailed code. An updated Keeper lifts its setup hold and starts a backup cycle by itself. See [Email step](sender.md#email-step).
 

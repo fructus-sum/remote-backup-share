@@ -274,8 +274,8 @@ NM="$(wc -l <"$WORK/markers")"; note "second run: $(tr -s " \n" " " <"$WORK/run2
 if [ "$NM" -ge 1 ]; then pass "8a. a snapshot of the share exists"; else fail "8a. a snapshot of the share exists"; tail -8 "$WORK/run1.log" | sed 's/^/      | /'; fi
 # Retention keeps one snapshot per day, so the first one is gone by now. Backup Controller's own
 # report says how many unchanged files the second snapshot linked to the first one.
-linked="$(sed -n 's/^ *hard-linked *: *\([0-9]*\).*/\1/p' "$WORK/run2.log" | head -1)"
-changed="$(sed -n 's/^ *new\/changed\/deleted *: *\(.*\)/\1/p' "$WORK/run2.log" | head -1)"
+linked="$(sed -n 's/^ *Unchanged: *\([0-9]*\).*/\1/p' "$WORK/run2.log" | head -1)"
+changed="$(sed -n 's/^ *New files: \([0-9]*\), changed: \([0-9]*\), deleted at the source: \([0-9]*\).*/\1 \/ \2 \/ \3/p' "$WORK/run2.log" | head -1)"
 links="$(kx sh -c 'stat -c %h /backups/data/snapshots/*/marker.txt' 2>/dev/null | head -1)"
 if [ "${linked:-0}" -ge 3 ] && [ "$changed" = "0 / 0 / 0" ]; then
   pass "8b. the second snapshot hard-links unchanged files ($linked linked, nothing copied)"

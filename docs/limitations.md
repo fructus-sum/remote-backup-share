@@ -27,7 +27,7 @@ For those, do one of these:
 
 - Back up the app's own export or dump file instead (most apps can write one on a schedule).
 - Stop the app during the backup window. The Keeper starts its backup at 02:00 by default.
-- Point `/data` at a snapshot that your NAS makes, so the Sender reads a frozen copy.
+- Point `/data` at a snapshot that your NAS makes, so the copy the Sender reads stays the same throughout the backup.
 
 ## Folders
 
