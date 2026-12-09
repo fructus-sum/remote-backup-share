@@ -11,7 +11,7 @@ To carry on backing up with a replacement Sender, choose **No, I am replacing a 
 ## Part 1: for the friend who keeps the copy
 
 1. Open the folder you gave the Keeper for backups. Inside is one folder for each folder you back up (each of the owner’s top folders in `/data` is its own backup). The folder names look like random letters (the real name, such as `photos`, is the job's name on the Keeper's screen), so copy the one for the folder the owner asked for.
-2. Open that job's `snapshots` folder. Each folder in it is one backup, named by date and time, for example `2026-11-27_020000`. The newest is also linked as `latest`.
+2. Open that job's `snapshots` folder. Each finished backup has a folder named by date and time, for example `2026-11-27_020000`. The newest is also linked as `latest`. Skip folders starting with `.incomplete-` or `.deleting-`. These are left by an interrupted backup or deletion, and the Keeper tidies them up on its next run.
 3. Copy **only the dated folder you were asked for** to a USB disk, or share it with your friend another way.
    - Don't copy the whole `snapshots` folder. Backups share unchanged files to save space, and a plain copy of all of them can be many times bigger than one.
    - The file names inside look like random letters. That is normal: they are locked.

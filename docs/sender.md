@@ -116,7 +116,7 @@ On a Keeper's page, choose **Open the remote screen** to use that Keeper's backu
 - **On a phone:** the keys are below the remote screen. Choose **Keyboard** to type an address, a code or a word such as `yes`. Turn your phone sideways if you need more room.
 - **With a physical keyboard:** open **Keys** to see how to move around, pick an option or redraw the screen.
 
-To approve a stop on the remote screen, press `s` and choose the stop. Choose **Show the files** to review them, then go back and choose **Approve**. An updated Keeper asks for the code it emails to your alert address.
+To approve a stop on the remote screen, press `s` and choose the stop. Choose **Show the files** to review them, then go back and choose **Approve this change**. An updated Keeper asks for the code it emails to your alert address.
 
 To change a folder’s backup rules, press `m` to open **More**, choose **Settings**, then choose the folder name. See [Changing the backup rules](keeper.md#changing-the-backup-rules).
 

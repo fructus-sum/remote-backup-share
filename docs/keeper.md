@@ -91,7 +91,9 @@ A folder your friend adds later gets its own job automatically with the [usual b
 
 ## Deleting old backup data
 
-From the remote screen, your friend can schedule deletion of backups from removed jobs, files set aside for safety, and leftovers from mirror backups. This needs a code sent to the confirmed alert address. The Keeper sends a notice right away and waits seven days before deleting the data, so the deletion can be cancelled.
+From **More** on the remote screen, your friend can open **Backups of removed jobs**, **Files set aside for safety** or **Mirror cleanup**. Choose **Book deletion in 7 days (needs an emailed code)** and enter the code sent to the confirmed alert address. The Keeper sends a notice right away. To cancel before the deletion happens, choose the booked deletion on either screen.
+
+After seven days the deletion can go ahead once the backup disk is available, nothing is paused and no backup is running. If the mirror files marked for cleanup have changed, or a job uses the removed job's backup folder again, the Keeper cancels the booking and sends an email.
 
 ## Removing a Keeper
 

@@ -69,7 +69,7 @@ Image: `ghcr.io/fructus-sum/rbs-keeper`
 | `/backups` | The dated, locked copies. It needs enough free space. |
 | `/var/lib/rbs` | The Keeper's keys from pairing. **Keep it:** if it is lost, the Keeper must be paired again. |
 | `/etc/backup-controller` | The backup program's settings |
-| `/var/lib/backup-controller` | The backup program's own records (what was backed up and when). Its own volume. |
+| `/var/lib/backup-controller` | The backup program's own records (what was backed up and when). Its own volume. If a record of past backups is damaged, the Keeper sets it aside and rebuilds it from the backups. It also sets aside any booked deletions it cannot read. |
 | `/var/log/backup-controller` | The backup program's logs |
 
 ### Ports

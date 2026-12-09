@@ -8,6 +8,7 @@ All notable changes to this project are listed here, newest first. The format fo
 ### Changed
 
 - The Keeper now uses Backup Controller 0.7.0. It is safer when it deletes old copies: a delete that stops half way no longer leaves a half-empty copy behind. It also recovers by itself from a damaged record of past runs, and a copy waiting to be deleted is only removed when the backup disk is there.
+- Backup Controller screens and messages now say “pause” and “paused” when backups are paused.
 
 ## [0.1.20]
 
