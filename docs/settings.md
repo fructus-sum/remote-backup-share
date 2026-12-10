@@ -87,6 +87,14 @@ None. The Keeper publishes no ports. It connects out to the Sender.
 
 The Keeper never runs with `--privileged`, on the host network, or with a `hard` mount.
 
+## Running a Sender and Keeper on the same host
+
+For reciprocal off-site backups, use standard Docker bridge networking. Each container has its own network interfaces and routing table, so the same default WireGuard subnet is expected to work in both directions, provided it does not overlap another network used by the containers. This reciprocal setup has not yet been validated on real machines for this guide. Do not share network namespaces or use host networking.
+
+Keep settings and storage folders separate. Never include your Keeper's backup storage or either container's settings in the folders shared by your Sender.
+
+Both containers may transfer data at once. If this affects your internet connection or disks, use the speed limits above or stagger per-folder schedules using [Changing the backup rules](keeper.md#changing-the-backup-rules). Staggering does not guarantee that long backups will not overlap.
+
 ## AppArmor (Debian, Ubuntu and similar)
 
 Hosts that use AppArmor apply a default profile to Docker containers that blocks mounting the encrypted view (Sender) and the share (Keeper). On those hosts, remove the `#` marks in front of these lines in the Compose examples:

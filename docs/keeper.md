@@ -51,6 +51,8 @@ To hand a copy to your friend, see [Getting your files back](restore.md#part-1-f
 
 ## Storage limit
 
+Agree on how much space your friend needs and what storage you provide (single disk, RAID array or ZFS mirror, for example). Allow room for the first copy and its history, and ensure the disk has enough free space. If you swap backups, the allowances need not match; each person controls their own Keeper's limit.
+
 `KEEPER_LIMIT_GB` is the most the backups may use, in whole gigabytes (for example `500`). Empty means no limit. It is applied at every start, so change it and restart the container. It is not shown or changeable from the remote screen. If the limit would be passed, copies are skipped and your friend's Sender says "The Keeper is short of space, so copies are being skipped."
 
 ## Speed limit
@@ -100,6 +102,8 @@ After seven days the deletion can go ahead once the backup disk is available, no
 - **Your friend removes you:** they follow the [removal steps on your Keeper’s page](sender.md#removing-a-keeper). Backups stop. The copies already on your disk stay and are never updated. You can stop the container and delete the backups folder yourself.
 - **You stop:** stop the container and tell your friend, who then removes the Keeper on their page.
 - To pair again later, your friend makes a new code.
+
+If you swap backups, removing one Keeper does not stop the arrangement in the other direction. Agree whether old encrypted copies should be returned, retained or deleted. If arranging deletion remotely, complete it before removing the Keeper so you can still check its progress.
 
 ## What the Keeper does when it starts
 

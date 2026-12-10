@@ -15,6 +15,12 @@ dated versions, on theirs. If your NAS is lost, you get your files back from you
 Your friend can't read your files. They only ever see scrambled file names and contents, and
 only your recovery kit can unlock them. More in [How it works](docs/how-it-works.md).
 
+### Backing up with a friend
+
+Two friends can back up to each other by each running a Sender for their own files and a Keeper for the other's encrypted backups. See [The two sides](docs/how-it-works.md#the-two-sides) and [Running both containers](docs/settings.md#running-a-sender-and-keeper-on-the-same-host).
+
+For local backups of your own files, use [BackupController](https://github.com/fructus-sum/BackupController) directly. Remote Backup Share uses it internally and is designed for encrypted off-site backups.
+
 ## What you need
 
 - Docker (Compose is easiest) on both sides. The images work on x86 (amd64) and ARM (arm64)
@@ -145,7 +151,7 @@ Then open the Docker tab, choose "Add Container" and pick `rbs-sender` or `rbs-k
 "Select a template" (you can also paste the raw address into "Template repositories"). Fill in
 the fields and press Apply. Unraid does not use AppArmor, so the templates leave that line out.
 The same rules apply: the password and the pairing code are for the first start only, and
-changing the Sender's address or port later means pairing each Keeper again.
+for later address or port changes, follow [Changing your address or port](docs/sender.md#changing-your-address-or-port).
 
 ## First steps
 

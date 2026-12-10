@@ -8,6 +8,10 @@ This works even if your own NAS is gone. You need two things:
 
 To carry on backing up with a replacement Sender, choose **No, I am replacing a lost Sender** on the setup page. Use the full `recovery-kit.txt` to rebuild, then pair your Keepers again.
 
+## Test your backups
+
+After the first successful backup, restore a small folder into a separate location using your recovery kit and check the files. Repeat periodically. If you swap backups with a friend, both of you should test your own recovery independently.
+
 ## Part 1: for the friend who keeps the copy
 
 1. Open the folder you gave the Keeper for backups. Inside is one folder for each folder you back up (each of the owner’s top folders in `/data` is its own backup). The folder names look like random letters (the real name, such as `photos`, is the job's name on the Keeper's screen), so copy the one for the folder the owner asked for.

@@ -9,6 +9,8 @@ For everyone: the owner of the files and the friend who keeps the copy.
 
 You can have more than one Keeper (for example two friends). Each one is paired separately and keeps its own copies.
 
+If you and a friend back up to each other, each runs a Sender and a Keeper. Exchange pairing codes privately: enter the code from your friend's Sender into your Keeper, not your own Sender's code. Each person manages their own backups through their own Sender. The two arrangements are independent; stopping one does not stop the other.
+
 ## The private tunnel
 
 The two sides talk only through a private WireGuard tunnel. You forward one UDP port on your router to the Sender (51820 unless you change it). The Keeper connects to it. Nothing needs forwarding on your friend's side, and the Keeper publishes no ports.
