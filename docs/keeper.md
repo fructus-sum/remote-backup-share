@@ -13,7 +13,7 @@ You need Docker and enough free space for your friend’s files and the copies y
 ## Installing and pairing
 
 1. Your friend makes a pairing code for you on their Sender and sends it to you. It starts with `RBS1-`. It works once and runs out after 24 hours. Treat it like a password.
-2. Use the Compose example in the [README](../README.md#the-keeper-at-your-friends), or the Unraid template. Put the code in `RBS_PAIRING_CODE`, set your time zone, and map the five folders. Every setting is explained in [Settings](settings.md#the-keeper).
+2. Use the Compose example in the [README](../README.md#the-keeper-at-your-friends), or the Unraid template. Put the whole code, starting with `RBS1-`, in `RBS_PAIRING_CODE`, set your time zone, and map the five folders. Every setting is explained in [Settings](settings.md#the-keeper).
 3. Start the container. It checks the connection and says **Paired. Remove the pairing settings and start the container again.** Then it stops. That is normal.
 4. Remove `RBS_PAIRING_CODE` and start the container again. It now runs normally.
 5. Your friend sets up an email address for alerts on their Sender's page (the "email step"). Until that is done, the Keeper holds its backups. The log says "Backups are on hold: Waiting for the owner to confirm the email address." When your friend confirms the address, the Keeper lifts the email hold and starts a backup cycle. The log says “Email confirmed. The backup hold was lifted and a backup cycle started.” You do not need to do anything.

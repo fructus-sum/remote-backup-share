@@ -12,7 +12,7 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 | "SENDER_SUBNET must be a network such as 10.254.0.0/24 ..." or "... a private network of /29 or larger." | Fix or remove `SENDER_SUBNET` |
 | "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, such as 20, or empty for no limit." | Use a whole number up to 10000, or leave it empty |
 | "KEEPER_LIMIT_GB must be a whole number of gigabytes, such as 500, or empty for no limit." | Use a whole number of at least 1, or leave it empty |
-| "The speed limit could not be set on this system, so backups run at full speed." (or "The upload limit ...") | Your host can't limit speed for the container. Backups still run. Use your router's own limit instead |
+| "The speed limit could not be set on this system, so backups run at full speed." (or "The upload limit ...") | Your host can't limit speed for the container (Unraid 7.3 is one such host: its kernel has no traffic-control modules). Backups still run. Use your router's own limit instead |
 | "Could not set up the encrypted view. Is /data mounted?" or "Could not open the encrypted view of /data." | Check that the folders are mapped into `/data`, and that `/dev/fuse` and `SYS_ADMIN` are given |
 | "The encrypted view's password file is missing from the Sender's saved settings. Restore it from your recovery kit; it will not be remade." | Put your old `/appdata` back, or rebuild from your recovery kit |
 
@@ -32,6 +32,8 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 | "The remote screen is not available in this copy of the Sender." | Update the Sender image. See [Updating](updating.md#how-to-update) |
 | "The Sender could not read the list of files from this Keeper. Try again in a moment." | The Keeper did not answer. Check that it is running |
 | "N files sit directly in /data and are not backed up." | Put them in a folder |
+| "The mail server said no. Check the server, port, security and password." (email step) | The page does not show the mail server's own words. Ask your friend to run `docker exec rbs-keeper backupctl notifications test-email` on the Keeper: it sends a test with your details and prints the reason. "Server not connected" there means the mail server closed the connection, which hides the real reason; check that the port and security go together (587 with STARTTLS, 465 with SSL) and, for Gmail, that you use an app password |
+| "Too many test emails in the last hour (the Keeper allows three, sent or not)." | Wait up to an hour after the first test. The command above is not limited. Asking for a confirmation code has its own limit of three an hour |
 
 ## Keeper status on the Sender
 
@@ -58,7 +60,9 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 | "Paired. Remove the pairing settings and start the container again." | That is normal. Remove `RBS_PAIRING_CODE` and start the container again |
 | "This pairing code has already been used. Remove it from the container settings and start again." | Remove the code. If you need to pair again, ask for a new code |
 | "This Keeper is not paired yet. Add the pairing code from your friend's Sender to the container settings and start it again." | Add the code |
-| "The Sender did not answer. The code may have been used already or run out, or the Sender's address and port cannot be reached from here." | Check that the code is under 24 hours old and has not been used, and that the Sender's UDP port is forwarded and its name works. Ask for a new code if needed |
+| "The Sender did not answer. The code may have been used already or run out, or the Sender's address and port cannot be reached from here." | Check that the code is under 24 hours old and has not been used, and that the Sender's UDP port is forwarded and its name works. Ask for a new code if needed. If an earlier try got further (see the next row), the Sender is still holding the code for it: stop the Keeper, wait 25 minutes, then start it once |
+| "Pairing failed: The Sender's pairing service did not answer." | The Keeper reached the Sender, but the Sender's reply was lost. The Sender holds the code for that try for up to 25 minutes (15 minutes, then its next check every 10 minutes), and answers nothing on the code until then, so retries fail with "The Sender did not answer". Stop the Keeper, wait, then start it once. If it keeps happening, ask the owner to update the Sender: older Senders could lose this reply |
+| "This pairing code is missing its start: it must begin with RBS1-." | Part of the code was left behind when it was copied. Copy the whole line from the message again, starting at `RBS1-` |
 | "Pairing did not finish. Nothing was kept on this Keeper. You can start the container again with the same code until it runs out." | See the lines "test ...: FAILED" in the log for the step that failed, fix it, and start again |
 | "This Sender's encryption keys are different from the ones the backups here were made with ..." | Your friend rebuilds their Sender from their recovery kit, or you add `RBS_START_NEW_HISTORY=1` and pair again. See [The Keeper](keeper.md#pairing-with-different-encryption-keys) |
 | The pairing code does not work | It works once and runs out after 24 hours. Make a new one |

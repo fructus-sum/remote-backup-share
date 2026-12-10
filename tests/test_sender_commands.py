@@ -216,6 +216,7 @@ def test_stop_feedback_messages(result, message, link):
         ("confirm", "wrong_code", "You have 2 tries left."),
         ("save-confirm", "expired", "That code has run out of time."),
         ("confirm", "too_many", "Too many wrong codes."),
+        ("test", "too_many", "Too many test emails in the last hour"),
     ],
 )
 def test_email_feedback_messages(action, result, message):

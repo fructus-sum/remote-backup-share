@@ -3,6 +3,27 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Pairing no longer stalls when the Sender's reply to the Keeper is lost. The Sender used to cut
+  the one-time tunnel straight after writing its reply, so the reply could be dropped on the
+  way: the Keeper then said "The Sender's pairing service did not answer", and every retry
+  failed with "The Sender did not answer" until the Sender rolled the try back up to 25
+  minutes later. The Sender now sends each reply in one piece and waits 2 seconds before it
+  switches the tunnel to the Keeper's own key.
+- A pairing code pasted without its start (`RBS1-`) now says so, instead of "This pairing
+  code is not right."
+- The Sender's email page now says "Too many test emails in the last hour" when the Keeper's
+  limit of three test emails is reached, instead of "Too many wrong codes".
+
+### Changed
+
+- The troubleshooting guide covers a lost pairing reply, how long the Sender holds a code
+  after a failed try, getting the mail server's own reason for a failed test email, and
+  Unraid 7.3 not supporting speed limits.
+
 ## [0.1.21]
 
 ### Changed

@@ -55,6 +55,18 @@ def test_not_a_code_and_other_versions():
         pc.decode("RBS2-" + pc.encode(make())[5:], NOW)
 
 
+def test_a_code_without_its_start_says_so():
+    text = pc.encode(make())
+    for cut in range(1, len(pc.PREFIX) + 1):  # "BS1-...", "S1-...", "1-...", "-...", "..."
+        with pytest.raises(pc.CodeError, match="missing its start"):
+            pc.decode(text[cut:], NOW)
+    # Without a sound code behind it, it is still just not right.
+    with pytest.raises(pc.CodeError, match="not right"):
+        pc.decode(text[5:-3], NOW)
+    with pytest.raises(pc.CodeError, match="not right"):
+        pc.decode("eyJhIjoxfQ", NOW)
+
+
 def test_expiry():
     text = pc.encode(make())
     assert pc.decode(text, NOW + pc.LIFETIME_SECONDS - 1)

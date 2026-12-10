@@ -17,7 +17,10 @@ pairing service on the Sender's tunnel address (port 7480, plain HTTP inside Wir
 
 Every request needs the token, must come from the address reserved for the code, and is
 refused when the body is too large or a field is not valid. Replies are sent before the
-peers are swapped or rolled back, because that cuts the Keeper's current tunnel session.
+peers are swapped or rolled back, because that cuts the Keeper's current tunnel session. After
+/pair/start the swap also waits `SWAP_DELAY_SECONDS`: a reply that has been written can still
+be on its way, and the swap would drop it (the Keeper then times out and pairing stalls until
+the started entry is rolled back).
 """
 
 from __future__ import annotations
@@ -45,6 +48,9 @@ from rbs.sender import render, store
 MAX_BODY = 4096
 STARTED_WINDOW_SECONDS = 15 * 60
 CHECK_EVERY_SECONDS = 600
+# After the reply to /pair/start, wait this long before the swap cuts the one-time tunnel, so
+# the reply (and any resend of it) reaches the Keeper first. Without it the swap could win.
+SWAP_DELAY_SECONDS = 2.0
 _NAMES_KEY = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _STEP = re.compile(r"^[^\x00-\x1f\x7f]{0,500}$")
 _RESULT_NAME = re.compile(r"^[a-z_]{1,30}$")
@@ -290,6 +296,7 @@ class Context:
     screen_key: Callable[[Path], str] | None = None
     key_id: Callable[[], str] = lambda: ""  # this start's key fingerprint ("" = unknown)
     folders: Callable[[], list[dict]] | None = None  # the folders to back up, for the first config
+    sleep: Callable[[float], None] = time.sleep
 
 
 @dataclass
@@ -395,6 +402,7 @@ def handle_start(ctx: Context, body: dict, client: str) -> Reply:
         raise
 
     def after() -> None:
+        ctx.sleep(SWAP_DELAY_SECONDS)  # let the reply reach the Keeper before the swap
         try:
             ctx.reload()  # swaps the one-time peer for the permanent one, opens the share
         except Exception as exc:  # the Keeper will time out; take everything back
@@ -480,6 +488,11 @@ def make_server(ctx: Context, address: str, port: int = render.PAIRING_PORT) -> 
         server_version = "rbs"
         sys_version = ""
         timeout = 30
+        # Send each reply as one write, straight away: unbuffered, the headers and the body go
+        # out as two writes, and Nagle can hold the body back until the Keeper's ACK comes in,
+        # by which time the swap after /pair/start may have cut the one-time tunnel.
+        wbufsize = -1
+        disable_nagle_algorithm = True
 
         def _send(self, status: int, body: dict) -> None:
             data = json.dumps(body).encode("utf-8")

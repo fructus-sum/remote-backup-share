@@ -26,6 +26,10 @@ COOLDOWN = "Wait a minute before asking for another code."
 BUSY = "The Keeper is doing something for you. Try again in a moment."
 BAD_CODE = "Enter the eight numbers from the email."
 MAIL_FAILED = "The mail server said no. Check the server, port, security and password."
+# The Keeper answers "too_many" for its test email limit too (three an hour, sent or not).
+TOO_MANY_TESTS = (
+    "Too many test emails in the last hour (the Keeper allows three, sent or not). Try again later."
+)
 AUTO_START = "Backups start by themselves once the address is confirmed"
 
 
@@ -182,6 +186,8 @@ def _email_message(view: EmailView) -> str:
         return ui.message("success", success[word])
     if view.action == "test" and word == "refused":
         return ui.message("problem", MAIL_FAILED)
+    if view.action == "test" and word == "too_many":
+        return ui.message("problem", TOO_MANY_TESTS)
     text = {
         "refused": "The Keeper could not use these details. Check them and try again.",
         "unreadable": "The Keeper gave an answer the Sender does not understand.",
