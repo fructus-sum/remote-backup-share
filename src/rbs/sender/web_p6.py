@@ -74,9 +74,38 @@ def folder_rows(names, keeper_rows, checked=None, *, ids=None, lists=None):
     return result
 
 
+def gone_notice(gone, keeper_rows, *, action=None):
+    ident = job_id(gone.enc)
+    present, unknown = [], []
+    for name, row in keeper_rows:
+        if row is None or row.job_ids is None:
+            unknown.append(name)
+        elif ident in row.job_ids:
+            present.append(name)
+    if not present and not unknown:
+        if action:
+            return ui.message("info", f"The skip list for {gone.name} can be moved.", action=action)
+        return ""
+    change = (
+        f"{gone.name} was renamed to {gone.renamed_to} (or is gone)."
+        if gone.renamed_to
+        else f"{gone.name} is no longer in /data."
+    )
+    details = [change]
+    if present:
+        details.append(
+            f"The old job is still on {', '.join(present)}. Open the remote screen there and "
+            f"choose More, Settings, {gone.name}, then Remove this job. Existing backups stay."
+        )
+    if unknown:
+        details.append(f"Could not check for the old job on {', '.join(unknown)}.")
+    return ui.message("attention", " ".join(details), action=action)
+
+
 def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem):
     rows, checked = snapshot
     ready, scan, record = folders
+    inventory = [(keeper.name, rows.get(keeper.id)) for keeper in keepers]
     names = (
         [folder.name for folder in record.folders]
         if ready
@@ -85,7 +114,7 @@ def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem)
     ids = {f.name: job_id(f.enc) for f in record.folders} if ready else {}
     body = folder_rows(
         names,
-        ((keeper.name, rows[keeper.id]) for keeper in keepers if keeper.id in rows),
+        ((name, row) for name, row in inventory if row is not None),
         checked,
         ids=ids,
         lists=lists,
@@ -122,28 +151,38 @@ def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem)
         for gone in record.gone:
             ident = job_id(gone.enc)
             target = ids.get(gone.renamed_to)
-            change = (
-                f"{gone.name} was renamed to {gone.renamed_to} (or is gone)."
-                if gone.renamed_to
-                else f"{gone.name} is no longer in /data."
-            )
-            body.append(
-                ui.message(
-                    "attention",
-                    f"{change} Its backups stay on each Keeper. To stop the warnings, open "
-                    f"each Keeper’s remote screen and choose More, Settings, {gone.name}, "
-                    "then Remove this job.",
-                    action=(
-                        f"Move its skip list to {gone.renamed_to}",
-                        f"/files/skip/{ident}/move?to={target}",
-                    )
-                    if ident in orphans and target and skip.folder_name_supported(gone.renamed_to)
-                    else None,
+            notice = gone_notice(
+                gone,
+                inventory,
+                action=(
+                    f"Move its skip list to {gone.renamed_to}",
+                    f"/files/skip/{ident}/move?to={target}",
                 )
+                if ident in orphans and target and skip.folder_name_supported(gone.renamed_to)
+                else None,
             )
-    if links:
-        noun = "1 link in your files is" if links == 1 else f"{links} links in your files are"
-        body.append(ui.message("attention", f"{noun} not being backed up."))
+            if notice:
+                body.append(notice)
+    link_count, link_paths = links
+    if link_count:
+        noun = (
+            "1 link in your files is"
+            if link_count == 1
+            else f"{link_count} links in your files are"
+        )
+        link_details = []
+        by_folder = {}
+        for path in link_paths:
+            folder, sep, relative = path.partition("/")
+            if sep:
+                by_folder.setdefault(folder, []).append(relative)
+        for folder, paths in by_folder.items():
+            items = "".join(f"<li><code>{escape(path)}</code></li>" for path in paths)
+            link_details.extend((paragraph(folder), ui.HTML(f"<ul>{items}</ul>")))
+        if sum(map(len, by_folder.values())) < link_count:
+            link_details.append(paragraph("Some link names could not be read."))
+        details = ui.disclosure(f"{noun} not being backed up.", link_details, open=True)
+        body.append(ui.HTML(f'<div id="unbacked-links">{details}</div>'))
     gone_rows = [
         ui.row(
             name,

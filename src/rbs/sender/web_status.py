@@ -47,6 +47,7 @@ class Row:
     last_copy: float | None = None
     unreachable: bool = False
     email_current: int = 0  # current setup step, when known and still needed
+    job_ids: frozenset[str] | None = None  # None when the inventory is unavailable
 
 
 # --- words ------------------------------------------------------------------------------------
@@ -150,7 +151,8 @@ def describe(
     up = handshake > 0 and now - handshake <= HANDSHAKE_MAX_AGE
     if not up or status is None:
         return unreachable(last_ok or (handshake or None), up)
-    jobs = [j for j in status.get("jobs") or [] if isinstance(j, dict)]
+    raw_jobs = status.get("jobs")
+    jobs = [j for j in raw_jobs if isinstance(j, dict)] if isinstance(raw_jobs, list) else []
     stops = sum(
         n for n in (j.get("open_safety_stops", 0) for j in jobs) if isinstance(n, int) and n > 0
     )
@@ -163,6 +165,12 @@ def describe(
     rows = [(_job_name(j), _one(j, now, extra, paused, running_id)) for j in shown]
 
     top = _summary(status.get("email"), email_done, stops, extra, running, paused, shown, rows)
+    if (
+        isinstance(raw_jobs, list)
+        and (raw_jobs or status.get("overall") != "not_started")
+        and all(isinstance(j, dict) and isinstance(j.get("id"), str) and j["id"] for j in raw_jobs)
+    ):
+        top.job_ids = frozenset(j["id"] for j in jobs)
     top.folders = [(name, row.text, row.level) for name, row in rows] if folder_jobs else []
     top.last_copy = max(
         (row.last_copy for _, row in rows if row.last_copy is not None), default=None

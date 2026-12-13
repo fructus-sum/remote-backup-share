@@ -12,6 +12,7 @@ import pytest
 from test_web import PASSWORD, app, auth, clock, log_in, site  # noqa: F401 - fixtures
 from test_web_part2 import site2  # noqa: F401 - fixture
 
+from rbs.folderlist import job_id
 from rbs.sender import folders, skip, web, web_p6, web_status
 from rbs.sender import store as sender_store
 
@@ -22,10 +23,49 @@ def test_new_pages_require_a_login(site):
         assert response.status == 303 and response.getheader("Location") == "/"
 
 
+def test_removed_folder_notice_uses_each_keepers_job_inventory(local_page, monkeypatch):
+    site = local_page
+    setup_folder_lists(site, monkeypatch)
+    _, _, record = site.ctx.folders()
+    gone = record.gone[0]
+    keepers = [
+        sender_store.Keeper("aaaaaa", "Alice", "10.254.0.2", "", "", "", "", ""),
+        sender_store.Keeper("bbbbbb", "Bob", "10.254.0.3", "", "", "", "", ""),
+    ]
+    sender_store.save(keepers, site.ctx.directory)
+    now = site.ctx.now()
+    reported = {"jobs": [{"id": job_id(gone.enc), "enabled": False}]}
+    rows = {
+        "aaaaaa": web_status.describe(now, now, reported),
+        "bbbbbb": web_status.describe(now, 0, None),
+    }
+    monkeypatch.setattr(site.ctx.monitor, "snapshot", lambda: (rows, now))
+    log_in(site)
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "The old job is still on Alice." in page
+        assert "Remove this job" in page
+        assert "Could not check for the old job on Bob." in page
+
+    replacement = {"jobs": [{"id": job_id(record.folders[0].enc)}]}
+    rows["aaaaaa"] = web_status.describe(now, now, replacement)
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "Remove this job" not in page
+        assert "Could not check for the old job on Bob." in page
+
+    rows["bbbbbb"] = web_status.describe(now, now, {"jobs": []})
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "old photos was renamed" not in page
+    assert folders.load_record(site.ctx.directory).gone == [gone]
+
+
 def test_files_shows_folder_state_and_scan_warnings(site, monkeypatch):
     folder = folders.Folder("Photos <2026>", "encrypted")
     scan = folders.Scan(files=2, hidden=[".settings"])
     site.ctx.folders = lambda: (True, scan, folders.Record([folder]))
+    site.ctx.links = lambda: (3, ["mail/sieve/current <script>.sieve", "mail/other.sieve"])
     now = site.ctx.now()
     row = web_status.Row(
         "Backing up normally.",
@@ -42,6 +82,8 @@ def test_files_shows_folder_state_and_scan_warnings(site, monkeypatch):
     assert "Sam &lt;b&gt;: Last copy failed. Last successful copy 1 hour ago." in page
     assert "2 files sit directly in /data" in page and ".settings" in page
     assert "3 links in your files" in page and 'href="/skip"' in page
+    assert "<p>mail</p>" in page and "<code>sieve/current &lt;script&gt;.sieve</code>" in page
+    assert "Some link names could not be read." in page
 
 
 def test_folder_copy_time_is_available_even_when_a_copy_fails():

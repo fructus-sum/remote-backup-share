@@ -326,30 +326,48 @@ def test_supervise_exits_cleanly_when_asked_to_stop():
     assert view.stopped and smbd.stopped
 
 
-def test_links_are_counted_and_never_followed(tmp_path):
-    (tmp_path / "a").mkdir()
-    (tmp_path / "a" / "f").write_text("x")
-    (tmp_path / "a" / "rel").symlink_to("f")
+def test_links_are_counted_only_in_exported_folders_and_never_followed(tmp_path):
+    folder = tmp_path / "a"
+    folder.mkdir()
+    (folder / "nested").mkdir()
+    (folder / "nested" / "rel").symlink_to("f")
+    (folder / "dirlink").symlink_to("nested")
+    (folder / "broken").symlink_to("nothing")
     (tmp_path / "abs").symlink_to("/etc/hostname")
-    (tmp_path / "dirlink").symlink_to("a")  # would double-count a/rel if it were followed
-    (tmp_path / "broken").symlink_to("nothing")
-    assert start.count_links(str(tmp_path)) == 4
+    (tmp_path / "hidden").mkdir()
+    (tmp_path / "hidden" / "link").symlink_to("f")
+    decrypt = lambda path: path.replace("hidden", ".hidden")  # noqa: E731
+    assert start.scan_links(str(tmp_path), str(tmp_path), decrypt) == (
+        3,
+        ["a/broken", "a/dirlink", "a/nested/rel"],
+    )
 
 
 def test_links_are_reported_only_when_a_keeper_cannot_keep_them(app, tmp_path, monkeypatch):
     make(app, "A")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "l").symlink_to("x")
+    data = tmp_path / "data"
+    view = tmp_path / "view"
+    (data / "mail").mkdir(parents=True)
+    (data / "mail" / "skipped").symlink_to("x")
+    (view / "mail").mkdir(parents=True)
+    (view / "mail" / "active").symlink_to("x")
     monkeypatch.setattr(start, "LINKS_FILE", tmp_path / "links.json")
-    assert start.check_links(app, str(tmp_path / "data")) == 1  # a new Keeper has not said yet
+    monkeypatch.setattr(start, "view_is_healthy", lambda: True)
+    monkeypatch.setattr(start.web_stops.Decryptor, "decrypt", lambda self, path: path)
+    assert start.check_links(app, str(view), str(data)) == 1
+    assert start.link_report() == (1, ["mail/active"])
+    (view / "mail" / "active").unlink()
+    assert start.check_links(app, str(view), str(data)) == 0
+    assert start.link_report() == (0, [])
+    (view / "mail" / "active").symlink_to("x")
     keepers = store.load(app)
     keepers[0].posix = True
     store.save(keepers, app)
-    assert start.check_links(app, str(tmp_path / "data")) == 0
+    assert start.check_links(app, str(view), str(data)) == 0
     keepers[0].posix = False
     store.save(keepers, app)
-    assert start.check_links(app, str(tmp_path / "data")) == 1
-    assert json.loads((tmp_path / "links.json").read_text()) == {"links_not_backed_up": 1}
+    assert start.check_links(app, str(view), str(data)) == 1
+    assert start.link_report() == (1, ["mail/active"])
 
 
 def test_health_prints_the_links_value(tmp_path, monkeypatch, capsys):

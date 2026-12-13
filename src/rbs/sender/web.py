@@ -196,16 +196,9 @@ def folders_section(
                 + "</p>"
             )
     for g in record.gone:
-        old = esc(g.name)
-        if g.renamed_to:
-            what = f"&#39;{old}&#39; was renamed to &#39;{esc(g.renamed_to)}&#39; (or is gone)."
-        else:
-            what = f"&#39;{old}&#39; is no longer in /data."
-        notice = (
-            f'<div class="notice">{what} Its backups stay on each Keeper. To stop the warnings, '
-            "remove the old job on each Keeper's remote screen: More, Settings, "
-            f"{old}, Remove this job.</div>"
-        )
+        notice = web_p6.gone_notice(g, rows)
+        if not notice:
+            continue
         if messages is None:
             body += notice
         else:
@@ -328,6 +321,7 @@ def home_page(
                 f"{links} link{'s' if links != 1 else ''} in your files "
                 f"{'are' if links != 1 else 'is'} not being backed up, because a Keeper cannot "
                 "copy links the way they are.",
+                action=("Show links", "/files#unbacked-links"),
             )
         )
     messages.extend(web_ui.message("problem", text) for text in silent or [])
@@ -411,7 +405,7 @@ class Context:
     monitor: web_status.Monitor
     endpoint: Callable[[], str]  # the Sender's public name and port; raises StateError if unset
     reload: Callable[[], bool]
-    links: Callable[[], int] = lambda: 0
+    links: Callable[[], tuple[int, list[str]]] = lambda: (0, [])
     folders: Callable[[], tuple] | None = None  # (ready, last scan, record) from sender/folders.py
     env_password: str = "none"  # what start-up did with SENDER_PASSWORD (see apply_env_password)
     now: Callable[[], float] = time.time
@@ -714,7 +708,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 keepers = store.load(ctx.directory)
                 page = home_page(
                     keepers, pending(ctx.directory), rows, checked, csrf,
-                    done, ctx.links(), kit_saved=bool(web_kit.saved_date(ctx.directory)),
+                    done, ctx.links()[0], kit_saved=bool(web_kit.saved_date(ctx.directory)),
                     password_saved=ctx.env_password in ("saved", "unchanged"), silent=ctx.silent(),
                     folder_snapshot=ctx.folders() if ctx.folders else None,
                     address_status=self._address_status(keepers),

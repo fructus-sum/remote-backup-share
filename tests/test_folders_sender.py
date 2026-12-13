@@ -205,6 +205,7 @@ def test_an_empty_data_folder_and_a_renamed_one_are_explained(tmp_path):
     f.refresh(decrypt, enc, data, "d1")
     assert "Nothing to back up yet" in web.folders_section(*f.snapshot())
     f.record.gone.append(folders.Gone("images", "E_images", "d1", "photos"))
-    html = web.folders_section(*f.snapshot())
+    row = describe([job(fl.job_id("E_images"), "images", "switched_off", enabled=False)])
+    html = web.folders_section(*f.snapshot(), rows=(("Keeper", row),))
     assert "was renamed to" in html and "photos" in html and "Remove this job" in html
     assert web.folders_section(False, None, None) == ""

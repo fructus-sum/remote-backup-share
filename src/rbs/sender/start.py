@@ -223,47 +223,62 @@ LINKS_FILE = Path("/run/rbs/links.json")
 LINKS_EVERY_SECONDS = 3600
 
 
-def count_links(root: str = render.DATA_DIR) -> int:
-    """How many symbolic links are under `root` (links are counted, never followed)."""
+def scan_links(
+    root: str, data_dir: str, decrypt: Callable[[str], str | None]
+) -> tuple[int, list[str]]:
+    """Find links in exported folders of the encrypted view without following them."""
+    root_path = Path(root)
+    exported = folders.scan(root, data_dir, decrypt).folders
     total = 0
-    pending = [root]
+    paths = []
+    pending = [root_path / folder.enc for folder in exported]
     while pending:
         try:
             with os.scandir(pending.pop()) as entries:
                 for entry in entries:
                     if entry.is_symlink():
                         total += 1
+                        cipher = Path(entry.path).relative_to(root_path).as_posix()
+                        plain = decrypt(cipher)
+                        if plain is not None and "/" in plain:
+                            paths.append(plain)
                     elif entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
-        except OSError:
+        except FileNotFoundError:
+            # A folder can disappear between scans of this live view.
             continue
-    return total
+    return total, sorted(paths)
 
 
-def links_not_backed_up(total: int, keepers: list[store.Keeper]) -> int:
-    """The links count only when some Keeper cannot receive links as links."""
-    return total if any(not k.posix for k in keepers) else 0
-
-
-def check_links(directory: Path, root: str = render.DATA_DIR) -> int:
-    """Count the links, say so in the log when some are not backed up, and save the answer
-    for the health command. Returns the number not backed up."""
-    missed = links_not_backed_up(count_links(root), store.load(directory))
-    st.write_atomic(LINKS_FILE, json.dumps({"links_not_backed_up": missed}) + "\n", 0o644)
+def check_links(
+    directory: Path, root: str = render.ENC_DIR, data_dir: str = render.DATA_DIR
+) -> int:
+    """Save the count and names of links a Keeper cannot back up."""
+    missed, paths = 0, []
+    if any(not keeper.posix for keeper in store.load(directory)):
+        if not view_is_healthy():
+            return link_report()[0]
+        device = os.stat(root).st_dev
+        with web_stops.Decryptor() as dec:
+            missed, paths = scan_links(root, data_dir, dec.decrypt)
+        if not view_is_healthy() or os.stat(root).st_dev != device:
+            return link_report()[0]  # the view was remounted during the scan
+    report = {"links_not_backed_up": missed, "paths": paths}
+    st.write_atomic(LINKS_FILE, json.dumps(report) + "\n")
     if missed:
         log(f"{missed} links are not backed up")
     return missed
 
 
-def watch_links(directory: Path, stop: threading.Event) -> None:
-    """Runs on its own thread: counts the links now and then every hour."""
-    while True:
+def watch_links(directory: Path, stop: threading.Event, wake: threading.Event) -> None:
+    """Check links at startup, after remounts and once an hour."""
+    while not stop.is_set():
+        wake.clear()
         try:
             check_links(directory)
         except (OSError, st.StateError) as exc:
             log(f"Could not count the links: {exc}")
-        if stop.wait(LINKS_EVERY_SECONDS):
-            return
+        wake.wait(LINKS_EVERY_SECONDS)
 
 
 def stop_child(child: subprocess.Popen, wait: float) -> None:
@@ -637,7 +652,7 @@ def start_web(
             monitor=monitor,
             endpoint=endpoint,
             reload=lambda: reload(directory, net),
-            links=links_missed,
+            links=link_report,
             folders=folder_list.snapshot if folder_list else None,
             env_password=outcome,
             waiting=starter.waiting,
@@ -793,6 +808,7 @@ class Starter:
             self.prepare()
             apply_keepers(self.directory, self.net, reload_samba=False)
             self.share()
+            self.after_remount()
         except BaseException:
             if self.view is not None:
                 stop_child(self.view, 10)
@@ -864,14 +880,20 @@ def start() -> int:
     if not waiting:
         starter.share()
     stop = threading.Event()
-    threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
+    links_wake = threading.Event()
+    threading.Thread(target=watch_links, args=(directory, stop, links_wake), daemon=True).start()
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
     if mode == "userspace":
         threading.Thread(target=watch_wireguard, args=(directory, net, stop), daemon=True).start()
     folder_list = start_folders(directory, net, stop)
+
+    def view_changed() -> None:
+        folder_list.wake.set()
+        links_wake.set()
+
+    starter.after_remount = view_changed
     start_pairing(directory, net, stop, folder_list)
     start_web(directory, net, stop, starter, folder_list)
-    starter.after_remount = folder_list.wake.set
     threading.Thread(target=watch_skip, args=(starter, stop), daemon=True).start()
     if waiting:
         log("No encryption keys yet. Waiting for the owner to choose on the web page.")
@@ -965,11 +987,16 @@ def keeper_list() -> int:
     return 0
 
 
-def links_missed() -> int:
+def link_report() -> tuple[int, list[str]]:
     try:
-        return int(json.loads(LINKS_FILE.read_text(encoding="utf-8"))["links_not_backed_up"])
+        report = json.loads(LINKS_FILE.read_text(encoding="utf-8"))
+        count = int(report["links_not_backed_up"])
     except (OSError, ValueError, KeyError, TypeError):
-        return 0
+        return 0, []
+    paths = report.get("paths")
+    if not isinstance(paths, list):
+        return count, []
+    return count, [path for path in paths if web_stops.plain_ok(path)]
 
 
 def health() -> int:
@@ -979,7 +1006,7 @@ def health() -> int:
         Path(os.environ.get("RBS_APPDATA", str(store.DEFAULT_DIR)))
     )  # waiting for the owner's choice: not a failure
     state = "ok" if ok else "waiting" if waiting else "down"
-    print(json.dumps({"view": state, "links_not_backed_up": links_missed()}))
+    print(json.dumps({"view": state, "links_not_backed_up": link_report()[0]}))
     return 0 if ok or waiting else 1
 
 
