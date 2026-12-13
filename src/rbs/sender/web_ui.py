@@ -124,6 +124,8 @@ footer{color:var(--muted);font-size:.9rem;margin-top:var(--s6)}
 color:var(--state-ink)}
 .ui-message,.ui-badge{background:var(--state-bg);border-radius:var(--r-control)}
 .ui-message{padding:var(--s3) var(--s4);margin:var(--s2) 0}
+.ui-message>form{margin-inline-start:auto;flex:none;font-size:.875rem}
+.ui-notice-summary{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2)}
 .ui-message svg,.ui-status svg,.ui-badge svg{flex:none}
 .ui-status{font-size:1.4rem;font-weight:bold}
 .ui-badge{display:inline-flex;padding:var(--s1) var(--s2);font-size:.85rem;max-width:100%}
@@ -287,12 +289,21 @@ def _icon(kind):
     )
 
 
-def message(kind, text, *, action=None):
+def message(kind, text, *, action=None, hide=None):
     role = {"success": ' role="status"', "problem": ' role="alert"'}.get(kind, "")
     link = " " + _link(*action, "ui-inline") if action else ""
+    control = ""
+    if hide:
+        key, csrf, back = hide
+        control = button(
+            "Hide",
+            kind="quiet",
+            aria_label="Hide this notice",
+            form={"action": "/notices/hide", "csrf": csrf, "hidden": {"key": key, "back": back}},
+        )
     return HTML(
         f'<div class="ui-message ui-{escape(kind)}"{role}>'
-        f"{_icon(kind)}<div>{escape(text)}{link}</div></div>"
+        f"{_icon(kind)}<div>{escape(text)}{link}</div>{control}</div>"
     )
 
 

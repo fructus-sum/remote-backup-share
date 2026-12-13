@@ -18,6 +18,8 @@ FOLDERS_PORT = 7481  # the Sender's folder list
 SMB_CREDENTIALS = "/var/lib/rbs/smb.credentials"
 BACKUPCTL = "/usr/local/bin/backupctl"
 REMOTE_USER = "rbs-remote"
+SCREEN_DIR = "/run/rbs-screen"
+SCREEN_SOCKET = f"{SCREEN_DIR}/screen.sock"
 SSH_DIR = "/var/lib/rbs/ssh"
 SSH_HOST_KEY = f"{SSH_DIR}/ssh_host_ed25519_key"
 SSHD_CONFIG = "/etc/ssh/rbs_sshd_config"
@@ -38,22 +40,28 @@ def parse_limit(value: str | None) -> str:
     return f"{int(text)}GB"
 
 
-def speed_limit_commands(mbps: int | None) -> list[list[str]]:
-    """The `tc` lines for wg0. The first clears any old limit (it may fail when there is
-    none); the rest cap everything arriving through the tunnel. The burst is about 250 ms of
-    data (a smaller one made TCP back off, so 8 Mbit/s gave only about 4), at least 32 KB."""
-    commands = [["tc", "qdisc", "del", "dev", "wg0", "ingress"]]
-    if mbps:
-        burst = max(32768, mbps * 31250)
-        commands += [
-            ["tc", "qdisc", "add", "dev", "wg0", "handle", "ffff:", "ingress"],
-            [
-                *("tc", "filter", "add", "dev", "wg0", "parent", "ffff:"),
-                *("protocol", "all", "prio", "1", "matchall"),
-                *("action", "police", "rate", f"{mbps}mbit", "burst", str(burst), "drop"),
-            ],
-        ]
-    return commands
+# Classic BPF that accepts every packet: for kernels without the `matchall` filter.
+BPF_ACCEPT_ALL = "1,6 0 0 4294967295,"
+
+
+def speed_limit_commands(
+    mbps: int | None,
+) -> tuple[list[list[str]], list[list[list[str]]]]:
+    """The `tc` lines for wg0: the commands that clear any old limit, and the ways to cap
+    everything arriving through the tunnel, to try in turn (kernels differ in which filter
+    they have). The burst is about 250 ms of data (a smaller one made TCP back off, so
+    8 Mbit/s gave only about 4), at least 32 KB."""
+    clears = [["tc", "qdisc", "del", "dev", "wg0", "ingress"]]
+    if not mbps:
+        return clears, []
+    burst = max(32768, mbps * 31250)
+    qdisc = ["tc", "qdisc", "add", "dev", "wg0", "handle", "ffff:", "ingress"]
+    police = ["action", "police", "rate", f"{mbps}mbit", "burst", str(burst), "drop"]
+    base = ["tc", "filter", "add", "dev", "wg0", "parent", "ffff:", "protocol", "all", "prio", "1"]
+    return clears, [
+        [qdisc, [*base, "matchall", *police]],
+        [qdisc, [*base, "bpf", "bytecode", BPF_ACCEPT_ALL, *police]],
+    ]
 
 
 def render_bc_config(state: KeeperState, timezone: str = "Europe/London") -> str:
@@ -229,7 +237,9 @@ PidFile /run/rbs-sshd.pid
 
 
 def forced_command() -> str:
-    return f"sudo -n {BACKUPCTL} tui --remote"
+    """The screen runs inside dtach: closing the connection only detaches, so whatever it started
+    keeps running and the next connection attaches to the same screen. The sudo line is the same."""
+    return f"dtach -A {SCREEN_SOCKET} -E -z -r ctrl_l sudo -n {BACKUPCTL} tui --remote"
 
 
 def render_authorized_keys(state: KeeperState, commands_key: str = "") -> str:

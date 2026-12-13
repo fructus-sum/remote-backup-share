@@ -49,6 +49,7 @@ class Scan:
     too_long: list[str] = field(default_factory=list)  # plain names over the limit
     files: int = 0  # files directly in /data
     unreadable: int = 0  # entries whose name could not be decrypted
+    file_names: list[str] = field(default_factory=list)  # encrypted names of loose files
 
 
 @dataclass
@@ -75,6 +76,7 @@ def scan(
             continue
         if not entry.is_dir(follow_symlinks=False):
             out.files += 1
+            out.file_names.append(name)
             continue
         plain = decrypt(name)
         if plain is None or "/" in plain:
@@ -180,6 +182,7 @@ class SenderAddress:
                 previous or any(have != endpoint for have in self.confirmed.values())
             )
             if self.changed:
+                self.log("The Sender's address changed; the Keepers will be told the new one.")
                 self.confirmed = {k: have for k, have in self.confirmed.items() if have != endpoint}
             self.confirmed_at = {}
             self._save(self.confirmed, self.confirmed_at)
@@ -227,8 +230,10 @@ class SenderAddress:
             }
         return status, bool(self.endpoint and not all(status.values()))
 
-    def change_status(self, keepers: list[store.Keeper], now: float) -> dict[str, bool]:
-        """Show a change until seven days after the last current Keeper confirms."""
+    def change_status(
+        self, keepers: list[store.Keeper], now: float, *, include_finished=False
+    ) -> dict[str, bool]:
+        """Report a recent change, or include older finished changes for the home page."""
         if not self.endpoint or not self.changed:
             return {}
         with self.lock:
@@ -238,7 +243,7 @@ class SenderAddress:
                 default=None,
             )
         recent = last is not None and 0 <= now - last < 7 * 86400
-        return status if recent or not all(status.values()) else {}
+        return status if include_finished or recent or not all(status.values()) else {}
 
 
 class Folders:

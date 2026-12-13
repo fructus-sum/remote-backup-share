@@ -55,7 +55,6 @@ def test_a_good_list_passes():
         {"format": 1, "folders": [{"enc": "encimages", "name": ""}]},
         {"format": 1, "folders": [{"enc": "encimages", "name": "x" * 81}]},
         {"format": 1, "folders": [{"enc": "encimages", "name": "a\nb"}]},
-        {"format": 1, "folders": [{"enc": "notthere", "name": "a"}]},
         {"format": 1, "folders": [{"enc": "encimages", "name": "a"}] * 2},
         {
             "format": 1,
@@ -80,7 +79,7 @@ def test_long_names_must_be_in_the_listing_too():
     enc = "gocryptfs.longname.AbC_-1"
     item = fl.Item(enc, "long")
     assert fl.check_list(good(item), listing(enc))
-    with pytest.raises(fl.ListError):
+    with pytest.raises(fl.MissingFolders):
         fl.check_list(good(item), listing())
 
 
@@ -316,3 +315,94 @@ def test_only_a_stale_handle_counts_as_stale(tmp_path, monkeypatch):
     assert folders.share_is_stale()
     monkeypatch.setattr(folders.os, "listdir", gone)
     assert not folders.share_is_stale()
+
+
+# --- a folder the share does not show yet -----------------------------------------------------
+
+
+def test_a_folder_missing_from_the_share_is_named_not_refused_as_a_bad_list():
+    with pytest.raises(fl.MissingFolders) as caught:
+        fl.check_list(good(IMAGES, DOCS), listing("encimages"))
+    assert caught.value.names == ["docs"]
+
+
+def test_sync_opens_the_share_again_when_a_listed_folder_is_missing(tmp_path, state):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(OLD_CONFIG))
+    shown = ["gocryptfs.diriv"]
+    calls = []
+
+    def reopen():
+        calls.append("reopen")
+        shown.append("encimages")  # the new mount sees the folder
+        return True
+
+    ok = folders.sync(
+        tmp_path, state, path, ask=lambda s: (good(IMAGES), 50), listing=lambda: shown,
+        run_cmd=lambda *a, **k: 0, edit=fake_edit, reopen=reopen,
+    )  # fmt: skip
+    assert ok and calls == ["reopen"]
+    assert fl.job_id("encimages") in yaml.safe_load(path.read_text())["jobs"]
+
+
+def test_a_folder_that_stays_missing_is_said_once_with_its_name(tmp_path, state, capsys):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(OLD_CONFIG))
+    folders._REPORTED[0] = ""
+    args = {
+        "ask": lambda s: (good(IMAGES), 50), "listing": listing(),
+        "run_cmd": lambda *a, **k: 0, "edit": fake_edit, "reopen": lambda: False,
+    }  # fmt: skip
+    for _ in range(3):
+        assert not folders.sync(tmp_path, state, path, **args)
+    out = capsys.readouterr().out
+    assert out.count("'images'") == 1 and "does not show it yet" in out
+    assert folders.sync(tmp_path, state, path, **{**args, "listing": listing("encimages")})
+    assert folders._REPORTED[0] == ""
+
+
+class LockHeld(RuntimeError):
+    pass
+
+
+def fake_lock(busy):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def held():
+        if busy:
+            raise LockHeld()
+        yield
+
+    return lambda: (held, LockHeld)
+
+
+def test_the_share_is_opened_again_at_most_once_in_the_back_off_time(tmp_path, state, monkeypatch):
+    from rbs.keeper import start
+
+    mounts = []
+    monkeypatch.setattr(start, "mount_share", lambda *a, **k: mounts.append(1) or True)
+    now = [0.0]
+    reopen = folders.Reopener(
+        tmp_path, state, gap=100, clock=lambda: now[0], run_cmd=lambda *a, **k: 0,
+        lock=fake_lock(False),
+    )  # fmt: skip
+    assert reopen() and not reopen()
+    now[0] = 99
+    assert not reopen()
+    now[0] = 101
+    assert reopen() and len(mounts) == 2
+
+
+def test_the_share_is_not_opened_again_while_a_backup_runs(tmp_path, state, monkeypatch):
+    from rbs.keeper import start
+
+    calls = []
+    monkeypatch.setattr(start, "mount_share", lambda *a, **k: calls.append("mount") or True)
+    run_cmd = lambda cmd, **k: calls.append(cmd[0]) or 0  # noqa: E731
+    busy = folders.Reopener(tmp_path, state, run_cmd=run_cmd, lock=fake_lock(True))
+    assert not busy() and calls == [] and busy.last is None
+    free = folders.Reopener(tmp_path, state, run_cmd=run_cmd, lock=fake_lock(False))
+    assert free() and calls == ["umount", "mount"]
+    none = folders.Reopener(tmp_path, state, run_cmd=run_cmd, lock=lambda: None)
+    assert not none() and calls == ["umount", "mount"]

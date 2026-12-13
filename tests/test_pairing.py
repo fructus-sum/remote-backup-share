@@ -38,14 +38,17 @@ class Fake:
 
     def __init__(self, app, tests=lambda keeper: None):
         self.reloads = 0
+        self.events: list[str] = []
         self.at = T0 + 10
         self.ctx = pairing.Context(
             directory=app, net=NET, endpoint=ENDPOINT, reload=self.reload, tests=tests,
             now=lambda: self.at, genpsk=lambda: key(77), screen_key=self.screen_key,
+            sleep=lambda seconds: self.events.append(f"sleep {seconds}"),
         )  # fmt: skip
 
     def reload(self):
         self.reloads += 1
+        self.events.append("reload")
 
     @staticmethod
     def screen_key(path: Path) -> str:
@@ -148,6 +151,27 @@ def test_start_makes_the_keeper_and_swaps_the_peer(app):
     assert fake.reloads == 0
     reply.after()
     assert fake.reloads == 1
+
+
+def test_the_swap_waits_so_the_reply_can_arrive_first(app):
+    # The swap cuts the one-time tunnel. Done at once, it can drop a reply that was written but
+    # not yet delivered: the Keeper then times out ("The Sender's pairing service did not
+    # answer.") and the code is blocked until the started entry is rolled back.
+    fake = Fake(app)
+    text, entry, reply = started(app, fake)
+    assert fake.events == []
+    reply.after()
+    assert fake.events == [f"sleep {pairing.SWAP_DELAY_SECONDS}", "reload"]
+    assert pairing.SWAP_DELAY_SECONDS >= 1
+
+
+def test_replies_go_out_in_one_write_without_nagle(app):
+    server = pairing.make_server(Fake(app).ctx, "127.0.0.1", 0)
+    try:
+        handler = server.RequestHandlerClass
+        assert handler.wbufsize != 0 and handler.disable_nagle_algorithm is True
+    finally:
+        server.server_close()
 
 
 def test_start_refuses_bad_callers_and_fields(app):

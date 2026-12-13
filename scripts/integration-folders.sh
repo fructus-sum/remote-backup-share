@@ -327,6 +327,34 @@ else
   fail "6r. the folder skip page"
 fi
 
+# --- 6b. a new folder reaches the Keepers ------------------------------------------------------
+
+echo "== 6b. a new folder reaches the Keepers"
+has_job() { # keeper-letter folder-name: the Keeper has a job for the folder (named by the Sender's list)
+  local e; e="$(enc_of "$2" 2>/dev/null)" && [ -n "$e" ] && cfg "$1" "'$(jid "$e")' in c['jobs']" | grep -q True
+}
+# (a) a folder added to /data while the Sender runs
+tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/addrun && echo a > /data/addrun/a.txt'
+wait_for 90 sender_listed addrun
+wait_for 120 has_job A addrun && wait_for 60 has_job B addrun && pass "8a. a folder added while the Sender runs gets a job on both Keepers" || { fail "8a. a folder added while running"; docker logs "$(kname A)" 2>&1 | tail -5 | sed 's/^/      | /'; }
+# (b) a folder added together with a new skip list (the view is opened again)
+SMBD_B="$(sx pgrep -o smbd | tr -d '\r')"
+SMBD_ALL="$(sx pgrep smbd | tr -d '\r' | tr '\n' ' ')"
+tool -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'mkdir -p /data/addskip && echo a > /data/addskip/a.txt'
+skipweb set $'*.tmp\n# second\n' >/dev/null
+wait_for 90 sh -c "[ \"\$(docker exec $SENDER pgrep -o smbd | tr -d '\r')\" != \"$SMBD_B\" ]"
+wait_for 90 sender_listed addskip
+wait_for 150 has_job A addskip && wait_for 60 has_job B addskip && pass "8b. a folder added with a new skip list gets a job on both Keepers" || { fail "8b. a folder added with a skip list change"; docker logs "$(kname A)" 2>&1 | tail -5 | sed 's/^/      | /'; }
+old_left() { local p; for p in $SMBD_ALL; do sx sh -c "kill -0 $p 2>/dev/null && ! grep -q '^State:.Z' /proc/$p/status" && return 0; done; return 1; }
+old_left && fail "8b2. a Samba process from before the remount is still running" || pass "8b2. no Samba process from before the remount is left"
+# (c) the container is created again with one more folder mapped
+docker volume create "$ID-extra" >/dev/null
+tool -v "$ID-extra:/x" -v "$ID-base:/data" --entrypoint sh "$SIMG" -c 'echo e > /x/e.txt; mkdir -p /data/extra'
+sender_run -v "$ID-more:/data/more:ro" -v "$ID-extra:/data/extra:ro"
+wait_for 90 sender_ready
+wait_for 90 sender_listed extra
+wait_for 180 has_job A extra && wait_for 60 has_job B extra && pass "8c. a folder mapped in a re-created Sender gets a job on both Keepers" || { fail "8c. a folder in a re-created Sender"; docker logs "$(kname A)" 2>&1 | tail -8 | sed 's/^/      | /'; }
+
 # --- 7. folder lists in the real encrypted view -----------------------------------------------
 
 echo "== 7. folder lists"

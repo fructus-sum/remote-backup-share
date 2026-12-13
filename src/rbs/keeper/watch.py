@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from rbs import logs
 from rbs import state as st
 from rbs.keeper import endpoint, render
 
@@ -31,7 +32,7 @@ CANDIDATE_SECONDS = 15
 
 
 def log(message: str) -> None:
-    print(f"keeper: {message}", flush=True)
+    logs.log("keeper", message)
 
 
 @dataclass(frozen=True)
@@ -192,6 +193,8 @@ class Watcher:
         else:
             self.dns_failed = False
             if address != self.last_address:
+                if self.last_address is not None:
+                    self.say("The Sender's address changed. Pointing the tunnel at the new one.")
                 force = True
         if force:
             if not self.set_endpoint(with_port(address, self.port)):

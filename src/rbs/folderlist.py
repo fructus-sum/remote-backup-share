@@ -30,6 +30,15 @@ _LONG = re.compile(r"^gocryptfs\.longname\.[A-Za-z0-9_=-]{1,200}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
 
 
+class MissingFolders(Exception):
+    """The list is fine, but the Keeper's view of the share does not show some of its folders.
+    `names` are the plain folder names."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(", ".join(names))
+        self.names = names
+
+
 class ListError(Exception):
     """The list is not acceptable. The message is a plain sentence for the log."""
 
@@ -82,6 +91,7 @@ def check_list(
         raise ListError("The Sender's folder list is not usable (too long or not a list).")
     present = set(listing())
     items: list[Item] = []
+    missing: list[str] = []
     seen_enc: set[str] = set()
     seen_name: set[str] = set()
     for entry in raw:
@@ -91,10 +101,12 @@ def check_list(
         if not enc_ok(enc) or not name_ok(name):
             raise ListError("The Sender's folder list has a folder name that is not allowed.")
         if enc not in present:
-            raise ListError("The Sender's folder list names a folder that is not on its share.")
+            missing.append(name)
         if enc in seen_enc or name in seen_name:
             raise ListError("The Sender's folder list names a folder twice.")
         seen_enc.add(enc)
         seen_name.add(name)
         items.append(Item(enc, name))
+    if missing:
+        raise MissingFolders(missing)
     return items

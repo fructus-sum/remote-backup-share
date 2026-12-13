@@ -41,6 +41,10 @@ BAD = "This pairing code is not right. Copy the whole line again, with nothing a
 DAMAGED = "This pairing code is damaged (a part is missing or was changed). Make a new one."
 OLD_VERSION = "This pairing code is from a different version. Make a new one on the Sender."
 EXPIRED = "This pairing code has run out (they last 24 hours). Make a new one on the Sender."
+MISSING_START = (
+    "This pairing code is missing its start: it must begin with RBS1-. "
+    "Copy the whole line again, starting at RBS1-."
+)
 
 
 class CodeError(Exception):
@@ -81,10 +85,26 @@ def encode(code: Code) -> str:
     return PREFIX + base64.urlsafe_b64encode(raw + _check(raw)).decode("ascii").rstrip("=")
 
 
+def _sound(body: str) -> bool:
+    """True when `body` is the part of a code after the prefix, with its checksum intact."""
+    try:
+        blob = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+    except (binascii.Error, ValueError):
+        return False
+    raw, check = blob[:-_CHECK_BYTES], blob[-_CHECK_BYTES:]
+    return len(blob) > _CHECK_BYTES and hmac.compare_digest(_check(raw), check)
+
+
 def decode(text: str, now: float) -> Code:
     """Read and check a code. Raises CodeError (plain message) when it cannot be used."""
     text = "".join((text or "").split())
-    if not text.startswith("RBS") or len(text) > MAX_LENGTH:
+    if len(text) > MAX_LENGTH:
+        raise CodeError(BAD)
+    if not text.startswith("RBS"):
+        # A whole code with the first letters left behind when it was copied is a common slip.
+        for cut in range(1, len(PREFIX) + 1):
+            if text.startswith(PREFIX[cut:]) and _sound(text[len(PREFIX) - cut :]):
+                raise CodeError(MISSING_START)
         raise CodeError(BAD)
     if not text.startswith(PREFIX):
         raise CodeError(OLD_VERSION)
@@ -172,3 +192,19 @@ def _validate(code: Code) -> None:
     ok = ok and code.keeper_addr != code.sender_addr
     if not ok:
         raise CodeError(DAMAGED)
+
+
+# The Keeper's pairing tests, in plain words (for the logs on both sides)
+CHECK_WORDS = {
+    "handshake": "the private tunnel connects",
+    "same_keys": "the encryption keys match",
+    "share_mounts": "the share opens",
+    "share_read_only": "the share is read-only",
+    "marker_file": "the Sender's test file can be read",
+    "write_refused": "writing to the share is refused",
+    "only_share_answers": "only the share answers through the tunnel",
+}
+
+
+def check_words(name: str) -> str:
+    return CHECK_WORDS.get(name, name)

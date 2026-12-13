@@ -28,6 +28,8 @@ Home shows how your backups are doing and when the Sender last checked. Choose *
 
 **Needs you** lists the recovery kit first, then any safety stops, email steps and the first-start password reminder. You can add a Keeper before saving the kit.
 
+On Home and **Your files**, choose **Hide** to hide a notice. A hidden notice comes back if the situation changes. Choose **Show them again** to bring back all hidden notices. Setup steps stay visible. The notice that every Keeper has your new address goes away a day after it first appears.
+
 ## Keepers
 
 A Keeper is a friend's computer that keeps a locked copy of your files. They can't read them. Home shows a badge for each Keeper. When there's a task for that Keeper, look under **Needs you**. Here are the status messages you may see:
@@ -56,7 +58,7 @@ Open **Keepers** and choose a Keeper by name to see its folders, last and next c
 
 If a Keeper has not answered for more than 2 days, the home page says so, and the log says it once a day. Time while the Sender itself was stopped is not counted. Nothing is emailed.
 
-If symbolic links in your files are not backed up, Home and **Your files** report how many. See [Limits](limitations.md#links).
+Home and **Your files** show how many links in the folders you back up could not be copied. Links left out by a skip rule do not count. See [Limits](limitations.md#links).
 
 ## Adding a Keeper
 
@@ -102,6 +104,8 @@ A new Keeper holds its backups until you confirm the alert address. After saving
 2. Send a test email and check that it arrives.
 3. Under **Confirm the address**, ask for a code and enter the code sent to your alert address.
 
+The Keeper allows three test emails an hour, including failed tests. It also allows three confirmation code requests an hour, and a code you confirm no longer counts towards that limit.
+
 An updated Keeper lifts its email setup hold and starts a backup cycle by itself once you confirm the address. Any other pauses still apply. It can take a minute for the Sender to show the change.
 
 If the setup page opens the remote screen, or you choose **Use the remote screen instead**, press `m` (More), then choose **Settings**, **Email** and **Set up email**. Enter the mail details, then choose **Confirm this address** under **Email** and enter the emailed code. If an older Keeper asks you to clear the email pause, follow the instructions above its remote screen.
@@ -110,9 +114,9 @@ If the setup page opens the remote screen, or you choose **Use the remote screen
 
 On a Keeper's page, choose **Open the remote screen** to use that Keeper's backup controls in your browser. Home also offers **Remote screen** for Keepers with no email or safety-stop task. For those tasks, use **Needs you**. The **What to do** section above the screen gives you the keys and steps for the task you opened.
 
-- It closes after 30 minutes without typing, when you log out, or when the Keeper stops answering. One screen per Keeper can be open at a time.
+- Leaving the page or going 30 minutes without typing disconnects your browser. The screen keeps running on the Keeper, so a backup or setup step started there carries on. Open the remote screen again to return to the same screen. Quitting from the remote screen ends it. Logging out or losing contact with the Keeper also disconnects your browser. One screen per Keeper can be open at a time.
 - Nothing you type or see is logged.
-- Choose **Done, back to** your Keeper above the screen to leave. Using only the keyboard? While you are in the remote screen, press **F6** to leave it and move to the **Done** button (Tab and Esc go to the Keeper's screen, not your browser). If the screen closes, choose **Open it again** to return to the same task.
+- Choose **Done, back to** your Keeper above the screen to leave. Using only the keyboard? While you are in the remote screen, press **F6** to leave it and move to the **Done** button (Tab and Esc go to the Keeper's screen, not your browser). After a disconnect, choose **Open it again** to return to the same screen.
 - **On a phone:** the keys are below the remote screen. Choose **Keyboard** to type an address, a code or a word such as `yes`. Turn your phone sideways if you need more room.
 - **With a physical keyboard:** open **Keys** to see how to move around, pick an option or redraw the screen.
 
@@ -136,7 +140,8 @@ Home and **Your files** show the backup state of each folder and its last copy t
 
 - files that sit directly in `/data` ("N files sit directly in /data and are not backed up. Put them in a folder.");
 - folders not backed up because they are hidden (a name starting with `.`, `@` or `#`, or `lost+found`) or because the name is too long (over 80 characters);
-- folders that were renamed or removed: "'photos' was renamed to 'pictures' (or is gone). Its backups stay on each Keeper. To stop the warnings, remove the old job on each Keeper's remote screen: More, Settings, photos, Remove this job."
+- links that could not be copied, listed by folder with their paths.
+- folders that were renamed or removed. The notice names the Keepers that still have the old job and any that could not be checked. On each Keeper that still has the job, open the remote screen and choose **More > Settings > (old folder name) > Remove this job**. Existing backups stay. The notice clears by itself once the Sender can check that no Keeper still has the job.
 
 To change how many copies are kept, or snapshot or mirror, for a folder on one Keeper, open its remote screen and go to **More > Settings > (the folder's name)**.
 
@@ -192,6 +197,6 @@ If a Keeper holds backups made with other keys than the Sender now has, the Keep
 
 ## Upload speed limit
 
-Set `MAX_TRANSFER_SPEED_MBPS` on the Sender to the most upload speed (in megabits per second) that all backups to all Keepers may use together. It keeps a big first backup from swamping your own internet. Empty or 0 means no limit. Change it and restart the container. The log says "Uploads to Keepers are limited to N Mbit/s in total." or "Uploads to Keepers are not speed-limited." If a Keeper has a limit too, the lower one applies. If the system can't set the limit, the log says so and backups run at full speed.
+Set `MAX_TRANSFER_SPEED_MBPS` on the Sender to the most upload speed (in megabits per second) that all backups to all Keepers may use together. It keeps a big first backup from swamping your own internet. Empty or 0 means no limit. Change it and restart the container. The log says "Uploads to Keepers are limited to N Mbit/s in total." or "Uploads to Keepers are not speed-limited." If a Keeper has a limit too, the lower one applies. Speed limits work on Unraid too. If the limit can't be set, the log says so in one line and backups run at full speed. You can use your router's own limit.
 
 The version is shown at the bottom of the Sender’s pages. See [Which version is running](updating.md#which-version-is-running).

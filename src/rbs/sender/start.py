@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from rbs import proc, speed
+from rbs import logs, proc, speed
 from rbs import state as st
 from rbs.proc import run
 from rbs.sender import (
@@ -57,7 +57,7 @@ WG_CONF = Path("/run/rbs/wg0.conf")
 
 
 def log(message: str) -> None:
-    print(f"sender: {message}", flush=True)
+    logs.log("sender", message)
 
 
 def settings() -> tuple[store.Network, Path]:
@@ -149,7 +149,7 @@ def ensure_reader() -> tuple[int, int]:
     try:
         entry = pwd.getpwnam(render.READER)
     except KeyError:
-        run(
+        proc.run_captured(
             [
                 "useradd",
                 "--system",
@@ -189,7 +189,12 @@ def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess
             *options, render.DATA_DIR, render.ENC_DIR,
         ],
         start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     )  # fmt: skip
+    logs.watch_output(child, "sender", "encrypted view")
     for _ in range(150):
         if os.path.ismount(render.ENC_DIR):
             try:
@@ -208,9 +213,15 @@ def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess
 def start_smbd() -> subprocess.Popen:
     # Its own session: when Samba is stopped it signals its whole process group, which must
     # not include this program (a new skip list would otherwise stop the whole Sender).
-    return subprocess.Popen(
-        ["smbd", "--foreground", "--no-process-group", "--debug-stdout"], start_new_session=True
+    child = subprocess.Popen(
+        ["smbd", "--foreground", "--no-process-group", "--debug-stdout"],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     )
+    return logs.watch_output(child, "sender", "file share")
 
 
 def view_is_healthy() -> bool:
@@ -223,47 +234,66 @@ LINKS_FILE = Path("/run/rbs/links.json")
 LINKS_EVERY_SECONDS = 3600
 
 
-def count_links(root: str = render.DATA_DIR) -> int:
-    """How many symbolic links are under `root` (links are counted, never followed)."""
+def scan_links(
+    root: str, data_dir: str, decrypt: Callable[[str], str | None]
+) -> tuple[int, list[str]]:
+    """Find links in exported folders of the encrypted view without following them."""
+    root_path = Path(root)
+    exported = folders.scan(root, data_dir, decrypt).folders
     total = 0
-    pending = [root]
+    paths = []
+    pending = [root_path / folder.enc for folder in exported]
     while pending:
         try:
             with os.scandir(pending.pop()) as entries:
                 for entry in entries:
                     if entry.is_symlink():
                         total += 1
+                        cipher = Path(entry.path).relative_to(root_path).as_posix()
+                        plain = decrypt(cipher)
+                        if plain is not None and "/" in plain:
+                            paths.append(plain)
                     elif entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
         except OSError:
+            # A folder can disappear between scans of this live view or be unreadable.
             continue
-    return total
+    return total, sorted(paths)
 
 
-def links_not_backed_up(total: int, keepers: list[store.Keeper]) -> int:
-    """The links count only when some Keeper cannot receive links as links."""
-    return total if any(not k.posix for k in keepers) else 0
-
-
-def check_links(directory: Path, root: str = render.DATA_DIR) -> int:
-    """Count the links, say so in the log when some are not backed up, and save the answer
-    for the health command. Returns the number not backed up."""
-    missed = links_not_backed_up(count_links(root), store.load(directory))
-    st.write_atomic(LINKS_FILE, json.dumps({"links_not_backed_up": missed}) + "\n", 0o644)
-    if missed:
+def check_links(
+    directory: Path, root: str = render.ENC_DIR, data_dir: str = render.DATA_DIR
+) -> int:
+    """Save the count and names of links a Keeper cannot back up."""
+    missed, paths = 0, []
+    if any(not keeper.posix for keeper in store.load(directory)):
+        if not view_is_healthy():
+            return link_report()[0]
+        device = os.stat(root).st_dev
+        with web_stops.Decryptor() as dec:
+            missed, paths = scan_links(root, data_dir, dec.decrypt)
+        if not view_is_healthy() or os.stat(root).st_dev != device:
+            return link_report()[0]  # the view was remounted during the scan
+    previous, _ = link_report()
+    had_report = LINKS_FILE.exists()
+    report = {"links_not_backed_up": missed, "paths": paths}
+    st.write_atomic(LINKS_FILE, json.dumps(report) + "\n")
+    if not missed and previous:
+        log("All links are backed up now.")
+    elif missed and (missed != previous or not had_report):
         log(f"{missed} links are not backed up")
     return missed
 
 
-def watch_links(directory: Path, stop: threading.Event) -> None:
-    """Runs on its own thread: counts the links now and then every hour."""
-    while True:
+def watch_links(directory: Path, stop: threading.Event, wake: threading.Event) -> None:
+    """Check links at startup, after remounts and once an hour."""
+    while not stop.is_set():
+        wake.clear()
         try:
             check_links(directory)
         except (OSError, st.StateError) as exc:
             log(f"Could not count the links: {exc}")
-        if stop.wait(LINKS_EVERY_SECONDS):
-            return
+        wake.wait(LINKS_EVERY_SECONDS)
 
 
 def stop_child(child: subprocess.Popen, wait: float) -> None:
@@ -275,6 +305,43 @@ def stop_child(child: subprocess.Popen, wait: float) -> None:
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+
+
+def group_members(group: int) -> list[int]:
+    """The live processes (not the finished ones waiting to be collected) in a process group."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != "Z" and int(fields[2]) == group:
+            found.append(int(entry.name))
+    return found
+
+
+def stop_samba(child: subprocess.Popen, wait: float) -> None:
+    """Stop Samba and every process it started. Each connection has its own Samba process, and
+    one that outlives the main one keeps serving the old encrypted view: the unmount then finds
+    it busy, and a Keeper stays connected to a view that no longer shows the new folders."""
+    stop_child(child, wait)
+    group = getattr(child, "pid", None)  # Samba runs in its own session, so this is its group
+    if not isinstance(group, int):
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not group_members(group):
+            return
+        try:
+            os.killpg(group, sig)
+        except OSError:
+            return
+        deadline = time.monotonic() + (wait / 2 if sig == signal.SIGTERM else 5)
+        while group_members(group) and time.monotonic() < deadline:
+            time.sleep(0.1)
+    if group_members(group):
+        log("Some file share processes did not end; the encrypted view may stay busy.")
 
 
 def supervise(
@@ -319,7 +386,7 @@ def supervise(
     requested = stop.is_set()
     if requested:
         log("Stopping.")
-    stop_child(smbd, 10)
+    stop_samba(smbd, 10)
     unmount(["fusermount3", "-u", render.ENC_DIR], check=False)
     stop_child(view, 10)
     if os.path.ismount(render.ENC_DIR):
@@ -394,7 +461,7 @@ def apply_upload_limit(mbps: int | None, runner: Callable = run) -> None:
     (None: no cap). If the host cannot do it, say so and carry on."""
     speed.apply_limit(
         mbps,
-        render.upload_limit_commands(mbps),
+        *render.upload_limit_commands(mbps),
         runner,
         log,
         limited="Uploads to Keepers are limited to {mbps} Mbit/s in total.",
@@ -445,15 +512,18 @@ def samba_users() -> list[str]:
     return [line.split(":")[0] for line in out.splitlines() if line.startswith("k-")]
 
 
-def sync_samba_users(keepers: list[store.Keeper], runner: Callable = run) -> None:
+def sync_samba_users(keepers: list[store.Keeper], runner: Callable = proc.run_captured) -> None:
     wanted = {k.smb_user: k.smb_password for k in keepers}
+    names = {k.smb_user: k.name for k in keepers}
     for user in samba_users():
         if user not in wanted:
             runner(["smbpasswd", "-x", user], check=False)
             runner(["userdel", user], check=False)
+            log("Removed a share account that no Keeper uses any more.")
     for user, password in wanted.items():
         if runner(["id", user], check=False) != 0:
             runner(["useradd", "--no-create-home", "--shell", "/usr/sbin/nologin", user])
+            log(f"Made the share account for Keeper {names[user]}.")
         runner(["smbpasswd", "-a", "-s", user], input_text=f"{password}\n{password}\n")
 
 
@@ -637,7 +707,7 @@ def start_web(
             monitor=monitor,
             endpoint=endpoint,
             reload=lambda: reload(directory, net),
-            links=links_missed,
+            links=link_report,
             folders=folder_list.snapshot if folder_list else None,
             env_password=outcome,
             waiting=starter.waiting,
@@ -755,7 +825,7 @@ class Starter:
         with self.guard:
             patterns = skip.effective(self.directory)
             log("Applying the new list of files to skip: closing the encrypted view.")
-            stop_child(self.smbd, 10)
+            stop_samba(self.smbd, 10)
             run(["fusermount3", "-u", render.ENC_DIR], check=False)
             stop_child(self.view, 10)
             if os.path.ismount(render.ENC_DIR):
@@ -793,6 +863,7 @@ class Starter:
             self.prepare()
             apply_keepers(self.directory, self.net, reload_samba=False)
             self.share()
+            self.after_remount()
         except BaseException:
             if self.view is not None:
                 stop_child(self.view, 10)
@@ -864,14 +935,20 @@ def start() -> int:
     if not waiting:
         starter.share()
     stop = threading.Event()
-    threading.Thread(target=watch_links, args=(directory, stop), daemon=True).start()
+    links_wake = threading.Event()
+    threading.Thread(target=watch_links, args=(directory, stop, links_wake), daemon=True).start()
     threading.Thread(target=watch_endpoints, args=(directory, stop), daemon=True).start()
     if mode == "userspace":
         threading.Thread(target=watch_wireguard, args=(directory, net, stop), daemon=True).start()
     folder_list = start_folders(directory, net, stop)
+
+    def view_changed() -> None:
+        folder_list.wake.set()
+        links_wake.set()
+
+    starter.after_remount = view_changed
     start_pairing(directory, net, stop, folder_list)
     start_web(directory, net, stop, starter, folder_list)
-    starter.after_remount = folder_list.wake.set
     threading.Thread(target=watch_skip, args=(starter, stop), daemon=True).start()
     if waiting:
         log("No encryption keys yet. Waiting for the owner to choose on the web page.")
@@ -965,11 +1042,16 @@ def keeper_list() -> int:
     return 0
 
 
-def links_missed() -> int:
+def link_report() -> tuple[int, list[str]]:
     try:
-        return int(json.loads(LINKS_FILE.read_text(encoding="utf-8"))["links_not_backed_up"])
+        report = json.loads(LINKS_FILE.read_text(encoding="utf-8"))
+        count = int(report["links_not_backed_up"])
     except (OSError, ValueError, KeyError, TypeError):
-        return 0
+        return 0, []
+    paths = report.get("paths")
+    if not isinstance(paths, list):
+        return count, []
+    return count, [path for path in paths if web_stops.plain_ok(path)]
 
 
 def health() -> int:
@@ -979,7 +1061,7 @@ def health() -> int:
         Path(os.environ.get("RBS_APPDATA", str(store.DEFAULT_DIR)))
     )  # waiting for the owner's choice: not a failure
     state = "ok" if ok else "waiting" if waiting else "down"
-    print(json.dumps({"view": state, "links_not_backed_up": links_missed()}))
+    print(json.dumps({"view": state, "links_not_backed_up": link_report()[0]}))
     return 0 if ok or waiting else 1
 
 

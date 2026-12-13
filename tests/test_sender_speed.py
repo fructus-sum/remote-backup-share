@@ -21,12 +21,28 @@ def test_a_bad_speed_is_refused(value):
 
 
 def test_the_upload_commands_shape_the_tunnel_root():
-    clear, add = render.upload_limit_commands(8)
-    assert clear == ["tc", "qdisc", "del", "dev", "wg0", "root"]
+    clears, attempts = render.upload_limit_commands(8)
+    assert clears == [
+        ["tc", "qdisc", "del", "dev", "wg0", "root"],
+        ["tc", "qdisc", "del", "dev", "wg0", "clsact"],
+    ]
+    [[add], [clsact, police]] = attempts
     assert add[:7] == ["tc", "qdisc", "add", "dev", "wg0", "root", "tbf"]
     assert "8mbit" in add and "250000" in add
-    assert render.upload_limit_commands(1)[1][add.index("burst") + 1] == "32768"
-    assert render.upload_limit_commands(None) == [clear]
+    assert clsact == ["tc", "qdisc", "add", "dev", "wg0", "clsact"]
+    assert police[:6] == ["tc", "filter", "add", "dev", "wg0", "egress"]
+    assert police[6:13] == [
+        "protocol",
+        "all",
+        "prio",
+        "1",
+        "bpf",
+        "bytecode",
+        "1,6 0 0 4294967295,",
+    ]
+    assert police[-6:] == ["police", "rate", "8mbit", "burst", "250000", "drop"]
+    assert render.upload_limit_commands(1)[1][0][0][add.index("burst") + 1] == "32768"
+    assert render.upload_limit_commands(None) == (clears, [])
 
 
 def test_a_failing_tc_is_said_plainly_and_the_start_goes_on(capsys):
@@ -34,17 +50,46 @@ def test_a_failing_tc_is_said_plainly_and_the_start_goes_on(capsys):
 
     def runner(cmd, *, input_text=None, check=True):
         calls.append(cmd)
-        if cmd[2] == "add" and check:
+        if cmd[6] == "add" and check:
             raise st.StateError("failed")
         return 1
 
     sender_start.apply_upload_limit(8, runner)
     out = capsys.readouterr().out
+    assert out.count("could not be set") == 1
     assert (
         "The upload limit could not be set on this system, so backups upload at full speed." in out
     )
-    assert calls[0][-6:-3] == ["tc", "qdisc", "del"] and calls[-1] == calls[0]
     assert calls[0][:3] == ["sh", "-c", 'exec "$@" 2>/dev/null']  # no error text for a missing cap
+    assert all(c[:3] == ["sh", "-c", 'exec "$@" 2>/dev/null'] for c in calls)
+    assert calls[-2][-1] == "root"
+    assert calls[-1][-1] == "clsact"
+
+
+def test_the_second_way_is_tried_when_the_first_does_not_work(capsys):
+    calls = []
+
+    def runner(cmd, *, input_text=None, check=True):
+        calls.append(cmd[4:])
+        if "tbf" in cmd and check:
+            raise st.StateError("failed")
+        return 0
+
+    sender_start.apply_upload_limit(8, runner)
+    out = capsys.readouterr().out
+    assert "Uploads to Keepers are limited to 8 Mbit/s in total." in out
+    assert "could not be set" not in out
+    assert calls[-2][1:3] == ["qdisc", "add"] and calls[-2][-1] == "clsact"
+    assert calls[-1][1:3] == ["filter", "add"]
+
+
+def test_the_first_way_that_works_is_the_only_one_used(capsys):
+    calls = []
+    sender_start.apply_upload_limit(
+        8, lambda cmd, *, input_text=None, check=True: calls.append(cmd)
+    )
+    assert not any("clsact" in c and "add" in c for c in calls)
+    assert any("tbf" in c for c in calls)
 
 
 def test_the_limit_is_logged(capsys):
@@ -65,7 +110,7 @@ def test_the_limit_is_put_back_when_the_tunnel_is_made_again(monkeypatch, tmp_pa
     monkeypatch.setattr(sender_start, "apply_keepers", lambda d, n, reload_samba: None)
     sender_start.restart_wireguard(tmp_path, None, lambda cmd, check=True: calls.append(cmd) or 0)
     assert calls[:2] == [["ip", "link", "del", "wg0"], "up"]
-    assert calls[-1][:6] == ["tc", "qdisc", "add", "dev", "wg0", "root"]
+    assert calls[-1][4:10] == ["tc", "qdisc", "add", "dev", "wg0", "root"]
 
 
 def test_a_bad_speed_stops_the_sender_before_anything_starts(monkeypatch, capsys):

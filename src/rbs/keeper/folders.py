@@ -40,6 +40,7 @@ from urllib.parse import urlencode
 import yaml
 
 from rbs import folderlist as fl
+from rbs import logs, proc
 from rbs import state as st
 from rbs.keeper import commands, endpoint, render, watch
 from rbs.proc import run
@@ -48,13 +49,14 @@ APPLIED = "folders-applied.json"
 SEED = "folders-seed.json"
 OLD_JOB = "sender"
 EVERY_SECONDS = 600
+REOPEN_GAP_SECONDS = 1800  # at most one new mount in this time for a missing folder
 ASK_SECONDS = 10.0
 DEFAULT_RETENTION = {"daily": 7, "weekly": 4, "monthly": 12}
 PLACEHOLDER_NAME = "Waiting for folders"
 
 
 def log(message: str) -> None:
-    print(f"keeper: {message}", flush=True)
+    logs.log("keeper", message)
 
 
 def fetch(state: st.KeeperState, seconds: float = ASK_SECONDS) -> tuple[object, int]:
@@ -257,8 +259,82 @@ def seed_items(directory: Path, listing: Callable[[], Collection[str]]) -> list[
     try:
         data = json.loads((directory / SEED).read_text(encoding="utf-8"))
         return fl.check_list(data, listing)
-    except (OSError, ValueError, fl.ListError):
+    except (OSError, ValueError, fl.ListError, fl.MissingFolders):
         return None
+
+
+def backup_run_lock() -> tuple[Callable, type[Exception]] | None:
+    """Backup Controller's run lock and the error it raises when a backup holds it; None when
+    Backup Controller cannot be loaded (the share is then never opened again)."""
+    try:
+        from backup_controller.core.lock import LockHeld, held_run_lock
+
+        return held_run_lock, LockHeld
+    except Exception:
+        return None
+
+
+class Reopener:
+    """Opens the share again when the Sender's list names a folder the share does not show, at
+    most once in `gap` seconds: a Sender that really lacks the folder must not be hammered."""
+
+    def __init__(
+        self,
+        directory: Path,
+        state: st.KeeperState,
+        *,
+        gap: float = REOPEN_GAP_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        run_cmd: Callable = proc.run_captured,
+        lock: Callable[[], tuple[Callable, type[Exception]] | None] = backup_run_lock,
+    ) -> None:
+        self.directory, self.state, self.gap = directory, state, gap
+        self.clock, self.run_cmd, self.lock = clock, run_cmd, lock
+        self.last: float | None = None
+
+    def __call__(self) -> bool:
+        """True when the share was opened again (so the listing is worth looking at again)."""
+        now = self.clock()
+        if self.last is not None and now - self.last < self.gap:
+            return False
+        found = self.lock()
+        if found is None:
+            return False
+        held_run_lock, lock_held = found
+        try:
+            # Held while the share is mounted again: a running backup must never see it go.
+            with held_run_lock():
+                self.last = now
+                return self._reopen()
+        except lock_held:
+            return False  # a backup is running; the next folder check tries again
+
+    def _reopen(self) -> bool:
+        from rbs.keeper import start  # start imports this module
+
+        log(
+            "The Sender's list names a folder the share does not show, so the share is being "
+            "opened again."
+        )
+        self.run_cmd(["umount", "-l", render.SOURCE_DIR], check=False)
+        return start.mount_share(self.state, self.directory, self.run_cmd, attempts=1)
+
+
+_REPORTED: list[str] = [""]  # the last "folder missing" line, so a lasting problem is said once
+
+
+def _say_missing(names: list[str]) -> None:
+    listed = ", ".join(repr(n) for n in names)
+    line = (
+        f"The Sender lists the folder {listed}, but the share does not show it yet, so no "
+        "backup job was added for it. It will try again."
+        if len(names) == 1
+        else f"The Sender lists the folders {listed}, but the share does not show them yet, so "
+        "no backup jobs were added for them. It will try again."
+    )
+    if line != _REPORTED[0]:
+        _REPORTED[0] = line
+        log(line)
 
 
 def sync(
@@ -270,13 +346,20 @@ def sync(
     listing: Callable[[], Collection[str]] = mount_listing,
     run_cmd: Callable = run,
     edit: Callable[[Path, Callable[[dict], None], Callable, str], None] | None = None,
+    reopen: Callable[[], bool] | None = None,
 ) -> bool:
     """One round. Returns True when the list was applied (or needed nothing). A problem is one
-    plain log line and the settings stay as they are."""
+    plain log line and the settings stay as they are. When the list names a folder the share
+    does not show, `reopen` (if given) opens the share again once and the list is checked again."""
     try:
         try:
             data, size = ask(state)
-            items = fl.check_list(data, listing, size)
+            try:
+                items = fl.check_list(data, listing, size)
+            except fl.MissingFolders:
+                if reopen is None or not reopen():
+                    raise
+                items = fl.check_list(data, listing, size)
         except (OSError, ValueError) as exc:
             items = None if (directory / APPLIED).exists() else seed_items(directory, listing)
             if items is None:
@@ -284,12 +367,16 @@ def sync(
                     "Could not get the folder list from the Sender yet; it will try again."
                 ) from exc
         notes = apply(directory, items, config_path, run_cmd, edit)
+    except fl.MissingFolders as exc:
+        _say_missing(exc.names)
+        return False
     except fl.ListError as exc:
         log(str(exc))
         return False
     except (OSError, st.StateError) as exc:
         log(f"The backup jobs could not be updated ({type(exc).__name__}); it will try again.")
         return False
+    _REPORTED[0] = ""
     for note in notes:
         log(f"Backup jobs: {note}.")
     return True
@@ -313,7 +400,7 @@ def heal_share(
     directory: Path,
     state: st.KeeperState,
     stale: Callable[[], bool] = share_is_stale,
-    run_cmd: Callable = run,
+    run_cmd: Callable = proc.run_captured,
 ) -> bool:
     """Mount the share again if it went stale. Returns True when it did."""
     if not stale():
@@ -339,10 +426,11 @@ def run_worker(
     """Every 10 minutes: ask for the list and apply it. A failure is logged; the next round
     carries on."""
     state = st.load(directory)
+    reopen = Reopener(directory, state)
     while True:
         try:
             heal_share(directory, state)
-            sync(directory, state, config_path)
+            sync(directory, state, config_path, reopen=reopen)
         except Exception as exc:  # the watcher must keep going, whatever happens
             log(f"The folder check hit a problem and will try again ({type(exc).__name__}).")
         if once:

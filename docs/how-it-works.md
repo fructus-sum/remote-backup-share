@@ -34,7 +34,7 @@ Every folder directly inside `/data` is its own backup, named after the folder. 
 - Files that sit loose in `/data` are not backed up (the Sender's page tells you how many).
 - Folders whose name starts with `.`, `@` or `#`, and `lost+found`, are left out (they are system and recycle-bin folders).
 - A name can be up to 80 characters.
-- A new folder gets its backup by itself, within about 10 minutes.
+- Every Keeper picks up a new folder on the Sender by itself. Keepers check for new folders about every 10 minutes.
 - If you rename or remove a folder, its old backups stay on each Keeper. The Sender's page tells you, and how to remove the old job.
 
 ## Schedule, copies kept and safety stops
@@ -83,4 +83,4 @@ See [Troubleshooting](troubleshooting.md) for what to do in each case.
 
 ## The remote screen
 
-Each Keeper has a backup screen (Backup Controller's keyboard screen). The owner can open it from the Sender's web page, in the browser, to approve safety stops, change rules and set up email. See [The Sender](sender.md#the-remote-screen).
+Each Keeper has a backup screen (Backup Controller's keyboard screen). The owner can open it from the Sender's web page, in the browser, to approve safety stops, change rules and set up email. Leaving the page or going 30 minutes without typing disconnects your browser. The screen keeps running on the Keeper, so a backup or setup step started there carries on. Open the remote screen again to return to the same screen. Quitting from the remote screen ends it. See [The Sender](sender.md#the-remote-screen).

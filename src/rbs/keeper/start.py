@@ -7,6 +7,7 @@ The email hold guarantees no backup runs until an address is confirmed.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from rbs import proc, speed
+from rbs import logs, proc, speed
 from rbs import state as st
 from rbs.keeper import commands, endpoint, folders, render, watch
 from rbs.proc import run, wg_interface_create
@@ -31,7 +32,7 @@ NAMES_KEY = Path("/etc/backup-controller/names-endpoint.key")
 
 
 def log(message: str) -> None:
-    print(f"keeper: {message}", flush=True)
+    logs.log("keeper", message)
 
 
 def prepare_folders() -> None:
@@ -59,6 +60,10 @@ def prepare_folders() -> None:
     install("0750", "root:backup-controller", "/mnt/sources")
     install("0755", "root:root", render.SOURCE_DIR)
     Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
+    # The remote screen's dtach socket: emptied at every start, so a socket left by an earlier run
+    # cannot block a new screen.
+    shutil.rmtree(render.SCREEN_DIR, ignore_errors=True)
+    install("0700", f"{render.REMOTE_USER}:{render.REMOTE_USER}", render.SCREEN_DIR)
 
 
 def wireguard_configure(
@@ -166,7 +171,7 @@ def apply_speed_limit(mbps: int | None, runner: Callable = run) -> None:
     host cannot do it, say so and carry on: backups never stop because of this."""
     speed.apply_limit(
         mbps,
-        render.speed_limit_commands(mbps),
+        *render.speed_limit_commands(mbps),
         runner,
         log,
         limited="Incoming backups are limited to {mbps} Mbit/s.",
@@ -187,7 +192,7 @@ POSIX_ENV = "RBS_LINKS_POSIX"
 def mount_share(
     state: st.KeeperState,
     directory: Path,
-    runner: Callable = run,
+    runner: Callable = proc.run_captured,
     *,
     posix: bool | None = None,
     attempts: int = 3,
@@ -202,8 +207,10 @@ def mount_share(
     if posix is None:
         posix = os.environ.get(POSIX_ENV) == "1"
     modes = [True, False] if posix else [False]
+    said = ""
     for attempt in range(attempts):
         for with_posix in modes:
+            proc.LAST_SAID = ""
             FSTAB.write_text(render.render_fstab(state, posix=with_posix), encoding="utf-8")
             if runner(["mount", render.SOURCE_DIR], check=False) == 0:
                 st.write_atomic(
@@ -214,12 +221,14 @@ def mount_share(
                 else:
                     log("The Sender's share is mounted (read-only). Links are not backed up.")
                 return True
+            said = proc.LAST_SAID or said
         FSTAB.write_text(render.render_fstab(state, posix=posix), encoding="utf-8")
         if attempt < attempts - 1:
             time.sleep(delay)
     log(
         "Could not open the Sender's share yet. The backup will report it and try again "
         "at its next run; nothing is deleted."
+        + (f" The mount program says: {said}" if said else "")
     )
     return False
 
@@ -314,7 +323,9 @@ def start_sshd(state: st.KeeperState, commands_key: str = "") -> None:
     with tempfile.TemporaryDirectory(dir=sudoers.parent, prefix=".") as temp:
         candidate = Path(temp) / sudoers.name
         st.write_atomic(candidate, render.render_sudoers(), 0o440)
-        run(["visudo", "-cf", str(candidate)])
+        cmd = ["visudo", "-cf", str(candidate)]
+        returncode, _ = proc.run_quiet(cmd)
+        proc.check_exit(cmd, returncode)
         os.replace(candidate, sudoers)
     commands.install(state, commands_key)
     run(["/usr/sbin/sshd", "-e", "-f", render.SSHD_CONFIG])
@@ -344,7 +355,7 @@ def has_global_freeze() -> bool:
 def hold_until_email_confirmed(
     confirmed: Callable[[], bool] = email_confirmed,
     frozen: Callable[[], bool] = has_global_freeze,
-    runner: Callable = run,
+    runner: Callable[[list[str]], tuple[int, str]] = proc.run_quiet,
 ) -> bool:
     """Until the owner has confirmed the email address, no backup may run: a Keeper without a
     confirmed address could have its first address set by a hacked Sender. The freeze is
@@ -352,7 +363,12 @@ def hold_until_email_confirmed(
     Returns True when it placed a freeze."""
     if confirmed() or frozen():
         return False
-    runner(["backupctl", "freeze", "--reason", EMAIL_FREEZE_REASON])
+    cmd = ["backupctl", "freeze", "--reason", EMAIL_FREEZE_REASON]
+    returncode, error = runner(cmd)
+    if returncode:
+        first_line = error.splitlines()[0] if error else f"exit {returncode}"
+        log(f"Backups could not be put on hold: {first_line}")
+        proc.check_exit(cmd, returncode)
     log(f"Backups are on hold: {EMAIL_FREEZE_REASON}.")
     return True
 

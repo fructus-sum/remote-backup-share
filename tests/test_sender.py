@@ -1,8 +1,11 @@
 import base64
 import json
+import os
 import stat
 import tarfile
+import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from conftest import key
@@ -165,6 +168,8 @@ def test_smb_conf_global_rules(app):
         "bind interfaces only = yes",
         "server min protocol = SMB3",
         "map to guest = never",
+        "idmap config * : backend = tdb",
+        "idmap config * : range = 60001-65000",
         "load printers = no",
         "ea support = no",
     ):
@@ -326,30 +331,109 @@ def test_supervise_exits_cleanly_when_asked_to_stop():
     assert view.stopped and smbd.stopped
 
 
-def test_links_are_counted_and_never_followed(tmp_path):
-    (tmp_path / "a").mkdir()
-    (tmp_path / "a" / "f").write_text("x")
-    (tmp_path / "a" / "rel").symlink_to("f")
+def test_stopping_samba_also_ends_the_processes_it_started(monkeypatch):
+    import subprocess
+
+    # A stand-in for Samba: its own session, with a child that ignores the first signal.
+    child = subprocess.Popen(
+        ["sh", "-c", "(trap '' TERM; sleep 60) & wait"], start_new_session=True
+    )
+    for _ in range(50):
+        if len(start.group_members(child.pid)) >= 3:
+            break
+        time.sleep(0.1)
+    assert len(start.group_members(child.pid)) >= 2
+    start.stop_samba(child, 1)
+    assert start.group_members(child.pid) == []
+
+
+def test_links_are_counted_only_in_exported_folders_and_never_followed(tmp_path):
+    folder = tmp_path / "a"
+    folder.mkdir()
+    (folder / "nested").mkdir()
+    (folder / "nested" / "rel").symlink_to("f")
+    (folder / "dirlink").symlink_to("nested")
+    (folder / "broken").symlink_to("nothing")
     (tmp_path / "abs").symlink_to("/etc/hostname")
-    (tmp_path / "dirlink").symlink_to("a")  # would double-count a/rel if it were followed
-    (tmp_path / "broken").symlink_to("nothing")
-    assert start.count_links(str(tmp_path)) == 4
+    (tmp_path / "hidden").mkdir()
+    (tmp_path / "hidden" / "link").symlink_to("f")
+    decrypt = lambda path: path.replace("hidden", ".hidden")  # noqa: E731
+    assert start.scan_links(str(tmp_path), str(tmp_path), decrypt) == (
+        3,
+        ["a/broken", "a/dirlink", "a/nested/rel"],
+    )
+
+
+def test_link_scan_skips_unreadable_subfolder(tmp_path, monkeypatch):
+    folder = tmp_path / "exported"
+    folder.mkdir()
+    for name in ("first", "unreadable", "last"):
+        subfolder = folder / name
+        subfolder.mkdir()
+        (subfolder / "link").symlink_to("target")
+    scandir = os.scandir
+
+    def scan(path):
+        if Path(path) == folder / "unreadable":
+            raise PermissionError(path)
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scan)
+    assert start.scan_links(str(tmp_path), str(tmp_path), lambda path: path) == (
+        2,
+        ["exported/first/link", "exported/last/link"],
+    )
 
 
 def test_links_are_reported_only_when_a_keeper_cannot_keep_them(app, tmp_path, monkeypatch):
     make(app, "A")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "l").symlink_to("x")
+    data = tmp_path / "data"
+    view = tmp_path / "view"
+    (data / "mail").mkdir(parents=True)
+    (data / "mail" / "skipped").symlink_to("x")
+    (view / "mail").mkdir(parents=True)
+    (view / "mail" / "active").symlink_to("x")
     monkeypatch.setattr(start, "LINKS_FILE", tmp_path / "links.json")
-    assert start.check_links(app, str(tmp_path / "data")) == 1  # a new Keeper has not said yet
+    monkeypatch.setattr(start, "view_is_healthy", lambda: True)
+    monkeypatch.setattr(start.web_stops.Decryptor, "decrypt", lambda self, path: path)
+    assert start.check_links(app, str(view), str(data)) == 1
+    assert start.link_report() == (1, ["mail/active"])
+    (view / "mail" / "active").unlink()
+    assert start.check_links(app, str(view), str(data)) == 0
+    assert start.link_report() == (0, [])
+    (view / "mail" / "active").symlink_to("x")
     keepers = store.load(app)
     keepers[0].posix = True
     store.save(keepers, app)
-    assert start.check_links(app, str(tmp_path / "data")) == 0
+    assert start.check_links(app, str(view), str(data)) == 0
     keepers[0].posix = False
     store.save(keepers, app)
-    assert start.check_links(app, str(tmp_path / "data")) == 1
-    assert json.loads((tmp_path / "links.json").read_text()) == {"links_not_backed_up": 1}
+    assert start.check_links(app, str(view), str(data)) == 1
+    assert start.link_report() == (1, ["mail/active"])
+
+
+def test_link_count_logs_only_on_first_report_and_changes(app, tmp_path, monkeypatch):
+    make(app, "A")
+    messages = []
+    missed = 1
+    monkeypatch.setattr(start, "LINKS_FILE", tmp_path / "links.json")
+    monkeypatch.setattr(start, "view_is_healthy", lambda: True)
+    monkeypatch.setattr(start, "scan_links", lambda *args: (missed, []))
+    monkeypatch.setattr(start, "log", messages.append)
+
+    for _ in range(3):
+        assert start.check_links(app, str(tmp_path)) == 1
+    assert messages == ["1 links are not backed up"]
+    missed = 2
+    assert start.check_links(app, str(tmp_path)) == 2
+    missed = 0
+    assert start.check_links(app, str(tmp_path)) == 0
+    assert start.check_links(app, str(tmp_path)) == 0
+    assert messages == [
+        "1 links are not backed up",
+        "2 links are not backed up",
+        "All links are backed up now.",
+    ]
 
 
 def test_health_prints_the_links_value(tmp_path, monkeypatch, capsys):

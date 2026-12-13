@@ -47,6 +47,7 @@ class Row:
     last_copy: float | None = None
     unreachable: bool = False
     email_current: int = 0  # current setup step, when known and still needed
+    job_ids: frozenset[str] | None = None  # None when the inventory is unavailable
 
 
 # --- words ------------------------------------------------------------------------------------
@@ -150,7 +151,8 @@ def describe(
     up = handshake > 0 and now - handshake <= HANDSHAKE_MAX_AGE
     if not up or status is None:
         return unreachable(last_ok or (handshake or None), up)
-    jobs = [j for j in status.get("jobs") or [] if isinstance(j, dict)]
+    raw_jobs = status.get("jobs")
+    jobs = [j for j in raw_jobs if isinstance(j, dict)] if isinstance(raw_jobs, list) else []
     stops = sum(
         n for n in (j.get("open_safety_stops", 0) for j in jobs) if isinstance(n, int) and n > 0
     )
@@ -163,6 +165,12 @@ def describe(
     rows = [(_job_name(j), _one(j, now, extra, paused, running_id)) for j in shown]
 
     top = _summary(status.get("email"), email_done, stops, extra, running, paused, shown, rows)
+    if (
+        isinstance(raw_jobs, list)
+        and (raw_jobs or status.get("overall") != "not_started")
+        and all(isinstance(j, dict) and isinstance(j.get("id"), str) and j["id"] for j in raw_jobs)
+    ):
+        top.job_ids = frozenset(j["id"] for j in jobs)
     top.folders = [(name, row.text, row.level) for name, row in rows] if folder_jobs else []
     top.last_copy = max(
         (row.last_copy for _, row in rows if row.last_copy is not None), default=None
@@ -329,11 +337,15 @@ class Monitor:
         self.rows: dict[str, Row] = {}
         self.checked = 0.0
         self.silent: dict[str, float] = {}  # Keeper id -> seconds without an answer
+        self._last_contact: dict[str, float] = {}
+        self._quiet_since: dict[str, float] = {}
         self._last_ok: dict[str, float] = {}
         self._first_seen: dict[str, float] = {}
         self._email_done: set[str] = set()
         self._answered: dict[str, tuple[float, bool]] = {}  # Keeper id -> (time, backup running)
         self._logged: dict[str, float] = {}
+        self._said: dict[str, tuple[str, str]] = {}  # Keeper id -> (level, text) last logged
+        self._in_contact: dict[str, bool] = {}  # Keeper id -> private connection was up
         self._saved_at = 0.0
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -355,9 +367,15 @@ class Monitor:
             if isinstance(alive, int | float) and now - alive > RESTART_GAP_SECONDS
             else 0
         )
+        contact = data.get("contact")
+        if isinstance(contact, dict):
+            self._last_contact = {
+                key: value for key, value in contact.items() if isinstance(value, int | float)
+            }
         for key, value in (data.get("ok") or {}).items():
             if isinstance(key, str) and isinstance(value, int | float):
                 self._last_ok[key] = min(now, float(value) + gap)
+                self._last_contact.setdefault(key, value)
         self._email_done = {k for k in data.get("email_done") or [] if isinstance(k, str)}
 
     def _save_seen(self, now: float, ids: set[str], *, force: bool) -> None:
@@ -365,6 +383,7 @@ class Monitor:
             return
         data = {
             "alive": now,
+            "contact": {k: v for k, v in self._last_contact.items() if k in ids},
             "ok": {k: v for k, v in self._last_ok.items() if k in ids},
             "email_done": sorted(self._email_done & ids),
         }
@@ -381,6 +400,10 @@ class Monitor:
     def silent_keepers(self) -> dict[str, float]:
         with self._lock:
             return dict(self.silent)
+
+    def quiet_notices(self) -> dict[str, tuple[float, float]]:
+        with self._lock:
+            return {key: (since, self.silent[key]) for key, since in self._quiet_since.items()}
 
     def running_keepers(self) -> list[str]:
         """The names of Keepers whose latest answer (no older than 3 minutes) says a backup is
@@ -416,12 +439,14 @@ class Monitor:
             answers = dict(pool.map(one, keepers))
         rows = {}
         silent = {}
+        quiet_since = {}
         current_key = self.key_id()
         newly_done = False
         for k in keepers:
             status = answers.get(k.id)
             if status is not None:
                 self._last_ok[k.id] = now
+                self._last_contact[k.id] = now
                 self._answered[k.id] = (now, isinstance(status.get("running"), dict))
                 email = status.get("email")
                 if (
@@ -441,19 +466,50 @@ class Monitor:
             )
             if keyid.differs(k.key_id, current_key):
                 rows[k.id] = Row(keyid.DIFFERENT_KEYS.format(name=k.name), "", "bad")
-            since = max(self._last_ok.get(k.id, 0.0), parse_time(k.created) or 0.0)
+            self._log_changes(k, now, shakes.get(k.public_key, 0.0), rows[k.id], status is not None)
+            created = parse_time(k.created) or 0.0
+            since = max(self._last_ok.get(k.id, 0.0), created)
             if since <= 0:
                 since = self._first_seen.setdefault(k.id, now)
             if now - since > self.silent_seconds:
                 silent[k.id] = now - since
+                # The time used for the notice stays fixed when downtime shifts _last_ok.
+                quiet_since[k.id] = max(self._last_contact.setdefault(k.id, since), created)
                 if now - self._logged.get(k.id, 0.0) >= LOG_SILENT_SECONDS:
                     self._logged[k.id] = now
                     self.log(silent_text(k.name, now - since))
             else:
                 self._logged.pop(k.id, None)
+        gone = set(self._said) - {k.id for k in keepers}
+        for old in gone:
+            self._said.pop(old, None)
+            self._in_contact.pop(old, None)
         with self._lock:
             self.rows, self.checked, self.silent = rows, now, silent
+            self._quiet_since = quiet_since
         self._save_seen(now, {k.id for k in keepers}, force=newly_done)
+
+    def _log_changes(
+        self, k: store.Keeper, now: float, handshake: float, row: Row, answered: bool
+    ) -> None:
+        """Say in the log when a Keeper's private connection or its summary changes, and
+        nothing while it stays the same (this runs on every check)."""
+        up = handshake > 0 and now - handshake <= HANDSHAKE_MAX_AGE
+        before = self._in_contact.get(k.id)
+        self._in_contact[k.id] = up
+        if up and before is None:
+            self.log(f"Keeper {k.name}: connected through the private tunnel.")
+        elif up and before is False:
+            self.log(f"Keeper {k.name}: back in contact.")
+        elif not up and before:
+            self.log(f"Keeper {k.name}: has gone quiet; the private connection is down.")
+        if not answered and k.id not in self._said:
+            return  # no real answer from this Keeper yet: nothing worth saying
+        # "Last copy 3 hours ago" changes on its own, so it is not part of the comparison
+        summary = (row.level, row.text.split(" Last copy ")[0])
+        if self._said.get(k.id) != summary:
+            self._said[k.id] = summary
+            self.log(f"Keeper {k.name}: {summary[1]}")
 
     def run(self, stop: threading.Event, log: Callable[[str], None] = print) -> None:
         while not stop.is_set():

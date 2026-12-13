@@ -1,7 +1,9 @@
 # ruff: noqa: F811
 """Files, skip-list changes, recovery and account routes."""
 
+import json
 import re
+from dataclasses import replace
 from http.client import HTTPResponse
 from io import BytesIO
 from pathlib import Path
@@ -12,8 +14,123 @@ import pytest
 from test_web import PASSWORD, app, auth, clock, log_in, site  # noqa: F401 - fixtures
 from test_web_part2 import site2  # noqa: F401 - fixture
 
+from rbs.folderlist import job_id
 from rbs.sender import folders, skip, web, web_p6, web_status
 from rbs.sender import store as sender_store
+
+
+def hide_keys(page):
+    return re.findall(r'name="key" value="([0-9a-f]{16})"', page)
+
+
+@pytest.mark.parametrize("back", ["/", "/files"])
+def test_hiding_a_notice_is_saved_and_shared_until_its_details_change(local_page, back):
+    site = local_page
+    paths = ["photos/latest", "docs/latest"]
+    site.ctx.links = lambda: (len(paths), paths)
+    log_in(site)
+    _, page = site.go("GET", back)
+    (key,) = hide_keys(page)
+    form = {"token": site.token(back), "key": key, "back": back}
+    reply, _ = site.go("POST", "/notices/hide", form)
+    assert (reply.status, reply.getheader("Location")) == (303, back)
+
+    saved = site.ctx.directory / "web" / "hidden-notices.json"
+    assert json.loads(saved.read_text()) == {
+        key: {"hidden": site.ctx.now(), "label": "Links left out of backups"}
+    }
+    site.restart()
+
+    paths.reverse()
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "not being backed up" not in page
+        assert "1 notice is hidden." in page and "Show them again" in page
+
+    reply, _ = site.go("POST", "/notices/show-all", form)
+    assert (reply.status, reply.getheader("Location")) == (303, back)
+    assert hide_keys(site.go("GET", back)[1]) == [key]
+    assert site.go("POST", "/notices/hide", form)[0].status == 303
+
+    paths[0] = "docs/replacement"
+    _, page = site.go("GET", back)
+    assert "2 links in your files" in page and hide_keys(page) != [key]
+    assert "notice is hidden." not in page
+
+
+def test_notice_routes_require_a_post_and_token_and_check_the_return_page(local_page):
+    site = local_page
+    site.ctx.links = lambda: (1, ["photos/latest"])
+    log_in(site)
+    _, page = site.go("GET", "/")
+    (key,) = hide_keys(page)
+    token = site.token()
+    for path in ("/notices/hide", "/notices/show-all"):
+        assert site.go("GET", path)[0].status == 404
+        assert site.go("POST", path, {"key": key, "back": "/"})[0].status == 403
+        for back in ("//other.example", "/files?next=/", "/keepers"):
+            fields = {"token": token, "key": key, "back": back}
+            assert site.go("POST", path, fields)[0].status == 400
+    reply, _ = site.go("POST", "/notices/hide", {"token": token, "key": "0" * 16, "back": "/"})
+    assert reply.status == 303
+    assert hide_keys(site.go("GET", "/")[1]) == [key]
+    assert not (site.ctx.directory / "web" / "hidden-notices.json").exists()
+
+
+def test_setup_cards_and_one_shot_messages_have_no_hide_button(local_page):
+    site = local_page
+    site.ctx.env_password = "saved"
+    log_in(site)
+    _, page = site.go("GET", "/?done=kit")
+    assert "Save your recovery kit" in page and "Finish setting up your password" in page
+    assert web.DONE["kit"] in page
+    assert "Hide this notice" not in page
+
+
+def test_scan_warnings_have_hide_buttons_and_track_the_names(local_page):
+    site = local_page
+    scan = folders.Scan(files=1, hidden=[".settings"], file_names=["first"])
+    site.ctx.folders = lambda: (True, scan, folders.Record())
+    log_in(site)
+    _, page = site.go("GET", "/files")
+    loose, hidden = hide_keys(page)
+    for key in (loose, hidden):
+        form = {"token": site.token("/files"), "key": key, "back": "/files"}
+        assert site.go("POST", "/notices/hide", form)[0].status == 303
+    _, page = site.go("GET", "/")
+    assert "2 notices are hidden." in page
+    assert "1 file sits directly" not in page and ".settings" not in page
+    scan.file_names[:] = ["replacement"]
+    _, page = site.go("GET", "/")
+    assert "1 file sits directly" in page and "1 notice is hidden." in page
+
+
+def test_quiet_keeper_notice_tracks_when_the_keeper_went_quiet(local_page, monkeypatch):
+    site = local_page
+    keeper = sender_store.Keeper("abcdef", "North", "", "", "", "", "", "")
+    sender_store.save([keeper], site.ctx.directory)
+    quiet = {keeper.id: (site.ctx.now() - 3 * 86400, 3 * 86400)}
+    monkeypatch.setattr(site.ctx.monitor, "quiet_notices", lambda: quiet)
+    log_in(site)
+    (key,) = hide_keys(site.go("GET", "/")[1])
+    fields = {"token": site.token(), "key": key, "back": "/"}
+    assert site.go("POST", "/notices/hide", fields)[0].status == 303
+    since, seconds = quiet[keeper.id]
+    quiet[keeper.id] = (since, seconds + 86400)
+    assert hide_keys(site.go("GET", "/")[1]) == []
+    quiet[keeper.id] = (since + 86400, seconds)
+    (new_key,) = hide_keys(site.go("GET", "/")[1])
+    assert new_key != key
+
+
+def test_hidden_notice_store_keeps_the_200_newest_entries(local_page):
+    notices = local_page.ctx.hidden_notices
+    for number in range(201):
+        notices.hide(f"{number:016x}", "Notice", number)
+    local_page.restart()
+    entries = local_page.ctx.hidden_notices.entries
+    assert len(entries) == 200 and "0" * 16 not in entries
+    assert entries[f"{200:016x}"] == {"hidden": 200, "label": "Notice"}
 
 
 def test_new_pages_require_a_login(site):
@@ -22,10 +139,54 @@ def test_new_pages_require_a_login(site):
         assert response.status == 303 and response.getheader("Location") == "/"
 
 
+def test_removed_folder_notice_uses_each_keepers_job_inventory(local_page, monkeypatch):
+    site = local_page
+    setup_folder_lists(site, monkeypatch)
+    _, _, record = site.ctx.folders()
+    gone = record.gone[0]
+    keepers = [
+        sender_store.Keeper("aaaaaa", "Alice", "10.254.0.2", "", "", "", "", ""),
+        sender_store.Keeper("bbbbbb", "Bob", "10.254.0.3", "", "", "", "", ""),
+    ]
+    sender_store.save(keepers, site.ctx.directory)
+    now = site.ctx.now()
+    reported = {"jobs": [{"id": job_id(gone.enc), "enabled": False}]}
+    rows = {
+        "aaaaaa": web_status.describe(now, now, reported),
+        "bbbbbb": web_status.describe(now, 0, None),
+    }
+    monkeypatch.setattr(site.ctx.monitor, "snapshot", lambda: (rows, now))
+    log_in(site)
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "The old job is still on Alice." in page
+        assert "Remove this job" in page
+        assert "Could not check for the old job on Bob." in page
+
+    (key,) = hide_keys(page)
+    fields = {"token": site.token(), "key": key, "back": "/files"}
+    assert site.go("POST", "/notices/hide", fields)[0].status == 303
+    assert "old photos was renamed" not in site.go("GET", "/")[1]
+
+    replacement = {"jobs": [{"id": job_id(record.folders[0].enc)}]}
+    rows["aaaaaa"] = web_status.describe(now, now, replacement)
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "Remove this job" not in page
+        assert "Could not check for the old job on Bob." in page
+
+    rows["bbbbbb"] = web_status.describe(now, now, {"jobs": []})
+    for path in ("/", "/files"):
+        _, page = site.go("GET", path)
+        assert "old photos was renamed" not in page
+    assert folders.load_record(site.ctx.directory).gone == [gone]
+
+
 def test_files_shows_folder_state_and_scan_warnings(site, monkeypatch):
     folder = folders.Folder("Photos <2026>", "encrypted")
     scan = folders.Scan(files=2, hidden=[".settings"])
     site.ctx.folders = lambda: (True, scan, folders.Record([folder]))
+    site.ctx.links = lambda: (3, ["mail/sieve/current <script>.sieve", "mail/other.sieve"])
     now = site.ctx.now()
     row = web_status.Row(
         "Backing up normally.",
@@ -42,6 +203,8 @@ def test_files_shows_folder_state_and_scan_warnings(site, monkeypatch):
     assert "Sam &lt;b&gt;: Last copy failed. Last successful copy 1 hour ago." in page
     assert "2 files sit directly in /data" in page and ".settings" in page
     assert "3 links in your files" in page and 'href="/skip"' in page
+    assert "<p>mail</p>" in page and "<code>sieve/current &lt;script&gt;.sieve</code>" in page
+    assert "Some link names could not be read." in page
 
 
 def test_folder_copy_time_is_available_even_when_a_copy_fails():
@@ -198,10 +361,14 @@ def local_page(app, auth, clock, monkeypatch):
         reload=lambda: True,
         now=clock,
     )
-    handler_class = web.make_server(ctx).handler
 
     class Page:
         cookie = ""
+        handler_class = web.make_server(ctx).handler
+
+        def restart(self):
+            self.ctx = replace(self.ctx)
+            self.handler_class = web.make_server(self.ctx).handler
 
         def go(self, method, path, form=None, headers=None):
             data = urlencode(form or {})
@@ -214,7 +381,7 @@ def local_page(app, auth, clock, monkeypatch):
                     }
                 )
             header_lines = "".join(f"{key}: {value}\r\n" for key, value in head.items())
-            handler = object.__new__(handler_class)
+            handler = object.__new__(self.handler_class)
             handler.rfile = BytesIO(
                 f"{method} {path} HTTP/1.1\r\n{header_lines}\r\n{data}".encode()
             )
@@ -360,6 +527,12 @@ def test_orphan_move_merges_and_delete_requires_confirmation(local_page, monkeyp
     assert "2 lines. Not used while the folder is missing." in page
     assert "Move its skip list to photos" in page and f"{move}?to={target}" in page
     assert move in page and delete in page
+    (key,) = hide_keys(page)
+    fields = {"token": token, "key": key, "back": "/files"}
+    assert site.go("POST", "/notices/hide", fields)[0].status == 303
+    _, page = site.go("GET", "/files")
+    assert "The skip list for old photos can be moved." not in page
+    assert "Lists for folders that are gone" in page
     assert "Use for photos" in site.go("GET", move)[1]
     assert site.go("GET", f"{move}?to=photos")[0].status == 404
     assert site.go("POST", move, {"to": target})[0].status == 403
@@ -419,16 +592,25 @@ def test_address_change_messages_on_home_and_keeper(local_page, monkeypatch, clo
     assert '<details class="ui-disclosure"><summary>Keeper was off?</summary>' in keeper()
     assert f"Add SENDER_ADDRESS={current}" in keeper()
 
+    (key,) = hide_keys(home())
+    fields = {"token": site.token(), "key": key, "back": "/"}
+    assert site.go("POST", "/notices/hide", fields)[0].status == 303
+    assert "don&#x27;t have your new address yet" not in home()
+    assert "1 notice is hidden." in home()
+
     address.reply(keepers[0].id, current)
     assert "Bob doesn&#x27;t have your new address yet." in home()
     assert "Has the new address." in keeper()
     address.reply(keepers[1].id, current)
+    clock.t += 3600
     assert "Every Keeper has your new address. You can now change your router or port." in home()
 
+    site.restart()
     site.ctx.sender_address = folders.SenderAddress(directory, current, now=clock)
-    confirmed = clock()
-    site.ctx.now = lambda: confirmed + 7 * 86400 - 1
+    first_shown = clock()
+    site.ctx.now = lambda: first_shown + 86400 - 1
     assert "Every Keeper has your new address." in home()
-    site.ctx.now = lambda: confirmed + 7 * 86400
+    site.ctx.now = lambda: first_shown + 86400
     assert "Every Keeper has your new address." not in home()
+    site.ctx.now = lambda: first_shown + 7 * 86400
     assert "Keeper was off?" not in keeper()

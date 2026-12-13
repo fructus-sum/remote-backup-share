@@ -54,6 +54,12 @@ def test_nft_only_sender_on_the_tunnel(state):
     assert 'oifname != "wg0" accept' in text
 
 
+SCREEN_CMD = (
+    "dtach -A /run/rbs-screen/screen.sock -E -z -r ctrl_l "
+    "sudo -n /usr/local/bin/backupctl tui --remote"
+)
+
+
 def test_ssh_files(state):
     cfg = render.render_sshd_config(state)
     assert "ListenAddress 10.254.0.2" in cfg
@@ -67,12 +73,11 @@ def test_ssh_files(state):
     ):
         assert line in cfg.splitlines()
     assert render.render_authorized_keys(state) == (
-        'command="sudo -n /usr/local/bin/backupctl tui --remote",restrict,pty '
-        f"{state.remote_screen_key}\n"
+        f'command="{SCREEN_CMD}",restrict,pty {state.remote_screen_key}\n'
     )
     commands_key = "ssh-ed25519 AAAA"
     assert render.render_authorized_keys(state, commands_key).encode() == (
-        b'command="sudo -n /usr/local/bin/backupctl tui --remote",restrict,pty '
+        f'command="{SCREEN_CMD}",restrict,pty '.encode()
         + state.remote_screen_key.encode()
         + b'\ncommand="sudo -n /usr/local/bin/backupctl remote-command",restrict ssh-ed25519 AAAA\n'
     )
@@ -126,10 +131,21 @@ def test_bad_speed(value):
 
 
 def test_speed_commands_and_burst():
-    clear, qdisc, police = render.speed_limit_commands(20)
-    assert clear == ["tc", "qdisc", "del", "dev", "wg0", "ingress"]
-    assert qdisc[-1] == "ingress" and "wg0" in qdisc
-    assert police[-6:] == ["police", "rate", "20mbit", "burst", "625000", "drop"]
-    assert "matchall" in police
-    assert render.speed_limit_commands(1)[2][-2] == "32768"
-    assert render.speed_limit_commands(None) == [clear]
+    clears, attempts = render.speed_limit_commands(20)
+    assert clears == [["tc", "qdisc", "del", "dev", "wg0", "ingress"]]
+    (qdisc, matchall), (qdisc2, bpf) = attempts
+    assert qdisc == qdisc2 and qdisc[-1] == "ingress" and "wg0" in qdisc
+    assert matchall[-6:] == ["police", "rate", "20mbit", "burst", "625000", "drop"]
+    assert "matchall" in matchall
+    assert bpf[-6:] == matchall[-6:]
+    assert bpf[-10:-7] == ["bpf", "bytecode", "1,6 0 0 4294967295,"]
+    assert render.speed_limit_commands(1)[1][0][1][-2] == "32768"
+    assert render.speed_limit_commands(None) == (clears, [])
+
+
+def test_the_remote_screen_runs_inside_dtach_with_the_same_narrow_sudo_rule():
+    command = render.forced_command()
+    assert command.startswith("dtach -A /run/rbs-screen/screen.sock -E -z -r ctrl_l ")
+    assert command.endswith(" sudo -n /usr/local/bin/backupctl tui --remote")
+    assert "tui --remote\n" in render.render_sudoers()
+    assert "dtach" not in render.render_sudoers()

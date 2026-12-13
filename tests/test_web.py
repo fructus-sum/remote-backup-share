@@ -396,7 +396,8 @@ def site(app, clock, auth, monkeypatch):
     ctx = web.Context(
         directory=app, net=NET, auth=auth, monitor=web_status.Monitor(app, now=clock),
         endpoint=lambda: store.parse_endpoint("home.example.org:51820"),
-        reload=lambda: reloads.append(1) or True, links=lambda: 3, env_password="saved", now=clock,
+        reload=lambda: reloads.append(1) or True, links=lambda: (3, []),
+        env_password="saved", now=clock,
     )  # fmt: skip
     server = web.make_server(ctx, "127.0.0.1", 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()

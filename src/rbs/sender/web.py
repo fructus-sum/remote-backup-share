@@ -41,6 +41,7 @@ from rbs.sender import (
     web_commands,
     web_guide,
     web_kit,
+    web_notices,
     web_p3,
     web_p4,
     web_p5,
@@ -159,6 +160,8 @@ def folders_section(
     *,
     rows: tuple[tuple[str, web_status.Row], ...] = (),
     messages: list[str] | None = None,
+    notices=None,
+    keeper_ids=None,
 ) -> str:
     """Which folders in /data are backed up, and what is not, in plain words."""
     if not ready:
@@ -177,39 +180,16 @@ def folders_section(
             "<p>Nothing to back up yet. Put your files in a folder inside /data, "
             "one folder for each thing you want kept on its own.</p>"
         )
-    if scan.files:
-        many = scan.files != 1
-        notice = (
-            f'<div class="notice">{scan.files} file{"s" if many else ""} sit'
-            f"{'' if many else 's'} directly in /data and {'are' if many else 'is'} not "
-            "backed up. Put them in a folder.</div>"
-        )
-        if messages is None:
-            body += notice
-        else:
-            messages.append(notice)
-    for label, found in (("hidden", scan.hidden), ("name too long", scan.too_long)):
-        if found:
-            body += (
-                f'<p class="small">Not backed up ({label}): '
-                + ", ".join(esc(n) for n in found)
-                + "</p>"
-            )
-    for g in record.gone:
-        old = esc(g.name)
-        if g.renamed_to:
-            what = f"&#39;{old}&#39; was renamed to &#39;{esc(g.renamed_to)}&#39; (or is gone)."
-        else:
-            what = f"&#39;{old}&#39; is no longer in /data."
-        notice = (
-            f'<div class="notice">{what} Its backups stay on each Keeper. To stop the warnings, '
-            "remove the old job on each Keeper's remote screen: More, Settings, "
-            f"{old}, Remove this job.</div>"
-        )
-        if messages is None:
-            body += notice
-        else:
-            messages.append(notice)
+    notices = notices or web_notices.Page("", "/")
+    warnings = web_p6.scan_notices(scan, notices)
+    warnings.extend(
+        web_p6.gone_notice(gone, rows, notices=notices, keeper_ids=keeper_ids)
+        for gone in record.gone
+    )
+    if messages is None:
+        body += "".join(warnings)
+    else:
+        messages.extend(warnings)
     return web_ui.section("Your folders", web_ui.HTML(body))
 
 
@@ -234,7 +214,12 @@ def home_page(
     address_status: dict[str, bool] | None = None,
     folder_problem: str | None = None,
     url: str = "/",
+    notices=None,
+    link_paths=(),
+    quiet_keepers=None,
+    address_endpoint="",
 ) -> str:
+    notices = notices or web_notices.Page(csrf, "/")
     pairing_ids = {w.keeper_id for w in waiting if w.keeper_id}
     checking = web_status.Row("Checking this Keeper...", level="wait")
     shown = [(k, rows.get(k.id, checking)) for k in keepers if k.id not in pairing_ids]
@@ -323,29 +308,58 @@ def home_page(
         messages.append(web_ui.message("success", DONE[done]))
     if links > 0:
         messages.append(
-            web_ui.message(
+            notices.message(
                 "attention",
                 f"{links} link{'s' if links != 1 else ''} in your files "
                 f"{'are' if links != 1 else 'is'} not being backed up, because a Keeper cannot "
                 "copy links the way they are.",
+                "links",
+                [links, sorted(link_paths)],
+                "Links left out of backups",
+                action=("Show links", "/files#unbacked-links"),
             )
         )
-    messages.extend(web_ui.message("problem", text) for text in silent or [])
+    messages.extend(
+        notices.message("problem", text, "silent", text, "Keeper gone quiet")
+        for text in silent or []
+    )
+    for keeper in keepers:
+        if quiet_keepers and keeper.id in quiet_keepers:
+            since, seconds = quiet_keepers[keeper.id]
+            messages.append(
+                notices.message(
+                    "problem",
+                    web_status.silent_text(keeper.name, seconds),
+                    "silent",
+                    [keeper.id, since],
+                    "Keeper gone quiet",
+                )
+            )
     folder_messages: list[str] = []
     folder_html = (
         folders_section(
             *folder_snapshot,
             rows=tuple((k.name, row) for k, row in shown),
             messages=folder_messages,
+            notices=notices,
+            keeper_ids=[k.id for k, _ in shown],
         )
         if folder_snapshot
         else ""
     )
     messages.extend(map(web_ui.HTML, folder_messages))
     if folder_problem:
-        messages.append(web_ui.message("problem", folder_problem))
+        messages.append(
+            notices.message(
+                "problem", folder_problem, "folder-problem", folder_problem, "Folder lists"
+            )
+        )
     if address_status:
         missing = [k.name for k in keepers if not address_status[k.id]]
+        details = [
+            address_endpoint,
+            sorted(k for k, confirmed in address_status.items() if not confirmed),
+        ]
         if missing:
             names = (
                 " and ".join(missing)
@@ -354,20 +368,28 @@ def home_page(
             )
             verb, pronoun = ("doesn't", "it does") if len(missing) == 1 else ("don't", "they do")
             messages.append(
-                web_ui.message(
+                notices.message(
                     "attention",
                     f"{names} {verb} have your new address yet. "
                     f"Keep the old one working until {pronoun}.",
+                    "address",
+                    details,
+                    "New address",
                     action=("See Keepers", "/keepers"),
                 )
             )
         else:
             messages.append(
-                web_ui.message(
+                notices.message(
                     "success",
                     "Every Keeper has your new address. You can now change your router or port.",
+                    "address",
+                    details,
+                    "New address received",
+                    finished=True,
                 )
             )
+    messages.append(notices.summary())
     keeper_rows = [web_p3.keeper_card(k, row, home=True) for k, row in shown]
     keeper_rows.extend(web_p3.waiting_card(w, csrf) for w in waiting)
     if not keeper_rows:
@@ -411,7 +433,7 @@ class Context:
     monitor: web_status.Monitor
     endpoint: Callable[[], str]  # the Sender's public name and port; raises StateError if unset
     reload: Callable[[], bool]
-    links: Callable[[], int] = lambda: 0
+    links: Callable[[], tuple[int, list[str]]] = lambda: (0, [])
     folders: Callable[[], tuple] | None = None  # (ready, last scan, record) from sender/folders.py
     env_password: str = "none"  # what start-up did with SENDER_PASSWORD (see apply_env_password)
     now: Callable[[], float] = time.time
@@ -437,6 +459,7 @@ class Context:
     checks: dict[str, list[float]] = field(default_factory=dict)  # kit checks per session
     checks_lock: threading.Lock = field(default_factory=threading.Lock)
     command_runner: commands.Runner = field(init=False)
+    hidden_notices: web_notices.Store = field(init=False)
 
     def check_allowed(self, session: str) -> bool:
         """At most CHECKS_PER_WINDOW kit checks per session in CHECKS_WINDOW seconds."""
@@ -454,6 +477,7 @@ class Context:
 
     def __post_init__(self) -> None:
         self.command_runner = commands.Runner(self.directory)
+        self.hidden_notices = web_notices.Store(self.directory)
         if self.assets is None:
             self.assets = web_screen.load_assets(
                 Path(os.environ.get("RBS_XTERM_DIR", str(web_screen.XTERM_DIR)))
@@ -672,11 +696,13 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if result.kind == "ok":
                 return self._send(303, "", cookie=self._cookie(result.token), location="/")
             if result.kind == "locked":
+                pairing.log(f"Sign-in refused from {self.client_address[0]}: too many wrong tries.")
                 return self._send(
                     429, login_page(lock_message(result.until), ctx.problems(), can_try=False)
                 )
             if result.kind == "no_password":
                 return self._login_page(status=200)
+            pairing.log(f"Sign-in failed from {self.client_address[0]}: wrong password.")
             self._send(401, login_page("That password is not right.", ctx.problems()))
 
         def _keeper(self, keeper_id: str) -> store.Keeper | None:
@@ -708,20 +734,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return self._send(200, web_p4.rebuild_page(csrf, self.nonce))
                 if path not in ("/password", "/account") and not path.startswith("/static/"):
                     return self._send(303, "", location="/")
-            if path == "/":
-                done = parse_qs(query).get("done", [""])[0]
-                rows, checked = ctx.monitor.snapshot()
-                keepers = store.load(ctx.directory)
-                page = home_page(
-                    keepers, pending(ctx.directory), rows, checked, csrf,
-                    done, ctx.links(), kit_saved=bool(web_kit.saved_date(ctx.directory)),
-                    password_saved=ctx.env_password in ("saved", "unchanged"), silent=ctx.silent(),
-                    folder_snapshot=ctx.folders() if ctx.folders else None,
-                    address_status=self._address_status(keepers),
-                    folder_problem=skip.folder_problem(ctx.directory),
-                    url=f"/?{query}" if query else "/",
-                )  # fmt: skip
-                return self._send(200, page)
+            if path in web_notices.BACKS:
+                notices = ctx.hidden_notices.page(csrf, path, ctx.now())
+                return self._send(200, self._notice_page(path, query, notices))
             match = re.fullmatch(r"/static/([a-z.-]{1,30})", path)
             if match:
                 return self._static(match[1])
@@ -748,27 +763,6 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._send(200, web_p6.kit_ask_page(csrf, view=view))
             if path == "/kit/check":
                 return self._send(200, web_p6.kit_check_page(csrf, self.nonce))
-            if path == "/files":
-                scan = ctx.folders() if ctx.folders else (False, None, None)
-                try:
-                    lists = skip.load_folders(ctx.directory)
-                    orphans = skip.orphan_lists(ctx.directory)
-                    problem = None
-                except st.StateError as exc:
-                    lists, orphans, problem = {}, {}, str(exc)
-                return self._send(
-                    200,
-                    web_p6.files_page(
-                        csrf,
-                        scan,
-                        store.load(ctx.directory),
-                        ctx.monitor.snapshot(),
-                        ctx.links(),
-                        lists,
-                        orphans,
-                        problem,
-                    ),
-                )
             if path == "/skip":
                 done = parse_qs(query).get("done", [""])[0]
                 return self._send(200, web_p6.skip_page(skip.load(ctx.directory), csrf, done=done))
@@ -820,6 +814,70 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return self._send(404, error_page("That Keeper is not here any more.", csrf))
                 return self._send(200, web_p3.remove_page(keeper, csrf))
             self._send(404, error_page("There is nothing here.", csrf))
+
+        def _notice_page(self, path, query, notices):
+            keepers = store.load(ctx.directory)
+            snapshot = ctx.monitor.snapshot()
+            links = ctx.links()
+            scan = ctx.folders() if ctx.folders else None
+            if path == "/":
+                address = ctx.sender_address
+                return home_page(
+                    keepers,
+                    pending(ctx.directory),
+                    *snapshot,
+                    notices.csrf,
+                    parse_qs(query).get("done", [""])[0],
+                    links[0],
+                    kit_saved=bool(web_kit.saved_date(ctx.directory)),
+                    password_saved=ctx.env_password in ("saved", "unchanged"),
+                    quiet_keepers=ctx.monitor.quiet_notices(),
+                    folder_snapshot=scan,
+                    address_status=address.change_status(
+                        keepers, notices.now, include_finished=True
+                    )
+                    if address
+                    else {},
+                    folder_problem=skip.folder_problem(ctx.directory),
+                    url=f"/?{query}" if query else "/",
+                    notices=notices,
+                    link_paths=links[1],
+                    address_endpoint=address.endpoint if address else "",
+                )
+            try:
+                lists = skip.load_folders(ctx.directory)
+                orphans = skip.orphan_lists(ctx.directory)
+                problem = None
+            except st.StateError as exc:
+                lists, orphans, problem = {}, {}, str(exc)
+            return web_p6.files_page(
+                notices.csrf,
+                scan or (False, None, None),
+                keepers,
+                snapshot,
+                links,
+                lists,
+                orphans,
+                problem,
+                notices=notices,
+            )
+
+        def _notice_post(self, path, form, csrf):
+            back = form.get("back", "/" if path == "/notices/show-all" else "")
+            if back not in web_notices.BACKS:
+                return self._send(400, error_page("That page is not available.", csrf))
+            try:
+                if path == "/notices/show-all":
+                    ctx.hidden_notices.show_all()
+                else:
+                    key = form.get("key", "")
+                    notices = ctx.hidden_notices.page(csrf, back, ctx.now(), checking=True)
+                    self._notice_page(back, "", notices)
+                    if key in notices.visible:
+                        ctx.hidden_notices.hide(key, notices.visible[key], notices.now)
+            except OSError:
+                return self._send(500, error_page("The Sender could not save that change.", csrf))
+            return self._send(303, "", location=back)
 
         def _read_stops(self, keeper: store.Keeper) -> list[web_stops.Stop] | None:
             try:
@@ -1043,6 +1101,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
                 return self._send(429, page)
             if result.kind != "ok":
+                pairing.log(f"Recovery kit: wrong password typed from {self.client_address[0]}.")
                 page = web_p6.kit_ask_page(
                     csrf, "That password is not right.", view=view, field_error=True
                 )
@@ -1085,7 +1144,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 page = web_p6.account_page(csrf, lock_message(result.until), can_try=False)
                 return self._send(429, page)
             if result.kind != "ok":
+                pairing.log(
+                    f"Password change refused from {self.client_address[0]}: "
+                    "the current password was wrong."
+                )
                 return refuse("The current password is not right.", 401, "c")
+            pairing.log("The web page password was changed.")
             self._send(
                 200,
                 login_page(PASSWORD_CHANGED, ctx.problems()),
@@ -1153,6 +1217,10 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 else:
                     page = web_p4.rebuild_page(csrf, self.nonce, text=text, error=str(exc))
                 return self._send(400, page)
+            pairing.log(
+                "Encryption keys chosen on the web page: "
+                + ("made new ones." if path == "/setup/fresh" else "restored from a recovery kit.")
+            )
             self._send(303, "", location="/?done=rebuilt" if path == "/setup/rebuild" else "/kit")
 
         def _address_status(self, keepers):
@@ -1244,6 +1312,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     elif error == "A line in a folder's list cannot start with !.":
                         error = "Lines can't start with !"
                 else:
+                    what = {"move": "moved", "delete": "deleted"}.get(action, "changed")
+                    pairing.log(f"A list of files to skip for a folder was {what}.")
                     ctx.skip_changed()
                     source = "files" if action else ident
                     return self._send(303, "", location=f"/working?from={source}")
@@ -1289,6 +1359,10 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                         skip.load(ctx.directory), csrf, error=error, text=None if defaults else text
                     ),
                 )
+            pairing.log(
+                "The list of files to skip was "
+                + ("set back to the standard list." if defaults else "changed.")
+            )
             ctx.skip_changed()
             self._send(303, "", location="/working?done=defaults" if defaults else "/working")
 
@@ -1297,6 +1371,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._setup(path, form, csrf)
             if ctx.waiting() and path not in ("/password", "/logout"):
                 return self._send(303, "", location="/")
+            if path in ("/notices/hide", "/notices/show-all"):
+                return self._notice_post(path, form, csrf)
             command = COMMAND_ROUTE.fullmatch(path)
             if command:
                 return self._keeper_command(command[1], command[2], form, csrf)
@@ -1330,6 +1406,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     )
                 except st.StateError as exc:
                     return self._send(400, web_p3.add_page(csrf, name, str(exc)))
+                pairing.log(f"Pairing '{entry.name}': made a pairing code on the web page.")
                 ctx.monitor.trigger()
                 return self._send(
                     200, web_p3.code_page(entry.name, text, entry.expires, csrf, self.nonce)
@@ -1338,12 +1415,16 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if match:
                 if all(k.id != match[1] for k in store.load(ctx.directory)):
                     raise st.StateError("That Keeper is not here any more.")
-                pairing.remove_and_apply(ctx.directory, match[1], ctx.reload)
+                gone, _ = pairing.remove_and_apply(ctx.directory, match[1], ctx.reload)
+                pairing.log(f"Keeper {gone.name} was removed on the web page.")
                 ctx.monitor.trigger()
                 return self._send(303, "", location="/keepers?done=removed")
             match = re.fullmatch(r"/cancel/([0-9a-f]{8})", path)
             if match:
-                pairing.cancel_and_apply(ctx.directory, match[1], ctx.reload)
+                found = pairing.cancel_and_apply(ctx.directory, match[1], ctx.reload)
+                pairing.log(
+                    f"Pairing '{found.name}': the pairing code was cancelled on the web page."
+                )
                 ctx.monitor.trigger()
                 target = "/keepers" if form.get("return") == "keepers" else "/"
                 return self._send(303, "", location=f"{target}?done=cancelled")

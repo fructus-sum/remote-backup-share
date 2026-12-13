@@ -3,7 +3,7 @@
 from html import escape
 
 from rbs.folderlist import job_id
-from rbs.sender import skip, web_auth, web_guide, web_kit, web_status
+from rbs.sender import skip, web_auth, web_guide, web_kit, web_notices, web_status
 from rbs.sender import web_ui as ui
 
 SKIP_NOTICE = (
@@ -74,9 +74,95 @@ def folder_rows(names, keeper_rows, checked=None, *, ids=None, lists=None):
     return result
 
 
-def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem):
+def scan_notices(scan, notices):
+    messages = []
+    if scan.files:
+        loose = (
+            "1 file sits directly in /data and is not backed up. Put it in a folder."
+            if scan.files == 1
+            else f"{scan.files} files sit directly in /data and are not backed up. "
+            "Put them in a folder."
+        )
+        messages.append(
+            notices.message(
+                "attention", loose, "loose", [scan.files, sorted(scan.file_names)], "Loose files"
+            )
+        )
+    for kind, label, found in (
+        ("hidden", "Folders with hidden names", scan.hidden),
+        ("long", "Folder names that are too long", scan.too_long),
+    ):
+        if found:
+            messages.append(
+                notices.message(
+                    "attention",
+                    f"{label} are left out of backups. {', '.join(found)}",
+                    kind,
+                    sorted(found),
+                    label,
+                )
+            )
+    return messages
+
+
+def gone_notice(gone, keeper_rows, *, action=None, notices=None, keeper_ids=None):
+    ident = job_id(gone.enc)
+    present, unknown = [], []
+    present_ids, unknown_ids = set(), set()
+    for index, (name, row) in enumerate(keeper_rows):
+        keeper_id = keeper_ids[index] if keeper_ids is not None else name
+        if row is None or row.job_ids is None:
+            unknown.append(name)
+            unknown_ids.add(keeper_id)
+        elif ident in row.job_ids:
+            present.append(name)
+            present_ids.add(keeper_id)
+    details_key = [
+        gone.enc,
+        gone.renamed_to,
+        sorted(present_ids),
+        sorted(unknown_ids),
+    ]
+    notices = notices or web_notices.Page("", "/files")
+    if not present and not unknown:
+        if action:
+            return notices.message(
+                "info",
+                f"The skip list for {gone.name} can be moved.",
+                "move-list",
+                details_key,
+                "Skip list can be moved",
+                action=action,
+            )
+        return ""
+    change = (
+        f"{gone.name} was renamed to {gone.renamed_to} (or is gone)."
+        if gone.renamed_to
+        else f"{gone.name} is no longer in /data."
+    )
+    details = [change]
+    if present:
+        details.append(
+            f"The old job is still on {', '.join(present)}. Open the remote screen there and "
+            f"choose More, Settings, {gone.name}, then Remove this job. Existing backups stay."
+        )
+    if unknown:
+        details.append(f"Could not check for the old job on {', '.join(unknown)}.")
+    return notices.message(
+        "attention",
+        " ".join(details),
+        "gone",
+        details_key,
+        "Folder removed or renamed",
+        action=action,
+    )
+
+
+def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem, *, notices=None):
+    notices = notices or web_notices.Page(csrf, "/files")
     rows, checked = snapshot
     ready, scan, record = folders
+    inventory = [(keeper.name, rows.get(keeper.id)) for keeper in keepers]
     names = (
         [folder.name for folder in record.folders]
         if ready
@@ -85,7 +171,7 @@ def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem)
     ids = {f.name: job_id(f.enc) for f in record.folders} if ready else {}
     body = folder_rows(
         names,
-        ((keeper.name, rows[keeper.id]) for keeper in keepers if keeper.id in rows),
+        ((name, row) for name, row in inventory if row is not None),
         checked,
         ids=ids,
         lists=lists,
@@ -105,45 +191,55 @@ def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem)
             )
         )
     if ready:
-        if scan.files:
-            loose = (
-                "1 file sits directly in /data and is not backed up. Put it in a folder."
-                if scan.files == 1
-                else f"{scan.files} files sit directly in /data and are not backed up. "
-                "Put them in a folder."
-            )
-            body.append(ui.message("attention", loose))
-        for label, found in (
-            ("Hidden folders", scan.hidden),
-            ("Folder names that are too long", scan.too_long),
-        ):
-            if found:
-                body.append(paragraph(f"{label} are left out of backups. {', '.join(found)}"))
+        body.extend(scan_notices(scan, notices))
         for gone in record.gone:
             ident = job_id(gone.enc)
             target = ids.get(gone.renamed_to)
-            change = (
-                f"{gone.name} was renamed to {gone.renamed_to} (or is gone)."
-                if gone.renamed_to
-                else f"{gone.name} is no longer in /data."
-            )
-            body.append(
-                ui.message(
-                    "attention",
-                    f"{change} Its backups stay on each Keeper. To stop the warnings, open "
-                    f"each Keeper’s remote screen and choose More, Settings, {gone.name}, "
-                    "then Remove this job.",
-                    action=(
-                        f"Move its skip list to {gone.renamed_to}",
-                        f"/files/skip/{ident}/move?to={target}",
-                    )
-                    if ident in orphans and target and skip.folder_name_supported(gone.renamed_to)
-                    else None,
+            notice = gone_notice(
+                gone,
+                inventory,
+                notices=notices,
+                keeper_ids=[k.id for k in keepers],
+                action=(
+                    f"Move its skip list to {gone.renamed_to}",
+                    f"/files/skip/{ident}/move?to={target}",
                 )
+                if ident in orphans and target and skip.folder_name_supported(gone.renamed_to)
+                else None,
             )
-    if links:
-        noun = "1 link in your files is" if links == 1 else f"{links} links in your files are"
-        body.append(ui.message("attention", f"{noun} not being backed up."))
+            if notice:
+                body.append(notice)
+    link_count, link_paths = links
+    if link_count:
+        noun = (
+            "1 link in your files is"
+            if link_count == 1
+            else f"{link_count} links in your files are"
+        )
+        link_details = []
+        by_folder = {}
+        for path in link_paths:
+            folder, sep, relative = path.partition("/")
+            if sep:
+                by_folder.setdefault(folder, []).append(relative)
+        for folder, paths in by_folder.items():
+            items = "".join(f"<li><code>{escape(path)}</code></li>" for path in paths)
+            link_details.extend((paragraph(folder), ui.HTML(f"<ul>{items}</ul>")))
+        if sum(map(len, by_folder.values())) < link_count:
+            link_details.append(paragraph("Some link names could not be read."))
+        notice = notices.message(
+            "attention",
+            f"{noun} not being backed up.",
+            "links",
+            [link_count, sorted(link_paths)],
+            "Links left out of backups",
+        )
+        if notice:
+            details = ui.disclosure("Show links", link_details, open=True)
+            body.append(ui.HTML(f'<div id="unbacked-links">{notice}{details}</div>'))
+    if problem:
+        body.append(notices.message("problem", problem, "folder-problem", problem, "Folder lists"))
+    body.append(notices.summary())
     gone_rows = [
         ui.row(
             name,
@@ -168,7 +264,6 @@ def files_page(csrf, folders, keepers, snapshot, links, lists, orphans, problem)
             ui.section("Lists for folders that are gone", gone_rows) if gone_rows else (),
             ui.button("Files to skip for all folders", "/skip"),
         ),
-        messages=ui.message("problem", problem) if problem else (),
         nav="Your files",
         csrf=csrf,
         back=("Home", "/"),

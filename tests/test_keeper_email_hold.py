@@ -1,9 +1,35 @@
+import re
 import sys
 from types import SimpleNamespace
 
 import pytest
 
+from rbs import state as st
 from rbs.keeper import start, watch
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_email_hold_captures_freeze_output(monkeypatch, capsys, returncode):
+    def run(cmd, *, capture_output, text, check):
+        assert cmd == ["backupctl", "freeze", "--reason", start.EMAIL_FREEZE_REASON]
+        assert capture_output and text and not check
+        return SimpleNamespace(
+            returncode=returncode,
+            stdout="To start backups again: sudo backupctl resume --all\n",
+            stderr="Freeze failed\nMore details\n" if returncode else "",
+        )
+
+    monkeypatch.setattr(start.proc.subprocess, "run", run)
+    if returncode:
+        with pytest.raises(st.StateError, match=r"A start-up step failed \(backupctl, exit 1\)\."):
+            start.hold_until_email_confirmed(lambda: False, lambda: False)
+        expected = "keeper: Backups could not be put on hold: Freeze failed\n"
+    else:
+        assert start.hold_until_email_confirmed(lambda: False, lambda: False)
+        expected = f"keeper: Backups are on hold: {start.EMAIL_FREEZE_REASON}.\n"
+    captured = capsys.readouterr()
+    assert re.sub(r"(?m)^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", captured.out) == expected
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize(
@@ -65,9 +91,10 @@ def test_watch_lifts_only_its_global_email_hold(
             "wait",
         ]
         assert "global" not in freezes
-        assert capsys.readouterr().out.splitlines() == [
-            "keeper: Email confirmed. The backup hold was lifted and a backup cycle started."
-        ]
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == 1 and lines[0].endswith(
+            " keeper: Email confirmed. The backup hold was lifted and a backup cycle started."
+        )
     else:
         assert calls == (["check email"] * 2 if global_reason == start.EMAIL_FREEZE_REASON else [])
         assert capsys.readouterr().out == ""

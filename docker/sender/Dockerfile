@@ -5,7 +5,7 @@
 # before this pin is ever changed. The "src-deps" tarball carries its Go dependencies, so the
 # build needs no network after the download. It runs on the build machine and cross-compiles
 # (static, no OpenSSL), so both architectures use the same path.
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS gocryptfs
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 AS gocryptfs
 ARG GOCRYPTFS_VERSION=2.7.0
 ARG GOCRYPTFS_SHA256=52a271a12bcab3b2e51c0e7baa53a2beeebc9f811d8b28d6b23662a2b70e5680
 ARG TARGETARCH
@@ -21,7 +21,7 @@ RUN set -eu; \
     go build -tags without_openssl "-ldflags=$LDF" -o /out/gocryptfs . ; \
     (cd gocryptfs-xray && go build -tags without_openssl "-ldflags=$LDF" -o /out/gocryptfs-xray .)
 
-FROM python:3.13.9-slim-trixie
+FROM python:3.13.18-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
       org.opencontainers.image.licenses="GPL-3.0-or-later" \
       org.opencontainers.image.description="Remote Backup Share Sender: encrypted, read-only share of your files for friends' Keepers"
@@ -32,6 +32,7 @@ COPY --from=gocryptfs /out/gocryptfs /out/gocryptfs-xray /usr/local/bin/
 RUN gocryptfs -version
 
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
       samba wireguard-tools wireguard-go nftables fuse3 tini iproute2 procps openssh-client \
  && rm -rf /var/lib/apt/lists/*
@@ -44,7 +45,10 @@ COPY pyproject.toml README.md /src/
 COPY LICENSE /usr/share/doc/rbs/LICENSE
 COPY docs/restore.md /usr/share/rbs/restore.md
 COPY src /src/src
-RUN pip install --no-cache-dir /src && rm -rf /src
+# pip is only needed to build the image: remove it and its bundled copy, so their own
+# packages (which nothing here uses) are not shipped.
+RUN pip install --no-cache-dir /src && rm -rf /src \
+ && pip uninstall -y pip && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled
 
 ENV PYTHONUNBUFFERED=1 \
     SENDER_WG_PORT=51820 \

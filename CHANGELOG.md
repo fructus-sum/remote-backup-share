@@ -3,6 +3,51 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.22] - 2026-12-13
+
+### Added
+
+- Choose **Hide** on notices on Home and **Your files**. A hidden notice comes back when the
+  situation changes. **Show them again** brings back all hidden notices. Setup steps stay
+  visible. The notice that every Keeper has the new address goes away after a day.
+
+### Changed
+
+- The Keeper now uses Backup Controller 0.7.2. It keeps the mail server's reason when email
+  fails, a confirmed email code no longer counts towards the limit of three requests an hour,
+  and it emails at once when a backup stopped by a power cut starts again.
+- The remote screen keeps running on the Keeper when you leave the page or after 30 minutes
+  without typing. A backup or setup step started there carries on, and reopening the screen
+  takes you back to it. Quitting from the remote screen ends it.
+- **Your files** shows the paths of links that could not be copied, grouped by folder. Links
+  left out by a skip rule no longer count.
+- Sender and Keeper logs start each line with the date and time. They show pairing and setup
+  steps, their results and reasons for failures, when Keepers connect, go quiet or come back,
+  and the owner's actions on the web page. Passwords, codes, keys and file names are never logged.
+- Routine messages from the programs that handle encryption and sharing are hidden. Their
+  warnings and errors are still shown. The logs show the link count only when it changes and
+  hide the backup program's own hold message, the sudo check and a file sharing start-up warning.
+- The troubleshooting guide covers pairing with older Senders, finding the mail server's
+  reason for a failed test email, reading logs and what to do if a speed limit still fails.
+
+### Fixed
+
+- The Sender's pairing reply reaches the Keeper before the private connection switches over.
+  Older Senders could lose the reply and leave the code unavailable for up to 25 minutes.
+- The Keeper explains when a pasted pairing code is missing its `RBS1-` start.
+- The email page says “Too many test emails in the last hour” when the Keeper's limit of
+  three test emails an hour is reached.
+- The removed-folder notice clears when no Keeper still has the old backup job. It names
+  Keepers that still have the job and those that could not be checked.
+- Speed limits now work on Unraid and other systems that need a second way to set the limit.
+  If neither way works, the log says so in one line.
+- New Sender folders reach every Keeper automatically. If a folder still does not appear
+  on a Keeper, its log names the folder and the Keeper tries again.
+
+### Security
+
+- Both container images use an up-to-date base with security updates.
+
 ## [0.1.21]
 
 ### Changed

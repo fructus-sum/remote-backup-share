@@ -422,9 +422,12 @@ out="$(decrypt_kit masterkey 2>&1)"; [ $? = 0 ] && pass "11h. the kit's master k
 # --- 12. the remote screen in the browser -----------------------------------------------------
 
 echo "== 12. the remote screen"
-out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Start the scheduled backup now" close)"
+# The screen keeps running when closed, so start from a clean one: quit whatever earlier steps left.
+ws "$AID" "sleep:2" "key:esc" "key:esc" "key:esc" "send:q" "sleep:3" close >/dev/null
+sleep 6
+out="$(ws "$AID" "expect:Backup Controller" "send:b" "expect:Start the scheduled backup now" "key:esc" "sleep:1" close)"
 [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 2 ] && grep -q '^WSSTATUS 101' <<<"$out" && pass "12a. the screen opens for Alpha, shows BC's screen, takes a key, closes" || { fail "12a. the screen opens"; printf '%s\n' "$out" | tail -5; }
-out="$(ws "$AID" "expect:Backup Controller" "key:enter" "sleep:2" "key:down" "key:esc" "sleep:1" "send:b" "expect:Start the scheduled backup now" close)"
+out="$(ws "$AID" "expect:Backup Controller" "key:enter" "sleep:2" "key:down" "key:esc" "sleep:1" "send:b" "expect:Start the scheduled backup now" "key:esc" "sleep:1" close)"
 [ "$(printf '%s\n' "$out" | grep -c '^EXPECT ok')" = 2 ] && pass "12a2. the key bar's Enter, Down and Esc bytes reach BC and its screen reacts" || { fail "12a2. the key bar's bytes reach BC"; printf '%s\n' "$out" | tail -8; }
 sleep 6
 out="$(ws "$AID" --no-cookie)"; grep -q '^WSSTATUS 401' <<<"$out" && pass "12b. without a session the upgrade is refused" || fail "12b. without a session the upgrade is refused"
@@ -449,6 +452,22 @@ out="$(ws "$BID" "expect:paused by you" close)"
 grep -q '^EXPECT ok' <<<"$out" && pass "12f. Beta's screen is Beta's own (still paused for email)" || { fail "12f. Beta's screen is Beta's own"; printf '%s\n' "$out" | tail -4; }
 out="$(ws "$AID" "sleep:3" close)"
 grep -q "paused by you" <<<"$out" && fail "12g. Alpha's screen does not show Beta's pause" || pass "12g. Alpha's screen does not show Beta's pause"
+screen_pids() { kx A sh -c "pgrep -f '[t]ui --remote' | sort | tr '\\n' ' '"; }
+sleep 6  # the last screen needs a moment to be given up
+out="$(ws "$AID" "expect:Backup Controller" "key:esc" "key:esc" close)"
+P1="$(screen_pids)"; sleep 6
+out="$(ws "$AID" "expect:Backup Controller" close)"
+P2="$(screen_pids)"
+[ -n "$P1" ] && [ "$P1" = "$P2" ] && grep -q '^EXPECT ok' <<<"$out" && pass "12h. closing the screen leaves it running; opening it again shows the same screen" || { fail "12h. the screen keeps running after the connection closes"; echo "before: $P1 / after: $P2"; }
+sleep 6
+out="$(ws "$AID" "expect:Backup Controller" "key:esc" "key:esc" "send:q" "sleep:3" close)"
+sleep 3
+P3="$(screen_pids)"
+[ -z "$P3" ] && pass "12i. quitting the screen normally ends it" || fail "12i. quitting the screen ends it (still running: $P3)"
+sleep 6
+out="$(ws "$AID" "expect:Backup Controller" close)"
+P4="$(screen_pids)"
+grep -q '^EXPECT ok' <<<"$out" && [ -n "$P4" ] && [ "$P4" != "$P1" ] && pass "12j. the next screen starts fresh" || { fail "12j. the next screen starts fresh"; echo "now: $P4 / first: $P1"; }
 kx B umount -l /mnt/sources/sender >/dev/null 2>&1; docker rm -f "$(kname B)" >/dev/null 2>&1
 web POST "/remove/$BID" --token-from "/remove/$BID"
 [ "$(keeper_count)" = 1 ] && pass "12h. Beta is removed again" || fail "12h. Beta is removed again"

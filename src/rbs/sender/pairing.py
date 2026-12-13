@@ -17,7 +17,10 @@ pairing service on the Sender's tunnel address (port 7480, plain HTTP inside Wir
 
 Every request needs the token, must come from the address reserved for the code, and is
 refused when the body is too large or a field is not valid. Replies are sent before the
-peers are swapped or rolled back, because that cuts the Keeper's current tunnel session.
+peers are swapped or rolled back, because that cuts the Keeper's current tunnel session. After
+/pair/start the swap also waits `SWAP_DELAY_SECONDS`: a reply that has been written can still
+be on its way, and the swap would drop it (the Keeper then times out and pairing stalls until
+the started entry is rolled back).
 """
 
 from __future__ import annotations
@@ -37,14 +40,17 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from rbs import logs, proc
 from rbs import pairing_code as pc
-from rbs import proc
 from rbs import state as st
 from rbs.sender import render, store
 
 MAX_BODY = 4096
 STARTED_WINDOW_SECONDS = 15 * 60
 CHECK_EVERY_SECONDS = 600
+# After the reply to /pair/start, wait this long before the swap cuts the one-time tunnel, so
+# the reply (and any resend of it) reaches the Keeper first. Without it the swap could win.
+SWAP_DELAY_SECONDS = 2.0
 _NAMES_KEY = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _STEP = re.compile(r"^[^\x00-\x1f\x7f]{0,500}$")
 _RESULT_NAME = re.compile(r"^[a-z_]{1,30}$")
@@ -54,7 +60,7 @@ RAN_OUT = "This pairing code has run out. Make a new one on the Sender."
 
 
 def log(message: str) -> None:
-    print(f"sender: {message}", flush=True)
+    logs.log("sender", message)
 
 
 # --- waiting entries --------------------------------------------------------------------------
@@ -149,8 +155,13 @@ def expire(directory: Path, now: float) -> bool:
             if w.state != "done":  # a finished pairing keeps its Keeper
                 rollback_keeper(directory, w.keeper_id)
             store.delete_waiting(w.id, directory)
+            if w.state != "done":
+                log(f"Pairing '{w.name}': the pairing code ran out and was removed.")
             changed = True
         elif w.state == "started" and now >= w.started_until:
+            log(
+                f"Pairing '{w.name}': the Keeper's tests did not finish in time; it was taken back."
+            )
             rollback_keeper(directory, w.keeper_id)
             w.state, w.keeper_id, w.started_until = "waiting", "", 0.0
             store.save_waiting(w, directory)
@@ -290,6 +301,7 @@ class Context:
     screen_key: Callable[[Path], str] | None = None
     key_id: Callable[[], str] = lambda: ""  # this start's key fingerprint ("" = unknown)
     folders: Callable[[], list[dict]] | None = None  # the folders to back up, for the first config
+    sleep: Callable[[float], None] = time.sleep
 
 
 @dataclass
@@ -394,12 +406,17 @@ def handle_start(ctx: Context, body: dict, client: str) -> Reply:
         drop_key(key_path)
         raise
 
+    log(f"Pairing '{keeper.name}': a Keeper used the pairing code and reached the pairing service.")
+
     def after() -> None:
+        ctx.sleep(SWAP_DELAY_SECONDS)  # let the reply reach the Keeper before the swap
         try:
             ctx.reload()  # swaps the one-time peer for the permanent one, opens the share
         except Exception as exc:  # the Keeper will time out; take everything back
-            log(f"pairing: could not apply the new Keeper ({exc}); taking it back")
+            log(f"Pairing '{entry.name}': could not set up the new Keeper ({exc}); taking it back.")
             take_back(ctx, entry)
+        else:
+            log(f"Pairing '{keeper.name}': the Keeper is set up here; waiting for its tests.")
 
     return Reply(
         200,
@@ -422,13 +439,15 @@ def take_back(ctx: Context, entry: store.Waiting) -> None:
     rollback_keeper(ctx.directory, entry.keeper_id)
     if ctx.now() >= entry.expires:
         store.delete_waiting(entry.id, ctx.directory)
+        log(f"Pairing '{entry.name}': taken back. The pairing code has run out.")
     else:
+        log(f"Pairing '{entry.name}': taken back. The same pairing code can be used again.")
         entry.state, entry.keeper_id, entry.started_until = "waiting", "", 0.0
         store.save_waiting(entry, ctx.directory)
     try:
         ctx.reload()
     except Exception as exc:
-        log(f"pairing: could not apply the roll-back ({exc})")
+        log(f"Pairing '{entry.name}': could not apply the take-back ({exc}).")
 
 
 def handle_result(ctx: Context, body: dict, client: str) -> Reply:
@@ -454,21 +473,23 @@ def handle_result(ctx: Context, body: dict, client: str) -> Reply:
     keeper = next((k for k in keepers if k.id == entry.keeper_id), None)
     if keeper is None:
         raise Refused(409, "Pairing has not started for this code.")
-    shown = ", ".join(f"{k} {'ok' if v else 'FAILED'}" for k, v in sorted(results.items()))
-    log(f"pairing {keeper.name!r}: the Keeper's tests: {shown or 'none sent'}")
+    shown = "; ".join(
+        f"{pc.check_words(k)}: {'passed' if v else 'FAILED'}" for k, v in sorted(results.items())
+    )
+    log(f"Pairing {keeper.name!r}: the Keeper's own tests: {shown or 'none sent'}")
     problem = None if ok else (step or "The Keeper's tests did not pass.")
     if ok:
         problem = ctx.tests(keeper)
-        log(f"pairing {keeper.name!r}: the Sender's tests: {problem or 'all passed'}")
+        log(f"Pairing {keeper.name!r}: the Sender's own tests: {problem or 'all passed'}")
     if problem:
-        log(f"pairing {keeper.name!r} failed and is rolled back: {problem}")
+        log(f"Pairing {keeper.name!r} failed: {problem}")
         return Reply(200, {"ok": False, "step": problem}, lambda: take_back(ctx, entry))
     keeper.posix = posix
     store.save(keepers, ctx.directory)
     entry.state, entry.started_until = "done", ctx.now() + STARTED_WINDOW_SECONDS
     # the code is used up; kept until it runs out so a repeat gets "ok"
     store.save_waiting(entry, ctx.directory)
-    log(f"pairing {keeper.name!r} is done")
+    log(f"Pairing {keeper.name!r}: finished. The Keeper is paired.")
     return Reply(200, {"ok": True}, ctx.reload)
 
 
@@ -480,6 +501,11 @@ def make_server(ctx: Context, address: str, port: int = render.PAIRING_PORT) -> 
         server_version = "rbs"
         sys_version = ""
         timeout = 30
+        # Send each reply as one write, straight away: unbuffered, the headers and the body go
+        # out as two writes, and Nagle can hold the body back until the Keeper's ACK comes in,
+        # by which time the swap after /pair/start may have cut the one-time tunnel.
+        wbufsize = -1
+        disable_nagle_algorithm = True
 
         def _send(self, status: int, body: dict) -> None:
             data = json.dumps(body).encode("utf-8")
@@ -512,12 +538,16 @@ def make_server(ctx: Context, address: str, port: int = render.PAIRING_PORT) -> 
                     try:
                         reply = route(ctx, body, self.client_address[0])
                     except Refused as exc:
+                        log(
+                            f"Pairing: a request from {self.client_address[0]} was refused: "
+                            f"{exc.message}"
+                        )
                         return self._send(exc.status, {"error": exc.message})
                     self._send(reply.status, reply.body)
                     if reply.after:
                         reply.after()
             except Exception as exc:
-                log(f"pairing request failed: {exc}")
+                log(f"Pairing: a request could not be handled ({exc}).")
                 try:
                     self._send(500, {"error": "The Sender could not do that."})
                 except OSError:
