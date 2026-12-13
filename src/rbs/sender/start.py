@@ -307,6 +307,43 @@ def stop_child(child: subprocess.Popen, wait: float) -> None:
             child.wait()
 
 
+def group_members(group: int) -> list[int]:
+    """The live processes (not the finished ones waiting to be collected) in a process group."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != "Z" and int(fields[2]) == group:
+            found.append(int(entry.name))
+    return found
+
+
+def stop_samba(child: subprocess.Popen, wait: float) -> None:
+    """Stop Samba and every process it started. Each connection has its own Samba process, and
+    one that outlives the main one keeps serving the old encrypted view: the unmount then finds
+    it busy, and a Keeper stays connected to a view that no longer shows the new folders."""
+    stop_child(child, wait)
+    group = getattr(child, "pid", None)  # Samba runs in its own session, so this is its group
+    if not isinstance(group, int):
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not group_members(group):
+            return
+        try:
+            os.killpg(group, sig)
+        except OSError:
+            return
+        deadline = time.monotonic() + (wait / 2 if sig == signal.SIGTERM else 5)
+        while group_members(group) and time.monotonic() < deadline:
+            time.sleep(0.1)
+    if group_members(group):
+        log("Some file share processes did not end; the encrypted view may stay busy.")
+
+
 def supervise(
     view: subprocess.Popen,
     smbd: subprocess.Popen,
@@ -349,7 +386,7 @@ def supervise(
     requested = stop.is_set()
     if requested:
         log("Stopping.")
-    stop_child(smbd, 10)
+    stop_samba(smbd, 10)
     unmount(["fusermount3", "-u", render.ENC_DIR], check=False)
     stop_child(view, 10)
     if os.path.ismount(render.ENC_DIR):
@@ -788,7 +825,7 @@ class Starter:
         with self.guard:
             patterns = skip.effective(self.directory)
             log("Applying the new list of files to skip: closing the encrypted view.")
-            stop_child(self.smbd, 10)
+            stop_samba(self.smbd, 10)
             run(["fusermount3", "-u", render.ENC_DIR], check=False)
             stop_child(self.view, 10)
             if os.path.ismount(render.ENC_DIR):

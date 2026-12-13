@@ -3,6 +3,7 @@ import json
 import os
 import stat
 import tarfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -328,6 +329,22 @@ def test_supervise_exits_cleanly_when_asked_to_stop():
     code = start.supervise(view, smbd, stop=stop, unmount=lambda cmd, check=True: 0)
     assert code == 0
     assert view.stopped and smbd.stopped
+
+
+def test_stopping_samba_also_ends_the_processes_it_started(monkeypatch):
+    import subprocess
+
+    # A stand-in for Samba: its own session, with a child that ignores the first signal.
+    child = subprocess.Popen(
+        ["sh", "-c", "(trap '' TERM; sleep 60) & wait"], start_new_session=True
+    )
+    for _ in range(50):
+        if len(start.group_members(child.pid)) >= 3:
+            break
+        time.sleep(0.1)
+    assert len(start.group_members(child.pid)) >= 2
+    start.stop_samba(child, 1)
+    assert start.group_members(child.pid) == []
 
 
 def test_links_are_counted_only_in_exported_folders_and_never_followed(tmp_path):

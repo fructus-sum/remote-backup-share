@@ -279,6 +279,7 @@ def test_a_remount_stops_samba_then_the_view_and_opens_both_again(app, monkeypat
     calls = []
     monkeypatch.setattr(start, "log", lambda m: None)
     monkeypatch.setattr(start, "stop_child", lambda child, wait: calls.append(f"stop {child}"))
+    monkeypatch.setattr(start, "stop_samba", lambda child, wait: calls.append(f"stop {child}"))
     monkeypatch.setattr(start, "run", lambda cmd, check=True: calls.append(cmd[0:3]))
     monkeypatch.setattr(start.os.path, "ismount", lambda p: False)
     monkeypatch.setattr(
