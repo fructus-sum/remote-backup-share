@@ -97,6 +97,8 @@ def render_smb_conf(
   restrict anonymous = 2
   security = user
   passdb backend = tdbsam
+  idmap config * : backend = tdb
+  idmap config * : range = 60001-65000
   load printers = no
   printing = bsd
   printcap name = /dev/null

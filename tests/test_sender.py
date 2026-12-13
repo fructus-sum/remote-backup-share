@@ -1,8 +1,10 @@
 import base64
 import json
+import os
 import stat
 import tarfile
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from conftest import key
@@ -165,6 +167,8 @@ def test_smb_conf_global_rules(app):
         "bind interfaces only = yes",
         "server min protocol = SMB3",
         "map to guest = never",
+        "idmap config * : backend = tdb",
+        "idmap config * : range = 60001-65000",
         "load printers = no",
         "ea support = no",
     ):
@@ -343,6 +347,27 @@ def test_links_are_counted_only_in_exported_folders_and_never_followed(tmp_path)
     )
 
 
+def test_link_scan_skips_unreadable_subfolder(tmp_path, monkeypatch):
+    folder = tmp_path / "exported"
+    folder.mkdir()
+    for name in ("first", "unreadable", "last"):
+        subfolder = folder / name
+        subfolder.mkdir()
+        (subfolder / "link").symlink_to("target")
+    scandir = os.scandir
+
+    def scan(path):
+        if Path(path) == folder / "unreadable":
+            raise PermissionError(path)
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scan)
+    assert start.scan_links(str(tmp_path), str(tmp_path), lambda path: path) == (
+        2,
+        ["exported/first/link", "exported/last/link"],
+    )
+
+
 def test_links_are_reported_only_when_a_keeper_cannot_keep_them(app, tmp_path, monkeypatch):
     make(app, "A")
     data = tmp_path / "data"
@@ -368,6 +393,30 @@ def test_links_are_reported_only_when_a_keeper_cannot_keep_them(app, tmp_path, m
     store.save(keepers, app)
     assert start.check_links(app, str(view), str(data)) == 1
     assert start.link_report() == (1, ["mail/active"])
+
+
+def test_link_count_logs_only_on_first_report_and_changes(app, tmp_path, monkeypatch):
+    make(app, "A")
+    messages = []
+    missed = 1
+    monkeypatch.setattr(start, "LINKS_FILE", tmp_path / "links.json")
+    monkeypatch.setattr(start, "view_is_healthy", lambda: True)
+    monkeypatch.setattr(start, "scan_links", lambda *args: (missed, []))
+    monkeypatch.setattr(start, "log", messages.append)
+
+    for _ in range(3):
+        assert start.check_links(app, str(tmp_path)) == 1
+    assert messages == ["1 links are not backed up"]
+    missed = 2
+    assert start.check_links(app, str(tmp_path)) == 2
+    missed = 0
+    assert start.check_links(app, str(tmp_path)) == 0
+    assert start.check_links(app, str(tmp_path)) == 0
+    assert messages == [
+        "1 links are not backed up",
+        "2 links are not backed up",
+        "All links are backed up now.",
+    ]
 
 
 def test_health_prints_the_links_value(tmp_path, monkeypatch, capsys):

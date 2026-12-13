@@ -3,7 +3,32 @@ from types import SimpleNamespace
 
 import pytest
 
+from rbs import state as st
 from rbs.keeper import start, watch
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_email_hold_captures_freeze_output(monkeypatch, capsys, returncode):
+    def run(cmd, *, capture_output, text, check):
+        assert cmd == ["backupctl", "freeze", "--reason", start.EMAIL_FREEZE_REASON]
+        assert capture_output and text and not check
+        return SimpleNamespace(
+            returncode=returncode,
+            stdout="To start backups again: sudo backupctl resume --all\n",
+            stderr="Freeze failed\nMore details\n" if returncode else "",
+        )
+
+    monkeypatch.setattr(start.proc.subprocess, "run", run)
+    if returncode:
+        with pytest.raises(st.StateError, match=r"A start-up step failed \(backupctl, exit 1\)\."):
+            start.hold_until_email_confirmed(lambda: False, lambda: False)
+        expected = "keeper: Backups could not be put on hold: Freeze failed\n"
+    else:
+        assert start.hold_until_email_confirmed(lambda: False, lambda: False)
+        expected = f"keeper: Backups are on hold: {start.EMAIL_FREEZE_REASON}.\n"
+    captured = capsys.readouterr()
+    assert captured.out == expected
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize(

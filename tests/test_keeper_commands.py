@@ -80,26 +80,27 @@ def test_sudoers_is_validated_before_install(tmp_path, state, monkeypatch, valid
     monkeypatch.setattr(start, "ensure_host_key", lambda: None)
     calls = []
 
+    def run_quiet(argv):
+        calls.append(argv[0])
+        assert argv[:2] == ["visudo", "-cf"]
+        candidate = tmp_path / argv[2]
+        assert candidate != sudoers
+        assert candidate.read_text() == render.render_sudoers()
+        assert sudoers.read_text() == "previous"
+        return (0, "parsed OK") if valid else (1, "visudo rejected candidate")
+
     def run(argv):
         calls.append(argv[0])
-        if argv[0] == "visudo":
-            assert argv[1] == "-cf"
-            candidate = tmp_path / argv[2]
-            assert candidate != sudoers
-            assert candidate.read_text() == render.render_sudoers()
-            assert sudoers.read_text() == "previous"
-            if not valid:
-                raise st.StateError("visudo rejected candidate")
-        else:
-            assert sudoers.read_text() == render.render_sudoers()
+        assert sudoers.read_text() == render.render_sudoers()
 
+    monkeypatch.setattr(start.proc, "run_quiet", run_quiet)
     monkeypatch.setattr(start, "run", run)
     if valid:
         start.start_sshd(state)
         assert calls == ["visudo", "/usr/sbin/sshd"]
         assert stat.S_IMODE(sudoers.stat().st_mode) == 0o440
     else:
-        with pytest.raises(st.StateError, match="visudo rejected candidate"):
+        with pytest.raises(st.StateError, match=r"A start-up step failed \(visudo, exit 1\)\."):
             start.start_sshd(state)
         assert calls == ["visudo"]
         assert sudoers.read_text() == "previous"

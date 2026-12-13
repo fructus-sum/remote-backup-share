@@ -244,8 +244,8 @@ def scan_links(
                             paths.append(plain)
                     elif entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
-        except FileNotFoundError:
-            # A folder can disappear between scans of this live view.
+        except OSError:
+            # A folder can disappear between scans of this live view or be unreadable.
             continue
     return total, sorted(paths)
 
@@ -263,9 +263,13 @@ def check_links(
             missed, paths = scan_links(root, data_dir, dec.decrypt)
         if not view_is_healthy() or os.stat(root).st_dev != device:
             return link_report()[0]  # the view was remounted during the scan
+    previous, _ = link_report()
+    had_report = LINKS_FILE.exists()
     report = {"links_not_backed_up": missed, "paths": paths}
     st.write_atomic(LINKS_FILE, json.dumps(report) + "\n")
-    if missed:
+    if not missed and previous:
+        log("All links are backed up now.")
+    elif missed and (missed != previous or not had_report):
         log(f"{missed} links are not backed up")
     return missed
 

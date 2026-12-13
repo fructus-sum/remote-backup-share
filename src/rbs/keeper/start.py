@@ -314,7 +314,9 @@ def start_sshd(state: st.KeeperState, commands_key: str = "") -> None:
     with tempfile.TemporaryDirectory(dir=sudoers.parent, prefix=".") as temp:
         candidate = Path(temp) / sudoers.name
         st.write_atomic(candidate, render.render_sudoers(), 0o440)
-        run(["visudo", "-cf", str(candidate)])
+        cmd = ["visudo", "-cf", str(candidate)]
+        returncode, _ = proc.run_quiet(cmd)
+        proc.check_exit(cmd, returncode)
         os.replace(candidate, sudoers)
     commands.install(state, commands_key)
     run(["/usr/sbin/sshd", "-e", "-f", render.SSHD_CONFIG])
@@ -344,7 +346,7 @@ def has_global_freeze() -> bool:
 def hold_until_email_confirmed(
     confirmed: Callable[[], bool] = email_confirmed,
     frozen: Callable[[], bool] = has_global_freeze,
-    runner: Callable = run,
+    runner: Callable[[list[str]], tuple[int, str]] = proc.run_quiet,
 ) -> bool:
     """Until the owner has confirmed the email address, no backup may run: a Keeper without a
     confirmed address could have its first address set by a hacked Sender. The freeze is
@@ -352,7 +354,12 @@ def hold_until_email_confirmed(
     Returns True when it placed a freeze."""
     if confirmed() or frozen():
         return False
-    runner(["backupctl", "freeze", "--reason", EMAIL_FREEZE_REASON])
+    cmd = ["backupctl", "freeze", "--reason", EMAIL_FREEZE_REASON]
+    returncode, error = runner(cmd)
+    if returncode:
+        first_line = error.splitlines()[0] if error else f"exit {returncode}"
+        log(f"Backups could not be put on hold: {first_line}")
+        proc.check_exit(cmd, returncode)
     log(f"Backups are on hold: {EMAIL_FREEZE_REASON}.")
     return True
 
