@@ -337,6 +337,8 @@ class Monitor:
         self.rows: dict[str, Row] = {}
         self.checked = 0.0
         self.silent: dict[str, float] = {}  # Keeper id -> seconds without an answer
+        self._last_contact: dict[str, float] = {}
+        self._quiet_since: dict[str, float] = {}
         self._last_ok: dict[str, float] = {}
         self._first_seen: dict[str, float] = {}
         self._email_done: set[str] = set()
@@ -365,9 +367,15 @@ class Monitor:
             if isinstance(alive, int | float) and now - alive > RESTART_GAP_SECONDS
             else 0
         )
+        contact = data.get("contact")
+        if isinstance(contact, dict):
+            self._last_contact = {
+                key: value for key, value in contact.items() if isinstance(value, int | float)
+            }
         for key, value in (data.get("ok") or {}).items():
             if isinstance(key, str) and isinstance(value, int | float):
                 self._last_ok[key] = min(now, float(value) + gap)
+                self._last_contact.setdefault(key, value)
         self._email_done = {k for k in data.get("email_done") or [] if isinstance(k, str)}
 
     def _save_seen(self, now: float, ids: set[str], *, force: bool) -> None:
@@ -375,6 +383,7 @@ class Monitor:
             return
         data = {
             "alive": now,
+            "contact": {k: v for k, v in self._last_contact.items() if k in ids},
             "ok": {k: v for k, v in self._last_ok.items() if k in ids},
             "email_done": sorted(self._email_done & ids),
         }
@@ -391,6 +400,10 @@ class Monitor:
     def silent_keepers(self) -> dict[str, float]:
         with self._lock:
             return dict(self.silent)
+
+    def quiet_notices(self) -> dict[str, tuple[float, float]]:
+        with self._lock:
+            return {key: (since, self.silent[key]) for key, since in self._quiet_since.items()}
 
     def running_keepers(self) -> list[str]:
         """The names of Keepers whose latest answer (no older than 3 minutes) says a backup is
@@ -426,12 +439,14 @@ class Monitor:
             answers = dict(pool.map(one, keepers))
         rows = {}
         silent = {}
+        quiet_since = {}
         current_key = self.key_id()
         newly_done = False
         for k in keepers:
             status = answers.get(k.id)
             if status is not None:
                 self._last_ok[k.id] = now
+                self._last_contact[k.id] = now
                 self._answered[k.id] = (now, isinstance(status.get("running"), dict))
                 email = status.get("email")
                 if (
@@ -452,11 +467,14 @@ class Monitor:
             if keyid.differs(k.key_id, current_key):
                 rows[k.id] = Row(keyid.DIFFERENT_KEYS.format(name=k.name), "", "bad")
             self._log_changes(k, now, shakes.get(k.public_key, 0.0), rows[k.id], status is not None)
-            since = max(self._last_ok.get(k.id, 0.0), parse_time(k.created) or 0.0)
+            created = parse_time(k.created) or 0.0
+            since = max(self._last_ok.get(k.id, 0.0), created)
             if since <= 0:
                 since = self._first_seen.setdefault(k.id, now)
             if now - since > self.silent_seconds:
                 silent[k.id] = now - since
+                # The time used for the notice stays fixed when downtime shifts _last_ok.
+                quiet_since[k.id] = max(self._last_contact.setdefault(k.id, since), created)
                 if now - self._logged.get(k.id, 0.0) >= LOG_SILENT_SECONDS:
                     self._logged[k.id] = now
                     self.log(silent_text(k.name, now - since))
@@ -468,6 +486,7 @@ class Monitor:
             self._in_contact.pop(old, None)
         with self._lock:
             self.rows, self.checked, self.silent = rows, now, silent
+            self._quiet_since = quiet_since
         self._save_seen(now, {k.id for k in keepers}, force=newly_done)
 
     def _log_changes(
