@@ -666,11 +666,13 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if result.kind == "ok":
                 return self._send(303, "", cookie=self._cookie(result.token), location="/")
             if result.kind == "locked":
+                pairing.log(f"Sign-in refused from {self.client_address[0]}: too many wrong tries.")
                 return self._send(
                     429, login_page(lock_message(result.until), ctx.problems(), can_try=False)
                 )
             if result.kind == "no_password":
                 return self._login_page(status=200)
+            pairing.log(f"Sign-in failed from {self.client_address[0]}: wrong password.")
             self._send(401, login_page("That password is not right.", ctx.problems()))
 
         def _keeper(self, keeper_id: str) -> store.Keeper | None:
@@ -1037,6 +1039,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
                 return self._send(429, page)
             if result.kind != "ok":
+                pairing.log(f"Recovery kit: wrong password typed from {self.client_address[0]}.")
                 page = web_p6.kit_ask_page(
                     csrf, "That password is not right.", view=view, field_error=True
                 )
@@ -1079,7 +1082,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 page = web_p6.account_page(csrf, lock_message(result.until), can_try=False)
                 return self._send(429, page)
             if result.kind != "ok":
+                pairing.log(
+                    f"Password change refused from {self.client_address[0]}: "
+                    "the current password was wrong."
+                )
                 return refuse("The current password is not right.", 401, "c")
+            pairing.log("The web page password was changed.")
             self._send(
                 200,
                 login_page(PASSWORD_CHANGED, ctx.problems()),
@@ -1147,6 +1155,10 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 else:
                     page = web_p4.rebuild_page(csrf, self.nonce, text=text, error=str(exc))
                 return self._send(400, page)
+            pairing.log(
+                "Encryption keys chosen on the web page: "
+                + ("made new ones." if path == "/setup/fresh" else "restored from a recovery kit.")
+            )
             self._send(303, "", location="/?done=rebuilt" if path == "/setup/rebuild" else "/kit")
 
         def _address_status(self, keepers):
@@ -1238,6 +1250,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     elif error == "A line in a folder's list cannot start with !.":
                         error = "Lines can't start with !"
                 else:
+                    what = {"move": "moved", "delete": "deleted"}.get(action, "changed")
+                    pairing.log(f"A list of files to skip for a folder was {what}.")
                     ctx.skip_changed()
                     source = "files" if action else ident
                     return self._send(303, "", location=f"/working?from={source}")
@@ -1283,6 +1297,10 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                         skip.load(ctx.directory), csrf, error=error, text=None if defaults else text
                     ),
                 )
+            pairing.log(
+                "The list of files to skip was "
+                + ("set back to the standard list." if defaults else "changed.")
+            )
             ctx.skip_changed()
             self._send(303, "", location="/working?done=defaults" if defaults else "/working")
 
@@ -1324,6 +1342,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     )
                 except st.StateError as exc:
                     return self._send(400, web_p3.add_page(csrf, name, str(exc)))
+                pairing.log(f"Pairing '{entry.name}': made a pairing code on the web page.")
                 ctx.monitor.trigger()
                 return self._send(
                     200, web_p3.code_page(entry.name, text, entry.expires, csrf, self.nonce)
@@ -1332,12 +1351,16 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if match:
                 if all(k.id != match[1] for k in store.load(ctx.directory)):
                     raise st.StateError("That Keeper is not here any more.")
-                pairing.remove_and_apply(ctx.directory, match[1], ctx.reload)
+                gone, _ = pairing.remove_and_apply(ctx.directory, match[1], ctx.reload)
+                pairing.log(f"Keeper {gone.name} was removed on the web page.")
                 ctx.monitor.trigger()
                 return self._send(303, "", location="/keepers?done=removed")
             match = re.fullmatch(r"/cancel/([0-9a-f]{8})", path)
             if match:
-                pairing.cancel_and_apply(ctx.directory, match[1], ctx.reload)
+                found = pairing.cancel_and_apply(ctx.directory, match[1], ctx.reload)
+                pairing.log(
+                    f"Pairing '{found.name}': the pairing code was cancelled on the web page."
+                )
                 ctx.monitor.trigger()
                 target = "/keepers" if form.get("return") == "keepers" else "/"
                 return self._send(303, "", location=f"{target}?done=cancelled")

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from rbs import proc, speed
+from rbs import logs, proc, speed
 from rbs import state as st
 from rbs.keeper import commands, endpoint, folders, render, watch
 from rbs.proc import run, wg_interface_create
@@ -32,7 +32,7 @@ NAMES_KEY = Path("/etc/backup-controller/names-endpoint.key")
 
 
 def log(message: str) -> None:
-    print(f"keeper: {message}", flush=True)
+    logs.log("keeper", message)
 
 
 def prepare_folders() -> None:
@@ -192,7 +192,7 @@ POSIX_ENV = "RBS_LINKS_POSIX"
 def mount_share(
     state: st.KeeperState,
     directory: Path,
-    runner: Callable = run,
+    runner: Callable = proc.run_captured,
     *,
     posix: bool | None = None,
     attempts: int = 3,
@@ -207,8 +207,10 @@ def mount_share(
     if posix is None:
         posix = os.environ.get(POSIX_ENV) == "1"
     modes = [True, False] if posix else [False]
+    said = ""
     for attempt in range(attempts):
         for with_posix in modes:
+            proc.LAST_SAID = ""
             FSTAB.write_text(render.render_fstab(state, posix=with_posix), encoding="utf-8")
             if runner(["mount", render.SOURCE_DIR], check=False) == 0:
                 st.write_atomic(
@@ -219,12 +221,14 @@ def mount_share(
                 else:
                     log("The Sender's share is mounted (read-only). Links are not backed up.")
                 return True
+            said = proc.LAST_SAID or said
         FSTAB.write_text(render.render_fstab(state, posix=posix), encoding="utf-8")
         if attempt < attempts - 1:
             time.sleep(delay)
     log(
         "Could not open the Sender's share yet. The backup will report it and try again "
         "at its next run; nothing is deleted."
+        + (f" The mount program says: {said}" if said else "")
     )
     return False
 

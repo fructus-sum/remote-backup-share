@@ -342,6 +342,8 @@ class Monitor:
         self._email_done: set[str] = set()
         self._answered: dict[str, tuple[float, bool]] = {}  # Keeper id -> (time, backup running)
         self._logged: dict[str, float] = {}
+        self._said: dict[str, tuple[str, str]] = {}  # Keeper id -> (level, text) last logged
+        self._in_contact: dict[str, bool] = {}  # Keeper id -> private connection was up
         self._saved_at = 0.0
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -449,6 +451,7 @@ class Monitor:
             )
             if keyid.differs(k.key_id, current_key):
                 rows[k.id] = Row(keyid.DIFFERENT_KEYS.format(name=k.name), "", "bad")
+            self._log_changes(k, now, shakes.get(k.public_key, 0.0), rows[k.id], status is not None)
             since = max(self._last_ok.get(k.id, 0.0), parse_time(k.created) or 0.0)
             if since <= 0:
                 since = self._first_seen.setdefault(k.id, now)
@@ -459,9 +462,35 @@ class Monitor:
                     self.log(silent_text(k.name, now - since))
             else:
                 self._logged.pop(k.id, None)
+        gone = set(self._said) - {k.id for k in keepers}
+        for old in gone:
+            self._said.pop(old, None)
+            self._in_contact.pop(old, None)
         with self._lock:
             self.rows, self.checked, self.silent = rows, now, silent
         self._save_seen(now, {k.id for k in keepers}, force=newly_done)
+
+    def _log_changes(
+        self, k: store.Keeper, now: float, handshake: float, row: Row, answered: bool
+    ) -> None:
+        """Say in the log when a Keeper's private connection or its summary changes, and
+        nothing while it stays the same (this runs on every check)."""
+        up = handshake > 0 and now - handshake <= HANDSHAKE_MAX_AGE
+        before = self._in_contact.get(k.id)
+        self._in_contact[k.id] = up
+        if up and before is None:
+            self.log(f"Keeper {k.name}: connected through the private tunnel.")
+        elif up and before is False:
+            self.log(f"Keeper {k.name}: back in contact.")
+        elif not up and before:
+            self.log(f"Keeper {k.name}: has gone quiet; the private connection is down.")
+        if not answered and k.id not in self._said:
+            return  # no real answer from this Keeper yet: nothing worth saying
+        # "Last copy 3 hours ago" changes on its own, so it is not part of the comparison
+        summary = (row.level, row.text.split(" Last copy ")[0])
+        if self._said.get(k.id) != summary:
+            self._said[k.id] = summary
+            self.log(f"Keeper {k.name}: {summary[1]}")
 
     def run(self, stop: threading.Event, log: Callable[[str], None] = print) -> None:
         while not stop.is_set():

@@ -30,6 +30,34 @@ MAIL_FAILED = "The mail server said no. Check the server, port, security and pas
 TOO_MANY_TESTS = (
     "Too many test emails in the last hour (the Keeper allows three, sent or not). Try again later."
 )
+STOP_CHANGED = (
+    "More files changed while you were looking. Check the new list, then ask for a new code."
+)
+NOT_OPEN = "This stop has already been dealt with."
+NO_EMAIL = "No email address is set up for this Keeper yet."
+NOT_CONFIRMED = "The email address has not been confirmed yet."
+SAVED = "Saved. Send a test email to check it works."
+TEST_SENT = "Test email sent. Check your inbox."
+CONFIRMED = "Address confirmed."
+REFUSED = "The Keeper could not use these details. Check them and try again."
+# What each answer word from a Keeper means, in the words the page uses (for the log)
+ANSWER_TEXT = {
+    "code_sent": "A code was sent to the Keeper's email address.",
+    "approved": "The change was approved.",
+    "wrong_code": WRONG,
+    "expired": EXPIRED,
+    "too_many": TOO_MANY,
+    "cooldown": COOLDOWN,
+    "busy": BUSY,
+    "stop_changed": STOP_CHANGED,
+    "not_open": NOT_OPEN,
+    "no_email": NO_EMAIL,
+    "not_confirmed": NOT_CONFIRMED,
+    "saved": SAVED,
+    "sent": TEST_SENT,
+    "confirmed": CONFIRMED,
+    "refused": REFUSED,
+}
 AUTO_START = "Backups start by themselves once the address is confirmed"
 
 
@@ -102,21 +130,17 @@ def stop_message(k: store.Keeper, result: commands.Answer, folder: str) -> str:
             else "Approved. Backups for this folder will carry on.",
         )
     problems = {
-        "stop_changed": (
-            "More files changed while you were looking. Check the new list, "
-            "then ask for a new code.",
-            None,
-        ),
+        "stop_changed": (STOP_CHANGED, None),
         "not_open": (
-            "This stop has already been dealt with.",
+            NOT_OPEN,
             (f"Back to {k.name}", f"/keeper/{k.id}"),
         ),
         "no_email": (
-            "No email address is set up for this Keeper yet.",
+            NO_EMAIL,
             ("Set up email", f"/email/{k.id}"),
         ),
         "not_confirmed": (
-            "The email address has not been confirmed yet.",
+            NOT_CONFIRMED,
             ("Confirm it", f"/email/{k.id}"),
         ),
     }
@@ -176,9 +200,9 @@ def _email_message(view: EmailView) -> str:
         return ""
     word = answer.result
     success = {
-        "saved": "Saved. Send a test email to check it works.",
-        "sent": "Test email sent. Check your inbox.",
-        "confirmed": "Address confirmed.",
+        "saved": SAVED,
+        "sent": TEST_SENT,
+        "confirmed": CONFIRMED,
     }
     if word == "code_sent":
         return ui.message("success", _sent(answer, old=view.action == "save"))
@@ -189,13 +213,13 @@ def _email_message(view: EmailView) -> str:
     if view.action == "test" and word == "too_many":
         return ui.message("problem", TOO_MANY_TESTS)
     text = {
-        "refused": "The Keeper could not use these details. Check them and try again.",
+        "refused": REFUSED,
         "unreadable": "The Keeper gave an answer the Sender does not understand.",
         "invalid_mail": (
             "Enter a mail server, a valid port and address, and choose STARTTLS or SSL."
         ),
-        "no_email": "No email address is set up for this Keeper yet.",
-        "not_confirmed": "The email address has not been confirmed yet.",
+        "no_email": NO_EMAIL,
+        "not_confirmed": NOT_CONFIRMED,
     }
     return ui.message("problem", _problem(answer) or text.get(word, text["refused"]))
 

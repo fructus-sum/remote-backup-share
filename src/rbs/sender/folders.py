@@ -180,6 +180,7 @@ class SenderAddress:
                 previous or any(have != endpoint for have in self.confirmed.values())
             )
             if self.changed:
+                self.log("The Sender's address changed; the Keepers will be told the new one.")
                 self.confirmed = {k: have for k, have in self.confirmed.items() if have != endpoint}
             self.confirmed_at = {}
             self._save(self.confirmed, self.confirmed_at)

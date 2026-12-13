@@ -192,3 +192,19 @@ def _validate(code: Code) -> None:
     ok = ok and code.keeper_addr != code.sender_addr
     if not ok:
         raise CodeError(DAMAGED)
+
+
+# The Keeper's pairing tests, in plain words (for the logs on both sides)
+CHECK_WORDS = {
+    "handshake": "the private tunnel connects",
+    "same_keys": "the encryption keys match",
+    "share_mounts": "the share opens",
+    "share_read_only": "the share is read-only",
+    "marker_file": "the Sender's test file can be read",
+    "write_refused": "writing to the share is refused",
+    "only_share_answers": "only the share answers through the tunnel",
+}
+
+
+def check_words(name: str) -> str:
+    return CHECK_WORDS.get(name, name)

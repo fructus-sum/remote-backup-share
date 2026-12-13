@@ -157,7 +157,7 @@ def test_runner_uses_only_stdin_and_a_pinned_key(app, monkeypatch, capsys):
     assert runner.run(k, "stop-approve", {"stop": STOP}).result == "code_sent"
     assert runner.run(k, "email-confirm-send", {}).result == "cooldown"
     text = capsys.readouterr().out + repr(vars(runner))
-    assert "Keeper command email-save: code_sent" in text
+    assert "its email settings. A code was sent to the Keeper's email address." in text
     assert mail_password not in text and code not in text
     assert calls == ["email-save", "email-confirm", "stop-approve"]
 

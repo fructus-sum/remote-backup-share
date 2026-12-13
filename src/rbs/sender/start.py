@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from rbs import proc, speed
+from rbs import logs, proc, speed
 from rbs import state as st
 from rbs.proc import run
 from rbs.sender import (
@@ -57,7 +57,7 @@ WG_CONF = Path("/run/rbs/wg0.conf")
 
 
 def log(message: str) -> None:
-    print(f"sender: {message}", flush=True)
+    logs.log("sender", message)
 
 
 def settings() -> tuple[store.Network, Path]:
@@ -149,7 +149,7 @@ def ensure_reader() -> tuple[int, int]:
     try:
         entry = pwd.getpwnam(render.READER)
     except KeyError:
-        run(
+        proc.run_captured(
             [
                 "useradd",
                 "--system",
@@ -189,7 +189,12 @@ def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess
             *options, render.DATA_DIR, render.ENC_DIR,
         ],
         start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     )  # fmt: skip
+    logs.watch_output(child, "sender", "encrypted view")
     for _ in range(150):
         if os.path.ismount(render.ENC_DIR):
             try:
@@ -208,9 +213,15 @@ def mount_view(directory: Path, patterns: list[str] | None = None) -> subprocess
 def start_smbd() -> subprocess.Popen:
     # Its own session: when Samba is stopped it signals its whole process group, which must
     # not include this program (a new skip list would otherwise stop the whole Sender).
-    return subprocess.Popen(
-        ["smbd", "--foreground", "--no-process-group", "--debug-stdout"], start_new_session=True
+    child = subprocess.Popen(
+        ["smbd", "--foreground", "--no-process-group", "--debug-stdout"],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     )
+    return logs.watch_output(child, "sender", "file share")
 
 
 def view_is_healthy() -> bool:
@@ -464,15 +475,18 @@ def samba_users() -> list[str]:
     return [line.split(":")[0] for line in out.splitlines() if line.startswith("k-")]
 
 
-def sync_samba_users(keepers: list[store.Keeper], runner: Callable = run) -> None:
+def sync_samba_users(keepers: list[store.Keeper], runner: Callable = proc.run_captured) -> None:
     wanted = {k.smb_user: k.smb_password for k in keepers}
+    names = {k.smb_user: k.name for k in keepers}
     for user in samba_users():
         if user not in wanted:
             runner(["smbpasswd", "-x", user], check=False)
             runner(["userdel", user], check=False)
+            log("Removed a share account that no Keeper uses any more.")
     for user, password in wanted.items():
         if runner(["id", user], check=False) != 0:
             runner(["useradd", "--no-create-home", "--shell", "/usr/sbin/nologin", user])
+            log(f"Made the share account for Keeper {names[user]}.")
         runner(["smbpasswd", "-a", "-s", user], input_text=f"{password}\n{password}\n")
 
 

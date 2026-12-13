@@ -57,7 +57,7 @@ t0=$(date +%s)
 pair A "$CODE_A"
 note "pairing took $(( $(date +%s) - t0 )) s, exit $PAIR_RC"
 [ "$PAIR_RC" = 0 ] && echo "$PAIR_OUT" | grep -qx "Paired. Remove the pairing settings and start the container again." && pass "1e. Keeper A pairs and exits 0 with the message" || { fail "1e. Keeper A pairs and exits 0 with the message"; echo "$PAIR_OUT" | tail -20 | sed 's/^/      | /'; }
-echo "$PAIR_OUT" | grep -E '^keeper: test' | sed 's/^/      /'
+echo "$PAIR_OUT" | grep -E 'keeper: Pairing test, ' | sed 's/^/      /'
 [ "$(keeper_count)" = 1 ] && [ "$(waiting_entries)" = 0 ] && [ "$(peers)" = 1 ] && [ "$(smbusers)" = 1 ] && [ "$(shares)" = 1 ] && pass "1f. A has its entry, peer, SMB user and share; the code is used up" || fail "1f. A has its entry, peer, SMB user and share; the code is used up"
 [ -n "$(field A ssh_host_key)" ] && [ -n "$(field A names_key)" ] && [ -n "$(field A remote_screen_key)" ] && [ "$(sx sh -c 'ls /appdata/screen | wc -l')" = 1 ] && [ "$(sx stat -c %a /appdata/screen/$(field A id).key)" = 600 ] && pass "1g. A's host key and names key are stored; its remote-screen key pair is kept root-only" || fail "1g. A's host key and names key are stored; its remote-screen key pair is kept root-only"
 [ "$(field A posix)" = False ] && pass "1h. A's links mark (no POSIX links) is stored" || fail "1h. A's links mark is stored"
@@ -344,7 +344,7 @@ CODE_D="$(invite D)"
 pair D "$CODE_D" --entrypoint /rbs-test/drop_first_result.sh -v "$REPO/docker/test:/rbs-test:ro"
 if [ "$PAIR_RC" = 0 ] && [[ "$PAIR_OUT" == *"Paired."* ]] && [[ "$PAIR_OUT" == *"did not answer; trying again"* ]]; then pass "12a. the first reply is lost, the Keeper asks again and pairing finishes (exit 0)"; else fail "12a. pairing finishes after a lost first reply"; echo "$PAIR_OUT" | tail -10 | sed 's/^/      | /'; fi
 sender_log="$(docker logs "$SENDER" 2>&1)"
-done_lines="$(grep -c "pairing 'D' is done" <<<"$sender_log")"; test_lines="$(grep -c "pairing 'D': the Sender's tests" <<<"$sender_log")"
+done_lines="$(grep -c "Pairing 'D': finished" <<<"$sender_log")"; test_lines="$(grep -c "Pairing 'D': the Sender's own tests" <<<"$sender_log")"
 [ "$(keeper_count)" = "$((BEFORE_KEEPERS + 1))" ] && [ "$(field D addr)" != "" ] && [ "$done_lines" = 1 ] && [ "$test_lines" = 1 ] && pass "12b. the Sender has the Keeper once and ran its tests once" || { fail "12b. the Sender has the Keeper once and ran its tests once"; note "keepers $(keeper_count), done lines $done_lines, test lines $test_lines"; }
 [ "$(done_entries)" = "$((BEFORE_DONE + 1))" ] && [ "$(waiting_entries)" = 0 ] && pass "12c. the code is used up (kept as done) and cannot start another pairing" || fail "12c. the code is used up"
 pair D "$CODE_D"

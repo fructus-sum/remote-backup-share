@@ -1,3 +1,4 @@
+import re
 import sys
 from types import SimpleNamespace
 
@@ -27,7 +28,7 @@ def test_email_hold_captures_freeze_output(monkeypatch, capsys, returncode):
         assert start.hold_until_email_confirmed(lambda: False, lambda: False)
         expected = f"keeper: Backups are on hold: {start.EMAIL_FREEZE_REASON}.\n"
     captured = capsys.readouterr()
-    assert captured.out == expected
+    assert re.sub(r"(?m)^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", captured.out) == expected
     assert captured.err == ""
 
 
@@ -90,9 +91,10 @@ def test_watch_lifts_only_its_global_email_hold(
             "wait",
         ]
         assert "global" not in freezes
-        assert capsys.readouterr().out.splitlines() == [
-            "keeper: Email confirmed. The backup hold was lifted and a backup cycle started."
-        ]
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == 1 and lines[0].endswith(
+            " keeper: Email confirmed. The backup hold was lifted and a backup cycle started."
+        )
     else:
         assert calls == (["check email"] * 2 if global_reason == start.EMAIL_FREEZE_REASON else [])
         assert capsys.readouterr().out == ""

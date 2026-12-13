@@ -677,20 +677,22 @@ def test_a_silent_keeper_gets_a_notice_after_two_days(app, clock):
     mon, logged = silent_monitor(app, clock)
     mon._last_ok[store.load(app)[0].id] = clock.t - 1 * DAY
     mon.refresh()
-    assert mon.silent_keepers() == {} and logged == []  # one day: nothing
+    assert mon.silent_keepers() == {}
+    assert not any("not been in touch" in m for m in logged)  # one day: nothing
     clock.t += 2 * DAY  # now three days since it last answered
     mon.refresh()
     (kid, seconds) = next(iter(mon.silent_keepers().items()))
     assert 3 * DAY <= seconds < 3 * DAY + 5
-    assert logged == [
+    touch = [m for m in logged if "not been in touch" in m]
+    assert touch == [
         "Sam has not been in touch for 3 days. Ask its owner to check that the NAS and the "
         "Keeper container are on."
     ]
     mon.refresh()
-    assert len(logged) == 1  # once a day
+    assert len([m for m in logged if "not been in touch" in m]) == 1  # once a day
     clock.t += DAY + 1
     mon.refresh()
-    assert len(logged) == 2
+    assert len([m for m in logged if "not been in touch" in m]) == 2
 
 
 def test_the_notice_is_on_the_home_page_and_goes_when_it_answers(app, clock, auth):
@@ -742,7 +744,7 @@ def test_the_silent_limit_can_be_shortened_for_tests(app, clock):
     mon, logged = silent_monitor(app, clock, silent_seconds=60)
     mon.refresh()
     assert mon.silent_keepers()
-    assert "has not been in touch for 1 minute" in logged[0]
+    assert any("has not been in touch for 1 minute" in m for m in logged)
 
 
 def test_silent_words():
@@ -888,3 +890,26 @@ def test_the_closing_texts_say_that_started_work_keeps_running():
     for why in ("ended", "idle", "logout"):
         assert "keeps running on the Keeper" in web_screen.REASONS[why]
     assert "30 minutes" in web_screen.REASONS["idle"]
+
+
+def test_a_keepers_status_is_logged_only_when_it_changes(app, clock):
+    one_keeper(app, 100, clock)
+    answers = {"v": None}
+    logged = []
+    mon = web_status.Monitor(
+        app, now=clock, get_handshakes=lambda: {key(2): clock() - 5},
+        get_status=lambda keeper: answers["v"], log=logged.append,
+    )  # fmt: skip
+    mon.refresh()
+    first = len(logged)
+    assert any("connected through the private tunnel" in m for m in logged)
+    mon.refresh()
+    mon.refresh()
+    assert len(logged) == first  # nothing changed: nothing said
+
+
+def test_no_summary_is_logged_before_the_keeper_has_answered(app, clock):
+    one_keeper(app, 100, clock)
+    mon, logged = silent_monitor(app, clock)
+    mon.refresh()
+    assert not any(m.startswith("Keeper Sam:") for m in logged if "private tunnel" not in m)

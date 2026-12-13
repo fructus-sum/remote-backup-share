@@ -50,8 +50,8 @@ from pathlib import Path
 import yaml
 
 from rbs import folderlist as fl
+from rbs import logs, proc
 from rbs import pairing_code as pc
-from rbs import proc
 from rbs import state as st
 from rbs.keeper import commands, endpoint, folders, render, start
 
@@ -95,7 +95,7 @@ class Failed(Exception):
 
 
 def log(message: str) -> None:
-    print(f"keeper: {message}", flush=True)
+    logs.log("keeper", message)
 
 
 # --- the saved record of used codes -----------------------------------------------------------
@@ -403,17 +403,19 @@ class Pairing:
             backup_previous(d, start.NAMES_KEY)
             log(f"The older pairing was copied to {d / PREVIOUS}.")
         start.prepare_folders()
+        log("Pairing: starting the private tunnel with the one-time code.")
         provisional = self._provisional()
         start.wireguard_up(
             provisional, d, self.userspace, keys=(code.bootstrap_key, code.bootstrap_psk)
         )
         start.apply_firewall(provisional, pairing=True)
-        log("Connecting to the Sender with the one-time code.")
+        log(f"Pairing: waiting for the Sender at {code.endpoint} to answer.")
         if not start.wait_for_handshake(25):
             raise Failed(
                 "The Sender did not answer. The code may have been used already or run out, "
                 "or the Sender's address and port cannot be reached from here."
             )
+        log("Pairing: the Sender answered. Asking it to set this Keeper up.")
         private = proc.wg_genkey()
         names_key = self._make_names_key(provisional)
         reply = post(
@@ -452,12 +454,15 @@ class Pairing:
                 (d / KEY_ID_FILE).unlink(missing_ok=True)
         except (KeyError, TypeError, st.StateError) as exc:
             raise Failed("The Sender's answer was not usable.") from exc
+        log("Pairing: the Sender set this Keeper up.")
         start.wireguard_configure(state, private, reply["preshared_key"])
-        log("New keys saved. Testing everything on them.")
+        log("Pairing: new keys saved. Testing everything on them.")
         start.start_sshd(state)
         self.sshd_started = True
         self.helpers.append(subprocess.Popen(["backupctl", "names-endpoint", "serve"]))
         results, failed = self.tests(state)
+        log("Pairing: all the Keeper's tests passed." if not failed else f"Pairing: {failed}")
+        log("Pairing: sending the test results to the Sender.")
         mode = (d / start.MOUNT_MODE).read_text().strip() if (d / start.MOUNT_MODE).exists() else ""
         answer = post_result(
             f"{self.base}/pair/result",
@@ -474,6 +479,7 @@ class Pairing:
         if answer.get("ok") is not True:
             step = answer.get("step")
             raise Failed(step if isinstance(step, str) and step else "The Sender's tests failed.")
+        log("Pairing: the Sender's tests passed too.")
 
     def _make_names_key(self, provisional: st.KeeperState) -> str:
         if start.BC_CONFIG.exists():
@@ -496,7 +502,7 @@ class Pairing:
 
         def step(name: str, ok: bool, message: str) -> str | None:
             results[name] = ok
-            log(f"test {name}: {'ok' if ok else 'FAILED'}")
+            log(f"Pairing test, {pc.check_words(name)}: {'passed' if ok else 'FAILED. ' + message}")
             return None if ok else message
 
         d = self.directory
@@ -609,7 +615,7 @@ def run(directory: Path, text: str, now: Callable[[], float] = time.time) -> int
     except (Failed, st.StateError) as exc:
         attempt.stop_helpers()
         attempt.undo()
-        print(f"Pairing failed: {exc}")
+        log(f"Pairing failed: {exc}")
         print(FAILED)
         return 2
     except BaseException:

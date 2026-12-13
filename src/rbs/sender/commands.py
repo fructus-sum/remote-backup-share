@@ -48,6 +48,14 @@ ACTIONS = frozenset(
         "email-confirm",
     }
 )
+_ASKED = {
+    "stop-approve": "asked to approve a safety stop",
+    "email-save": "sent its email settings",
+    "email-save-confirm": "sent its email settings and asked for a confirmation code",
+    "email-test": "asked for a test email",
+    "email-confirm-send": "asked for an email confirmation code",
+    "email-confirm": "sent the email confirmation code",
+}
 _STOP_ID = re.compile(r"[a-z0-9][a-z0-9_-]*-[0-9]{8}T[0-9]{6}Z")
 _MASKED = re.compile(r"(?:[!-?A-~])?\*{3}@[A-Za-z0-9.-]+")
 _KEY = re.compile(r"ssh-ed25519 ([A-Za-z0-9+/=]+)")
@@ -243,5 +251,8 @@ class Runner:
                 if send_code and answer.result == "code_sent":
                     self.cooldown[keeper.id] = time.monotonic() + 60
                 self.active.remove(keeper.id)
-        pairing.log(f"Keeper command {action}: {answer.result}")
+        from rbs.sender import web_commands  # the page's own texts (it imports this module)
+
+        said = web_commands.ANSWER_TEXT.get(answer.result, "It gave no usable answer.")
+        pairing.log(f"Keeper {keeper.name}: {_ASKED.get(action, action)}. {said}")
         return answer

@@ -40,6 +40,7 @@ from urllib.parse import urlencode
 import yaml
 
 from rbs import folderlist as fl
+from rbs import logs, proc
 from rbs import state as st
 from rbs.keeper import commands, endpoint, render, watch
 from rbs.proc import run
@@ -54,7 +55,7 @@ PLACEHOLDER_NAME = "Waiting for folders"
 
 
 def log(message: str) -> None:
-    print(f"keeper: {message}", flush=True)
+    logs.log("keeper", message)
 
 
 def fetch(state: st.KeeperState, seconds: float = ASK_SECONDS) -> tuple[object, int]:
@@ -313,7 +314,7 @@ def heal_share(
     directory: Path,
     state: st.KeeperState,
     stale: Callable[[], bool] = share_is_stale,
-    run_cmd: Callable = run,
+    run_cmd: Callable = proc.run_captured,
 ) -> bool:
     """Mount the share again if it went stale. Returns True when it did."""
     if not stale():
