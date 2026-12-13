@@ -7,6 +7,7 @@ The email hold guarantees no backup runs until an address is confirmed.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,10 @@ def prepare_folders() -> None:
     install("0750", "root:backup-controller", "/mnt/sources")
     install("0755", "root:root", render.SOURCE_DIR)
     Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
+    # The remote screen's dtach socket: emptied at every start, so a socket left by an earlier run
+    # cannot block a new screen.
+    shutil.rmtree(render.SCREEN_DIR, ignore_errors=True)
+    install("0700", f"{render.REMOTE_USER}:{render.REMOTE_USER}", render.SCREEN_DIR)
 
 
 def wireguard_configure(

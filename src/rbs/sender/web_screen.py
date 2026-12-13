@@ -42,9 +42,18 @@ ASSETS = {  # URL name -> (file, content type)
 }
 
 REASONS = {
-    "ended": "The remote screen has closed.",
-    "idle": "The remote screen has closed, because nothing was typed for 30 minutes.",
-    "logout": "The remote screen has closed, because you were logged out.",
+    "ended": (
+        "The remote screen has closed. Anything you started keeps running on the Keeper: "
+        "open the remote screen again to see it."
+    ),
+    "idle": (
+        "The remote screen has closed, because nothing was typed for 30 minutes. Anything you "
+        "started keeps running on the Keeper: open the remote screen again to see it."
+    ),
+    "logout": (
+        "The remote screen has closed, because you were logged out. Anything you started keeps "
+        "running on the Keeper: open the remote screen again to see it."
+    ),
     "unreachable": (
         "The Sender could not reach this Keeper, so the remote screen has closed. Is the "
         "Keeper switched on and running?"

@@ -880,3 +880,11 @@ def test_names_are_decrypted_with_the_jobs_folder_in_front():
     seen.clear()
     web_stops.clean(data, decrypt, {})  # an unknown job: the path as it came
     assert seen == ["aaa/bbb"]
+
+
+def test_the_closing_texts_say_that_started_work_keeps_running():
+    from rbs.sender import web_screen
+
+    for why in ("ended", "idle", "logout"):
+        assert "keeps running on the Keeper" in web_screen.REASONS[why]
+    assert "30 minutes" in web_screen.REASONS["idle"]

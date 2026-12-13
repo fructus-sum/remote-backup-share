@@ -11,7 +11,7 @@ RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
       wireguard-tools wireguard-go cifs-utils openssh-server openssh-client sudo nftables \
-      tini iproute2 rsync procps ca-certificates \
+      tini iproute2 rsync procps dtach ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 # The three accounts Backup Controller needs, plus the one the remote screen signs in as.

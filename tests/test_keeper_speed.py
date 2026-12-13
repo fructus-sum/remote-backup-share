@@ -84,3 +84,25 @@ def test_a_bad_speed_stops_before_anything_starts(state, tmp_path, monkeypatch):
     monkeypatch.setattr(start, "prepare_folders", lambda: pytest.fail("started"))
     with pytest.raises(st.StateError, match="MAX_TRANSFER_SPEED_MBPS"):
         start.start(tmp_path)
+
+
+def test_start_makes_the_remote_screen_folder_fresh_every_time(tmp_path, monkeypatch):
+    folder = tmp_path / "rbs-screen"
+    folder.mkdir()
+    (folder / "screen.sock").write_text("left over")
+    monkeypatch.setattr(start.render, "SCREEN_DIR", str(folder))
+    calls = []
+    monkeypatch.setattr(start, "run", lambda args, **kwargs: calls.append(args))
+    start.prepare_folders()
+    assert not folder.exists()
+    assert [
+        "install",
+        "-d",
+        "-m",
+        "0700",
+        "-o",
+        "rbs-remote",
+        "-g",
+        "rbs-remote",
+        str(folder),
+    ] in calls

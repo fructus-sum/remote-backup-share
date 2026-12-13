@@ -18,6 +18,8 @@ FOLDERS_PORT = 7481  # the Sender's folder list
 SMB_CREDENTIALS = "/var/lib/rbs/smb.credentials"
 BACKUPCTL = "/usr/local/bin/backupctl"
 REMOTE_USER = "rbs-remote"
+SCREEN_DIR = "/run/rbs-screen"
+SCREEN_SOCKET = f"{SCREEN_DIR}/screen.sock"
 SSH_DIR = "/var/lib/rbs/ssh"
 SSH_HOST_KEY = f"{SSH_DIR}/ssh_host_ed25519_key"
 SSHD_CONFIG = "/etc/ssh/rbs_sshd_config"
@@ -235,7 +237,9 @@ PidFile /run/rbs-sshd.pid
 
 
 def forced_command() -> str:
-    return f"sudo -n {BACKUPCTL} tui --remote"
+    """The screen runs inside dtach: closing the connection only detaches, so whatever it started
+    keeps running and the next connection attaches to the same screen. The sudo line is the same."""
+    return f"dtach -A {SCREEN_SOCKET} -E -z -r ctrl_l sudo -n {BACKUPCTL} tui --remote"
 
 
 def render_authorized_keys(state: KeeperState, commands_key: str = "") -> str:
