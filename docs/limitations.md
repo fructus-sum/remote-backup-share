@@ -17,7 +17,7 @@ For everyone. This page covers what the backups preserve and the limits of the S
 
 ## Links
 
-**Symbolic links** are left out of backups. The Sender counts them and says so ("N links are not backed up", on its page and in its log). The files they point to are backed up if they are in `/data`. The Sender never follows a link, so a link can't lead a Keeper outside your files.
+If a Keeper cannot copy **symbolic links**, the Sender counts the links that could not be copied in the folders you back up. Links left out by a skip rule do not count. **Your files** shows their paths grouped by folder. The log reports the count when it changes. The files they point to are backed up if they are in `/data`. The Sender never follows a link, so a link can't lead a Keeper outside your files.
 
 ## Files that change during a backup
 

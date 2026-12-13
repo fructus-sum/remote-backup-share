@@ -45,7 +45,7 @@ The remote screen is the Keeper's own backup program screen, reached over SSH th
 
 - The login key can do nothing else: it starts that screen only, with no shell, no forwarding of any kind and no environment settings from the login. The Sender checks the Keeper's host key.
 - A second SSH key lets the web page approve stops and set up alert email. It can only do those two things. The Sender checks the Keeper’s host key for these requests too.
-- The remote screen needs your web login, and it ends after 30 minutes without typing. Only one screen per Keeper is open at a time.
+- The remote screen needs your web login. Leaving the page or going 30 minutes without typing disconnects your browser. The screen keeps running on the Keeper, so a backup or setup step started there carries on. Open the remote screen again to return to the same screen. Quitting from the remote screen ends it. Only one screen per Keeper is open at a time.
 - The Keeper sets its own storage limit. See [Deleting old backup data](keeper.md#deleting-old-backup-data) for the deletions the owner can schedule.
 - Changes that could lose backups or move the alert emails need a code that is emailed to the alert address first. On an updated Keeper, approving a safety stop needs a code sent to the confirmed alert address, whether you use the web page or the remote screen. This protects against someone using your Sender's web page without access to your mailbox.
 - The Keeper can only back up the Sender's share folder. Adding a job for any other folder on the Keeper is refused.

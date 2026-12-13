@@ -6,7 +6,7 @@ For the friend who keeps a copy of someone else's files. You do not need to unde
 
 You keep a locked (encrypted) copy of a friend's files on your NAS or computer, in dated versions. **You can't read the files, and nobody who has your NAS can.** If your friend's NAS is lost, they ask you for a copy.
 
-The Keeper in release 0.1.21 uses Backup Controller 0.7.1.
+The Keeper in release 0.1.22 uses Backup Controller 0.7.1.
 
 You need Docker and enough free space for your friend’s files and the copies you keep. Ask your friend how much space their files take. The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
 
@@ -57,7 +57,7 @@ Agree on how much space your friend needs and what storage you provide (single d
 
 ## Speed limit
 
-`MAX_TRANSFER_SPEED_MBPS` is the most backup speed, in megabits per second (like your broadband speed), for example `20`. Empty or 0 means no limit. It caps how fast backups arrive, so a first backup does not swamp your internet or NAS. Change it and restart the container. The log says "Incoming backups are limited to N Mbit/s." or "Incoming backups are not speed-limited." If your system can't set it, the log says so and backups run at full speed. If your friend limits the Sender's upload too, the lower limit applies. The value must be a whole number up to 10000.
+`MAX_TRANSFER_SPEED_MBPS` is the most backup speed, in megabits per second (like your broadband speed), for example `20`. Empty or 0 means no limit. It caps how fast backups arrive, so a first backup does not swamp your internet or NAS. Change it and restart the container. The log says "Incoming backups are limited to N Mbit/s." or "Incoming backups are not speed-limited." Speed limits work on Unraid too. If the limit can't be set, the log says so in one line and backups run at full speed. You can use your router's own limit. If your friend limits the Sender's upload too, the lower limit applies. The value must be a whole number up to 10000.
 
 ## Email alerts
 
@@ -65,7 +65,9 @@ The Keeper sends its alerts (failed backups, safety stops, a monthly report) to 
 
 ## Changing the backup rules
 
-The rules for each folder (when, how many copies, snapshot or mirror, what is left out, safety stop limits) are changed on the backup program's screen. Your friend can choose **Open the remote screen** on your Keeper’s page. You can open it on the Keeper's own terminal:
+The rules for each folder (when, how many copies, snapshot or mirror, what is left out, safety stop limits) are changed on the backup program's screen. Your friend can choose **Open the remote screen** on your Keeper’s page. Leaving the page or going 30 minutes without typing disconnects your browser. The screen keeps running on the Keeper, so a backup or setup step started there carries on. Open the remote screen again to return to the same screen. Quitting from the remote screen ends it.
+
+You can open it on the Keeper's own terminal:
 
 ```
 docker exec -it rbs-keeper backupctl tui
