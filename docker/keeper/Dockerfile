@@ -1,6 +1,6 @@
 # The Keeper image. Build it with scripts/build-keeper.sh (it fetches the pinned Backup
 # Controller wheel into vendor/ first).
-FROM python:3.13.9-slim-trixie
+FROM python:3.13.18-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
       org.opencontainers.image.licenses="GPL-3.0-or-later" \
       org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender"
@@ -8,6 +8,7 @@ LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-bac
 ENV TZ=Europe/London
 
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
       wireguard-tools wireguard-go cifs-utils openssh-server openssh-client sudo nftables \
       tini iproute2 rsync procps ca-certificates \
@@ -31,7 +32,10 @@ RUN pip install --no-cache-dir /tmp/bc/backup_controller-0.7.0-py3-none-any.whl 
 COPY pyproject.toml README.md /src/
 COPY LICENSE /usr/share/doc/rbs/LICENSE
 COPY src /src/src
-RUN pip install --no-cache-dir /src && rm -rf /src
+# pip is only needed to build the image: remove it and its bundled copy, so their own
+# packages (which nothing here uses) are not shipped.
+RUN pip install --no-cache-dir /src && rm -rf /src \
+ && pip uninstall -y pip && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled
 
 ENV PYTHONUNBUFFERED=1
 VOLUME ["/etc/backup-controller", "/var/lib/backup-controller", "/var/log/backup-controller", \
