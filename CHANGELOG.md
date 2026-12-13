@@ -13,8 +13,9 @@ All notable changes to this project are listed here, newest first. The format fo
 
 ### Changed
 
-- The Keeper now uses Backup Controller 0.7.1. It keeps the mail server's reason when email
-  fails, and a confirmed email code no longer counts towards the limit of three requests an hour.
+- The Keeper now uses Backup Controller 0.7.2. It keeps the mail server's reason when email
+  fails, a confirmed email code no longer counts towards the limit of three requests an hour,
+  and it emails at once when a backup stopped by a power cut starts again.
 - The remote screen keeps running on the Keeper when you leave the page or after 30 minutes
   without typing. A backup or setup step started there carries on, and reopening the screen
   takes you back to it. Quitting from the remote screen ends it.

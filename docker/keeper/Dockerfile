@@ -25,8 +25,8 @@ RUN groupadd --system backup-readers \
  && mkdir -p /run/sshd
 
 # Backup Controller, from the wheel built by scripts/fetch-bc.sh, with the encryption extra.
-COPY vendor/backup_controller-0.7.1-py3-none-any.whl /tmp/bc/
-RUN pip install --no-cache-dir /tmp/bc/backup_controller-0.7.1-py3-none-any.whl "cryptography>=42,<47" \
+COPY vendor/backup_controller-0.7.2-py3-none-any.whl /tmp/bc/
+RUN pip install --no-cache-dir /tmp/bc/backup_controller-0.7.2-py3-none-any.whl "cryptography>=42,<47" \
  && rm -rf /tmp/bc
 
 COPY pyproject.toml README.md /src/
