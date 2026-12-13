@@ -413,7 +413,7 @@ def apply_upload_limit(mbps: int | None, runner: Callable = run) -> None:
     (None: no cap). If the host cannot do it, say so and carry on."""
     speed.apply_limit(
         mbps,
-        render.upload_limit_commands(mbps),
+        *render.upload_limit_commands(mbps),
         runner,
         log,
         limited="Uploads to Keepers are limited to {mbps} Mbit/s in total.",

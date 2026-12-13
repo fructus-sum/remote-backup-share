@@ -30,7 +30,8 @@ def quietly(command: list[str]) -> list[str]:
 
 def apply_limit(
     mbps: int | None,
-    commands: list[list[str]],
+    clears: list[list[str]],
+    attempts: list[list[list[str]]],
     runner: Callable,
     log: Callable[[str], None],
     *,
@@ -38,14 +39,26 @@ def apply_limit(
     unlimited: str,
     failed: str,
 ) -> None:
-    """Run `commands` (the first clears any old cap and may fail). If the host cannot do it,
-    say so and carry on: backups never stop because of this."""
-    runner(quietly(commands[0]), check=False)
-    try:
-        for command in commands[1:]:
-            runner(command)
-    except (StateError, OSError):
-        runner(quietly(commands[0]), check=False)
-        log(failed)
+    """Clear any old cap with `clears` (they may fail when there is none), then try each
+    attempt (a list of `tc` commands) in turn: kernels differ in which `tc` parts they have.
+    The first that works wins. If none does, say so and carry on: backups never stop because
+    of this. No `tc` error text reaches the log."""
+
+    def clear() -> None:
+        for command in clears:
+            runner(quietly(command), check=False)
+
+    clear()
+    for attempt in attempts:
+        try:
+            for command in attempt:
+                runner(quietly(command))
+        except (StateError, OSError):
+            clear()
+            continue
+        log(limited.format(mbps=mbps))
         return
-    log(limited.format(mbps=mbps) if mbps else unlimited)
+    if attempts:
+        log(failed)
+    else:
+        log(unlimited)

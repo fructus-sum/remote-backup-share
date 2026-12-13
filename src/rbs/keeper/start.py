@@ -166,7 +166,7 @@ def apply_speed_limit(mbps: int | None, runner: Callable = run) -> None:
     host cannot do it, say so and carry on: backups never stop because of this."""
     speed.apply_limit(
         mbps,
-        render.speed_limit_commands(mbps),
+        *render.speed_limit_commands(mbps),
         runner,
         log,
         limited="Incoming backups are limited to {mbps} Mbit/s.",

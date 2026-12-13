@@ -16,20 +16,38 @@ FOLDERS_PORT = 7481  # the folder list a paired Keeper asks for (see sender/fold
 WEB_PORT = 8080  # the web page, reachable from the home network only (never from the tunnel)
 
 
-def upload_limit_commands(mbps: int | None) -> list[list[str]]:
-    """The `tc` lines for wg0. The first clears any old cap (it may fail when there is none);
-    the second shapes everything the Sender sends into the tunnel to `mbps`: it queues what is
-    too fast instead of dropping it. The burst is about 250 ms of data (at least 32 KB)."""
-    commands = [["tc", "qdisc", "del", "dev", WG_INTERFACE, "root"]]
-    if mbps:
-        burst = max(32768, mbps * 31250)
-        commands.append(
-            [
-                *("tc", "qdisc", "add", "dev", WG_INTERFACE, "root", "tbf"),
-                *("rate", f"{mbps}mbit", "burst", str(burst), "latency", "400ms"),
-            ]
-        )
-    return commands
+# Classic BPF that accepts every packet: for kernels without the `tbf` queue.
+BPF_ACCEPT_ALL = "1,6 0 0 4294967295,"
+
+
+def upload_limit_commands(
+    mbps: int | None,
+) -> tuple[list[list[str]], list[list[list[str]]]]:
+    """The `tc` lines for wg0: the commands that clear any old cap, and the ways to cap
+    everything the Sender sends into the tunnel to `mbps`, to try in turn (kernels differ in
+    which parts they have). The first shapes: it queues what is too fast instead of dropping
+    it. The second drops what is too fast. The burst is about 250 ms of data (at least 32 KB)."""
+    dev = WG_INTERFACE
+    clears = [
+        ["tc", "qdisc", "del", "dev", dev, "root"],
+        ["tc", "qdisc", "del", "dev", dev, "clsact"],
+    ]
+    if not mbps:
+        return clears, []
+    burst = max(32768, mbps * 31250)
+    police = ["action", "police", "rate", f"{mbps}mbit", "burst", str(burst), "drop"]
+    shape = [
+        *("tc", "qdisc", "add", "dev", dev, "root", "tbf"),
+        *("rate", f"{mbps}mbit", "burst", str(burst), "latency", "400ms"),
+    ]
+    filt = ["tc", "filter", "add", "dev", dev, "egress", "protocol", "all", "prio", "1"]
+    return clears, [
+        [shape],
+        [
+            ["tc", "qdisc", "add", "dev", dev, "clsact"],
+            [*filt, "bpf", "bytecode", BPF_ACCEPT_ALL, *police],
+        ],
+    ]
 
 
 def render_wg_conf(

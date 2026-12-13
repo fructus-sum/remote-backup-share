@@ -38,22 +38,28 @@ def parse_limit(value: str | None) -> str:
     return f"{int(text)}GB"
 
 
-def speed_limit_commands(mbps: int | None) -> list[list[str]]:
-    """The `tc` lines for wg0. The first clears any old limit (it may fail when there is
-    none); the rest cap everything arriving through the tunnel. The burst is about 250 ms of
-    data (a smaller one made TCP back off, so 8 Mbit/s gave only about 4), at least 32 KB."""
-    commands = [["tc", "qdisc", "del", "dev", "wg0", "ingress"]]
-    if mbps:
-        burst = max(32768, mbps * 31250)
-        commands += [
-            ["tc", "qdisc", "add", "dev", "wg0", "handle", "ffff:", "ingress"],
-            [
-                *("tc", "filter", "add", "dev", "wg0", "parent", "ffff:"),
-                *("protocol", "all", "prio", "1", "matchall"),
-                *("action", "police", "rate", f"{mbps}mbit", "burst", str(burst), "drop"),
-            ],
-        ]
-    return commands
+# Classic BPF that accepts every packet: for kernels without the `matchall` filter.
+BPF_ACCEPT_ALL = "1,6 0 0 4294967295,"
+
+
+def speed_limit_commands(
+    mbps: int | None,
+) -> tuple[list[list[str]], list[list[list[str]]]]:
+    """The `tc` lines for wg0: the commands that clear any old limit, and the ways to cap
+    everything arriving through the tunnel, to try in turn (kernels differ in which filter
+    they have). The burst is about 250 ms of data (a smaller one made TCP back off, so
+    8 Mbit/s gave only about 4), at least 32 KB."""
+    clears = [["tc", "qdisc", "del", "dev", "wg0", "ingress"]]
+    if not mbps:
+        return clears, []
+    burst = max(32768, mbps * 31250)
+    qdisc = ["tc", "qdisc", "add", "dev", "wg0", "handle", "ffff:", "ingress"]
+    police = ["action", "police", "rate", f"{mbps}mbit", "burst", str(burst), "drop"]
+    base = ["tc", "filter", "add", "dev", "wg0", "parent", "ffff:", "protocol", "all", "prio", "1"]
+    return clears, [
+        [qdisc, [*base, "matchall", *police]],
+        [qdisc, [*base, "bpf", "bytecode", BPF_ACCEPT_ALL, *police]],
+    ]
 
 
 def render_bc_config(state: KeeperState, timezone: str = "Europe/London") -> str:

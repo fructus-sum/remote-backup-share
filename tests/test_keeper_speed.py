@@ -9,15 +9,38 @@ def test_a_failing_tc_is_said_plainly_and_does_not_stop_the_start(capsys):
 
     def runner(cmd, *, input_text=None, check=True):
         calls.append(cmd)
-        if cmd[1] == "filter" and check:
+        if cmd[5] == "filter" and check:
             raise st.StateError("failed")
         return 1
 
     start.apply_speed_limit(20, runner)
     out = capsys.readouterr().out
+    assert out.count("could not be set") == 1
     assert "The speed limit could not be set on this system, so backups run at full speed." in out
     assert calls[0][-6:-3] == ["tc", "qdisc", "del"]
-    assert calls[0][:3] == ["sh", "-c", 'exec "$@" 2>/dev/null']  # no error text for a missing cap
+    assert all(c[:3] == ["sh", "-c", 'exec "$@" 2>/dev/null'] for c in calls)  # no tc error text
+    assert calls[-1][-3:] == ["dev", "wg0", "ingress"]  # everything cleared again
+    assert sum("matchall" in c for c in calls) == 1 and sum("bpf" in c for c in calls) == 1
+
+
+def test_the_bpf_filter_is_tried_when_matchall_is_missing(capsys):
+    calls = []
+
+    def runner(cmd, *, input_text=None, check=True):
+        calls.append(cmd)
+        if "matchall" in cmd and check:
+            raise st.StateError("failed")
+        return 0
+
+    start.apply_speed_limit(20, runner)
+    assert "Incoming backups are limited to 20 Mbit/s." in capsys.readouterr().out
+    assert "1,6 0 0 4294967295," in calls[-1]  # one argument, no shell quoting
+
+
+def test_matchall_is_enough_when_it_works(capsys):
+    calls = []
+    start.apply_speed_limit(20, lambda cmd, *, input_text=None, check=True: calls.append(cmd))
+    assert not any("bpf" in c for c in calls)
 
 
 def test_the_limit_is_logged(capsys):
