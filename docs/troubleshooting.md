@@ -6,7 +6,7 @@ For anyone with a problem. Each entry starts with what you see, then what to do.
 
 Run `docker logs rbs-sender` or `docker logs rbs-keeper` on the machine running that container. In Unraid, open the container's log from the **Docker** tab.
 
-Each line starts with the date and time, then says whether it came from the Sender or the Keeper. Look for each pairing or setup step, its result and the reason if it failed. The log also notes when a Keeper connects, goes quiet or comes back, and what the owner does on the web page. Routine messages from the programs that handle encryption and sharing are hidden. Their warnings and errors start with “encrypted view says:” or “file share says:”. Passwords, codes, keys and file names are never logged.
+Each line starts with the date and time, then says whether it came from the Sender or the Keeper. Look for each pairing or setup step, its result and the reason if it failed. The log also notes when a Keeper connects, goes quiet or comes back, and what the owner does on the web page. Routine messages from the programs that handle encryption, sharing and backing up are hidden, and the backup program's results name each folder, for example “Folder 'photos': backed up.”. Their warnings and errors start with “encrypted view says:”, “file share says:” or “Backup program says:”. Passwords, codes, keys and file names are never logged.
 
 Here are four log messages with example times.
 

@@ -6,7 +6,7 @@ For the friend who keeps a copy of someone else's files. You do not need to unde
 
 You keep a locked (encrypted) copy of a friend's files on your NAS or computer, in dated versions. **You can't read the files, and nobody who has your NAS can.** If your friend's NAS is lost, they ask you for a copy.
 
-The Keeper in release 0.1.22 uses Backup Controller 0.7.2.
+The Keeper in release 0.1.23 uses Backup Controller 0.7.3.
 
 You need Docker and enough free space for your friend’s files and the copies you keep. Ask your friend how much space their files take. The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
 
@@ -53,7 +53,7 @@ To hand a copy to your friend, see [Getting your files back](restore.md#part-1-f
 
 Agree on how much space your friend needs and what storage you provide (single disk, RAID array or ZFS mirror, for example). Allow room for the first copy and its history, and ensure the disk has enough free space. If you swap backups, the allowances need not match; each person controls their own Keeper's limit.
 
-`KEEPER_LIMIT_GB` is the most the backups may use, in whole gigabytes (for example `500`). Empty means no limit. It is applied at every start, so change it and restart the container. It is not shown or changeable from the remote screen. If the limit would be passed, copies are skipped and your friend's Sender says "The Keeper is short of space, so copies are being skipped."
+`KEEPER_LIMIT_GB` is the most the backups may use, in whole gigabytes (for example `500`). Empty means no limit. It is applied at every start, so change it and restart the container. The log says "Backups may use up to 500 GB." when it changed, and says nothing when it is the same. It is not shown or changeable from the remote screen. If the limit would be passed, copies are skipped and your friend's Sender says "The Keeper is short of space, so copies are being skipped."
 
 ## Speed limit
 

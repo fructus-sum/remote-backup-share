@@ -913,3 +913,21 @@ def test_no_summary_is_logged_before_the_keeper_has_answered(app, clock):
     mon, logged = silent_monitor(app, clock)
     mon.refresh()
     assert not any(m.startswith("Keeper Sam:") for m in logged if "private tunnel" not in m)
+
+
+def test_an_outage_is_logged_once(app, clock):
+    one_keeper(app, 100, clock)
+    shake = {"at": clock() - 5}
+    logged = []
+    mon = web_status.Monitor(
+        app, now=clock, get_handshakes=lambda: {key(2): shake["at"]},
+        get_status=lambda keeper: {"jobs": []} if clock() - shake["at"] < 60 else None,
+        log=logged.append,
+    )  # fmt: skip
+    mon.refresh()
+    logged.clear()
+    shake["at"] = clock() - 1000  # the private connection goes down
+    mon.refresh()
+    mon.refresh()
+    lines = [m for m in logged if m.startswith("Keeper ")]
+    assert len(lines) == 1 and "Can't reach this Keeper" in lines[0]

@@ -36,6 +36,10 @@ RESULTS = frozenset(
         "saved",
         "sent",
         "confirmed",
+        "started",
+        "nothing_to_do",
+        "busy",
+        "paused",
     }
 )
 ACTIONS = frozenset(
@@ -46,6 +50,7 @@ ACTIONS = frozenset(
         "email-test",
         "email-confirm-send",
         "email-confirm",
+        "run-missed",
     }
 )
 _ASKED = {
@@ -55,6 +60,7 @@ _ASKED = {
     "email-test": "asked for a test email",
     "email-confirm-send": "asked for an email confirmation code",
     "email-confirm": "sent the email confirmation code",
+    "run-missed": "asked to run the missed backups",
 }
 _STOP_ID = re.compile(r"[a-z0-9][a-z0-9_-]*-[0-9]{8}T[0-9]{6}Z")
 _MASKED = re.compile(r"(?:[!-?A-~])?\*{3}@[A-Za-z0-9.-]+")
@@ -133,6 +139,7 @@ class Answer:
     result: str = "unreadable"
     tries_left: int | None = None
     to: str = ""
+    jobs: int | None = None
 
 
 def parse_answer(data: bytes) -> Answer:
@@ -149,10 +156,12 @@ def parse_answer(data: bytes) -> Answer:
         return Answer()
     tries = reply.get("tries_left")
     to = reply.get("to")
+    jobs = reply.get("jobs")
     return Answer(
         result,
         tries if type(tries) is int and 0 <= tries <= 10 else None,
         to if isinstance(to, str) and len(to) < 100 and _MASKED.fullmatch(to) else "",
+        jobs if type(jobs) is int and jobs >= 0 else None,
     )
 
 
@@ -206,6 +215,22 @@ def _exchange(argv: list[str], payload: bytes) -> Answer:
                 child.kill()
 
 
+def _log_answer(keeper: store.Keeper, action: str, answer: Answer) -> None:
+    from rbs.sender import web_commands  # the page's own texts (it imports this module)
+
+    asked = _ASKED.get(action, action)
+    if action == "run-missed":
+        _, said = web_commands.RUN_MISSED_FEEDBACK.get(
+            answer.result, web_commands.RUN_MISSED_FEEDBACK["unreadable"]
+        )
+        if answer.result == "started":
+            said = f"started {answer.jobs}." if answer.jobs is not None else "started."
+        pairing.log(f"Keeper {keeper.name}: {asked}: {said}")
+    else:
+        said = web_commands.ANSWER_TEXT.get(answer.result, "It gave no usable answer.")
+        pairing.log(f"Keeper {keeper.name}: {asked}. {said}")
+
+
 class Runner:
     def __init__(self, directory: Path):
         self.directory = directory
@@ -225,11 +250,18 @@ class Runner:
             now = time.monotonic()
             self.cooldown = {key: until for key, until in self.cooldown.items() if until > now}
             if keeper.id in self.active or (send_code and keeper.id in self.cooldown):
+                if action == "run-missed":  # "busy" would read as "a backup is running"
+                    answer = Answer("cooldown")
+                    _log_answer(keeper, action, answer)
+                    return answer
                 return Answer("cooldown" if send_code else "busy")
             self.active.add(keeper.id)
         answer = Answer()
         try:
             if not ready(self.directory, keeper):
+                if action == "run-missed":
+                    _log_answer(keeper, action, answer)
+                    return answer
                 return Answer("refused")
             payload = json.dumps({**fields, "action": action}).encode("utf-8") + b"\n"
             if len(payload) > 16384:
@@ -243,7 +275,7 @@ class Runner:
                     fields.get(name) and str(fields[name]) in answer.to
                     for name in ("code", "password")
                 ):
-                    answer = Answer(answer.result, answer.tries_left)
+                    answer = Answer(answer.result, answer.tries_left, jobs=answer.jobs)
         except (OSError, ValueError, subprocess.SubprocessError):
             answer = Answer()
         finally:
@@ -251,8 +283,5 @@ class Runner:
                 if send_code and answer.result == "code_sent":
                     self.cooldown[keeper.id] = time.monotonic() + 60
                 self.active.remove(keeper.id)
-        from rbs.sender import web_commands  # the page's own texts (it imports this module)
-
-        said = web_commands.ANSWER_TEXT.get(answer.result, "It gave no usable answer.")
-        pairing.log(f"Keeper {keeper.name}: {_ASKED.get(action, action)}. {said}")
+        _log_answer(keeper, action, answer)
         return answer

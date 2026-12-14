@@ -12,6 +12,8 @@
 #   6. the Sender moves while the tunnel is healthy
 #   7. a new name and port are learned and used, and a stopped Keeper uses SENDER_ADDRESS
 #   8. with wg0 down, a request to port 7481 cannot leave on the Docker network
+#   9. the Sender is away for 2 minutes during a copy: the job waits to retry with no failure email,
+#      and "Run missed backups" (the Sender's own command) finishes it
 # The Sender runs with the built-in WireGuard (so 5 can test it); the Keepers use the kernel's.
 # The RBS_TEST_TUNNEL_* settings shorten the waits (a handshake renews about every 2 minutes, so
 # "lost contact" still takes 1 to 3 minutes to be noticed).
@@ -301,6 +303,180 @@ fi
 kx K nft delete table ip lan_test
 kx K ip link set wg0 up
 kx K ip route replace 10.254.0.1/32 dev wg0
+
+# --- 9. the share is lost during a copy, then "Run missed backups" -----------------------------
+
+echo "== 9. the share is lost during a copy; the job waits to retry; Run missed backups finishes it"
+# Real incident (issue 12): the Sender's address changed at night, the tunnel was away about ten
+# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.3 the
+# job goes on the 15-minute retry list instead, with no failure email, and the owner can press
+# "Run missed backups" on the Sender's page. K (email on, into a mail catcher) copies a file that is
+# slow to copy; the Sender leaves the network for 2 minutes and comes back with the same address.
+JOB="$(jid)"
+NKEY="$(kx K cat /etc/backup-controller/names-endpoint.key 2>/dev/null)"
+feed() { # K's /v1/status, asked from the Sender through the tunnel as its page does
+  sx python -c 'import sys, urllib.request
+request = urllib.request.Request("http://10.254.0.2:8091/v1/status", headers={"Authorization": "Bearer " + sys.argv[1]})
+sys.stdout.write(urllib.request.urlopen(request, timeout=5).read().decode())' "$NKEY"
+}
+job_is() { # field json-value: the job's field in K's /v1/status feed has this value
+  feed | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+j = next(j for j in d["jobs"] if j["id"] == sys.argv[1])
+sys.exit(json.dumps(j[sys.argv[2]]) != sys.argv[3])' "$JOB" "$1" "$2"
+}
+job_field() { feed | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print(next(j for j in d["jobs"] if j["id"] == sys.argv[1])[sys.argv[2]])' "$JOB" "$1"; }
+copying_now() { feed | python3 -c 'import json, sys; sys.exit(not json.load(sys.stdin).get("running"))' && kx K pgrep -x rsync; }
+events() { # type [during_run]: K's events of this type for the job (one JSON line each)
+  kx K cat /var/log/backup-controller/events-current.jsonl | python3 -c 'import json, sys
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("type") == sys.argv[1] and (e.get("job") == sys.argv[2] or not e.get("job")):
+        print(line.strip())' "$1" "$JOB"
+}
+failure_mails() { # how many failure emails: a "backup failed" subject in the catcher, a failed:* notice, or a send error
+  { kx K sh -c 'grep -h "^Subject" /marks/mail/*.eml 2>/dev/null'
+    kx K grep -hE '"type":"notification_failed"|"dedup_key":"failed:' /var/log/backup-controller/events-current.jsonl; } |
+    grep -cE 'backup failed|notification_failed|"dedup_key":"failed:'
+}
+mail_subjects() { kx K sh -c 'grep -h "^Subject" /marks/mail/*.eml 2>/dev/null' | sed 's/^Subject: //' | tr '\n' '|'; }
+mail_count() { kx K sh -c 'ls /marks/mail 2>/dev/null | wc -l'; }
+run_missed() { # the Sender's own command channel, as its page uses it: prints "<result> <jobs>"
+  sx python -c 'import sys
+from pathlib import Path
+from rbs.sender import commands, store
+directory = Path("/appdata")
+keeper = next(k for k in store.load(directory) if k.name == sys.argv[1])
+answer = commands.Runner(directory).run(keeper, "run-missed", {})
+print(answer.result, answer.jobs)' K | tail -n 1 # (the Sender also logs the answer to its output)
+}
+commands_ready() { sx python -c 'import sys
+from pathlib import Path
+from rbs.sender import commands, store
+directory = Path("/appdata")
+sys.exit(not commands.ready(directory, next(k for k in store.load(directory) if k.name == "K")))'; }
+page_home() { wcl GET /; }
+page_has() { page_home | grep -q "$1"; }
+described() { # "<level>|<words>": what the Sender's own status words (web_status.describe) make of K's feed
+  feed | sx python -c 'import json, sys, time
+from rbs.sender import web_status
+now = time.time()
+row = web_status.describe(now, now, json.load(sys.stdin))
+print(row.level + "|" + row.text)'
+}
+described_is() { [ "$(described | sed 's/|.*//')" = "$1" ]; }
+mail_seen() { [ "$(mail_count)" -ge 1 ]; }
+
+# The Sender here may be a new container: give it the page client and log in again.
+docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/null
+wcl POST /login "password=$PW" >/dev/null
+# Email on in K, into Backup Controller's own mail catcher (plain, on 127.0.0.1:2525 in K), so a
+# failure email would show: a message in the catcher, or a notification event.
+git -C "$HOME/code/BackupController" show v0.7.3:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
+docker cp "$WORK/mailsink.py" "$(kname K):/tmp/mailsink.py" >/dev/null
+kx K sh -c 'cat > /etc/backup-controller/smtp.credentials <<CRED
+host = 127.0.0.1
+port = 2525
+security = none
+from_addr = backup@example.org
+CRED
+chown backup-controller:backup-controller /etc/backup-controller/smtp.credentials
+chmod 0600 /etc/backup-controller/smtp.credentials'
+kx K python - <<'PY'
+import yaml
+path = "/etc/backup-controller/config.yaml"
+with open(path, encoding="utf-8") as handle:
+    config = yaml.safe_load(handle)
+config["notifications"]["email"].update(enabled=True, to="owner@example.org")
+with open(path, "w", encoding="utf-8") as handle:  # same file, so its owner and mode stay
+    yaml.safe_dump(config, handle, sort_keys=False, default_flow_style=False)
+PY
+docker exec -d "$(kname K)" python /tmp/mailsink.py
+# The owner's step (confirming the test email) is simulated, so the Sender's page can show green.
+kx K python -c 'from backup_controller.config.loader import load_config
+from backup_controller.core import email_verify
+email_verify.record_verified(load_config(None))'
+sleep 1
+kx K backupctl notifications test-email >"$WORK/k9-mail.log" 2>&1
+wait_for 20 mail_seen && pass "9a. set-up: K's email goes to the mail catcher (a test email arrived)" || { fail "9a. K's email goes to the mail catcher"; tail -5 "$WORK/k9-mail.log"; }
+kx K backupctl run >/dev/null 2>&1 # a whole round makes K publish its email as confirmed
+tool -v "$ID-data:/data" --entrypoint sh "$SIMG" -c 'head -c 100000000 /dev/urandom > /data/docs/big.bin'
+wait_for 120 commands_ready && pass "9b. set-up: the Sender can send commands to K" || fail "9b. the Sender can send commands to K"
+wait_for 60 job_is last_result '"success"' && job_is retrying false && pass "9c. before the cut: the job is fine (success, not retrying)" || fail "9c. before the cut the job is fine"
+described_is ok && pass "9d. before the cut: the Sender's words for K's feed are green ($(described))" || { fail "9d. before the cut the Sender's words for K's feed are green"; note "$(described)"; }
+
+# Start a backup run (the whole cycle, as the schedule does: `backupctl run JOB` skips the retry list)
+# of the big file, slowed to about 1 MB/s, and cut the Sender away while it runs.
+CUT_IP="$(ip_of "$SENDER")"
+kx K python -c 'from rbs.keeper import start; start.apply_speed_limit(8)' >/dev/null 2>&1
+kx K backupctl run </dev/null >"$WORK/k9.log" 2>&1 &
+RUN_PID=$!
+if wait_for 120 copying_now; then
+  sleep 15
+  pass "9e. the copy is under way (the feed says running, rsync is running)"
+else
+  fail "9e. the copy is under way"; tail -5 "$WORK/k9.log"
+fi
+T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+SU0="$(events source_unavailable | wc -l)"
+docker network disconnect "$NET" "$SENDER" && note "the Sender is away from the network (2 minutes)"
+sleep 120
+docker network connect --ip "$CUT_IP" "$NET" "$SENDER" && note "the Sender is back at $CUT_IP"
+kx K python -c 'from rbs.keeper import start; start.apply_speed_limit(None)' >/dev/null 2>&1
+run_done() { [ -z "$(jobs -r)" ]; }
+wait_for 300 run_done && pass "9f. the backup run ended" || { fail "9f. the backup run ended"; kill "$RUN_PID" 2>/dev/null; }
+wait "$RUN_PID" 2>/dev/null
+note "backupctl run said: $(tail -3 "$WORK/k9.log" | tr '\n' '|')"
+wait_for 120 handshake "$(kname K)" && wait_for 60 connects "$(kname K)" 10.254.0.1 445
+
+# While the job waits: it is retrying (failed until it backs up), the events say the share went
+# away during the run, and no failure email went out.
+wait_for 60 job_is retrying true && pass "9g. the job is waiting to retry (feed: retrying true)" || { fail "9g. the job is waiting to retry"; feed | head -c 600; }
+job_is last_result '"failed"' && job_is status '"failed"' && pass "9h. its status and last result are 'failed' until it backs up" || fail "9h. status and last result are 'failed'"
+SU1="$(events source_unavailable | wc -l)"
+if [ "$SU1" -gt "$SU0" ] && events source_unavailable | tail -n "$((SU1 - SU0))" | grep -q '"during_run":true'; then
+  pass "9i. the events have source_unavailable with during_run true for the job"
+else
+  fail "9i. the events have source_unavailable with during_run true"; note "$(events source_unavailable | tail -3 | tr '\n' ' ')"
+fi
+note "its reasons: $(events source_unavailable | tail -n "$((SU1 - SU0))" | sed 's/.*"reason":"\([^"]*\)".*/\1/' | tr '\n' ' ')"
+if [ "$(failure_mails)" = 0 ]; then
+  pass "9j. no failure email: none in the mail catcher, no failure notice or send error in the events"
+else
+  fail "9j. no failure email"
+fi
+note "emails in the catcher: $(mail_subjects)"
+
+# The Sender's words for the feed must not be green while the job waits (the page's own "Everything
+# is backed up" also needs the recovery kit and email steps, which this script does not do, so the
+# page itself can only be checked for the absence of that sentence).
+if described_is retry && described | grep -q 'Trying again every 15 minutes'; then
+  pass "9k. the Sender says '$(described | sed 's/^[^|]*|//')' (not green)"
+else
+  fail "9k. the Sender's words for the waiting job"; note "$(described)"
+fi
+page_has 'Everything is backed up' && fail "9l. the Sender's page does not say 'Everything is backed up' while the job waits" || pass "9l. the Sender's page does not say 'Everything is backed up' while the job waits"
+
+# "Run missed backups", as the Sender sends it.
+RM="$(run_missed)"
+[ "${RM%% *}" = started ] && [ "${RM##* }" -ge 1 ] 2>/dev/null && pass "9m. Run missed backups answers 'started' for at least 1 job ($RM)" || { fail "9m. Run missed backups answers 'started'"; note "answer: $RM"; }
+if wait_for 240 job_is retrying false && job_is last_result '"success"' && [ "$(job_field last_success)" \> "$T0" ]; then
+  pass "9n. the job backed up after the cut (success at $(job_field last_success), not retrying)"
+else
+  fail "9n. the job backed up after the cut"; feed | head -c 600
+fi
+RM2="$(run_missed)"
+[ "${RM2%% *}" = nothing_to_do ] && pass "9o. a second Run missed backups answers 'nothing_to_do'" || { fail "9o. a second Run missed backups answers 'nothing_to_do'"; note "answer: $RM2"; }
+[ "$(failure_mails)" = 0 ] && pass "9p. still no failure email at the end" || fail "9p. still no failure email at the end"
+note "emails in the catcher: $(mail_subjects)"
+kx K pkill -f mailsink.py
+sx rm -f /tmp/jar
+tool -v "$ID-data:/data" --entrypoint rm "$SIMG" -f /data/docs/big.bin
 
 echo
 echo "passed: $PASSES, failed: $FAILS"

@@ -6,6 +6,7 @@ import io
 import json
 import re
 import sys
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -118,6 +119,17 @@ def test_bad_optional_fields_are_discarded(tries):
     assert commands.parse_answer(
         line(result="wrong_code", message="secret", tries_left=tries, to="unmasked@example.org")
     ) == commands.Answer("wrong_code")
+
+
+@pytest.mark.parametrize("jobs", [False, 1.0, "1", -1, [], {}])
+def test_bad_jobs_counts_are_discarded(jobs):
+    assert commands.parse_answer(line(result="started", jobs=jobs)) == commands.Answer("started")
+
+
+def test_zero_jobs_is_kept():
+    assert commands.parse_answer(line(result="started", jobs=0)) == commands.Answer(
+        "started", jobs=0
+    )
 
 
 def test_runner_uses_only_stdin_and_a_pinned_key(app, monkeypatch, capsys):
@@ -295,6 +307,7 @@ def command_page(app, auth, monkeypatch):
     [
         ("stops", "send"),
         ("stops", "approve"),
+        ("run-missed", ""),
         *[("email", action) for action in ("save", "test", "send", "confirm", "save-confirm")],
     ],
 )
@@ -308,6 +321,94 @@ def test_commands_require_origin_session_and_csrf(command_page, page, action, mo
     assert request("POST", path, {"action": action})[0] == 403
     assert request("POST", path, {**fields, "token": "wrong"})[0] == 403
     assert not ctx.command_runner.active
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind", "message"),
+    [
+        (
+            line(result="started", jobs=1),
+            "success",
+            "Started backing up 1 missed folder. The Keeper starts within about a minute.",
+        ),
+        (
+            line(result="started", jobs=2),
+            "success",
+            "Started backing up 2 missed folders. The Keeper starts within about a minute.",
+        ),
+        (
+            line(result="started"),
+            "success",
+            "Started backing up the missed folders. The Keeper starts within about a minute.",
+        ),
+        (
+            line(result="started", jobs="2"),
+            "success",
+            "Started backing up the missed folders. The Keeper starts within about a minute.",
+        ),
+        (
+            line(result="nothing_to_do"),
+            "success",
+            "There are no missed backups to run. Everything is up to date.",
+        ),
+        (
+            line(result="busy"),
+            "attention",
+            "A backup is running now. Try again when it has finished.",
+        ),
+        (
+            line(result="paused"),
+            "attention",
+            "Backups are paused on this Keeper, so nothing was started.",
+        ),
+        (
+            line(result="refused", message="Unknown action"),
+            "problem",
+            "This Keeper can't do this yet. Ask its owner to update it.",
+        ),
+        (b"", "problem", "Can't reach this Keeper yet."),
+        (None, "problem", "Can't reach this Keeper yet."),
+    ],
+)
+def test_run_missed_web_flow(command_page, monkeypatch, reply, kind, message):
+    _, k, token, request = command_page
+    action_path = f"/run-missed/{k.id}"
+    calls = []
+    logs = []
+
+    def exchange(argv, payload):
+        calls.append(json.loads(payload))
+        if reply is None:
+            raise OSError("Connection lost")
+        return commands.parse_answer(reply)
+
+    monkeypatch.setattr(commands, "_exchange", exchange)
+    monkeypatch.setattr(pairing, "log", logs.append)
+    status, page = request("GET", f"/keeper/{k.id}")
+    assert status == 200 and "Run missed backups" in page
+    assert f'method="post" action="{action_path}"' in page
+    assert request("GET", action_path)[0] == 404
+    assert not calls and not logs
+
+    status, page = request("POST", action_path, {"token": token})
+    assert status == 200 and "Run missed backups" in page
+    assert f'class="ui-message ui-{kind}"' in page and message in unescape(page)
+    assert "Unknown action" not in page
+    assert calls == [{"action": "run-missed"}]
+    assert len(logs) == 1
+    assert logs[0].startswith(f"Keeper {k.name}: asked to run the missed backups:")
+    if reply == line(result="started", jobs=2):
+        assert logs == [f"Keeper {k.name}: asked to run the missed backups: started 2."]
+
+
+@pytest.mark.parametrize(("ready", "unreachable"), [(False, False), (True, True)])
+def test_run_missed_button_hidden(command_page, monkeypatch, ready, unreachable):
+    ctx, k, _, request = command_page
+    monkeypatch.setattr(commands, "ready", lambda directory, keeper: ready)
+    row = web_status.Row("Backup status", unreachable=unreachable)
+    monkeypatch.setattr(ctx.monitor, "snapshot", lambda: ({k.id: row}, 0))
+    status, page = request("GET", f"/keeper/{k.id}")
+    assert status == 200 and "Run missed backups" not in page
 
 
 def test_stop_web_flow(command_page, monkeypatch):

@@ -9,7 +9,7 @@ import pytest
 from conftest import key
 
 from rbs import state as st
-from rbs.sender import pairing, store, web, web_auth, web_status
+from rbs.sender import pairing, store, web, web_auth, web_p3, web_p6, web_status
 
 NET = store.Network.parse(None, None)
 T0 = 1_800_000_000.0
@@ -263,6 +263,139 @@ def words(**kw):
 def test_every_job_status_has_plain_words(job_status, text, level):
     row = words(job_status=job_status)
     assert (row.text, row.level) == (text, level)
+
+
+def december_feed(*, count=1, **job):
+    feed = status(
+        last_success="2026-12-13T03:44:00",
+        next_run="2026-12-15T02:00:00",
+    )
+    feed["overall"] = "attention_required"
+    feed["jobs"] = [
+        {**feed["jobs"][0], "id": f"f-{i}", "name": f"Folder {i}", **job} for i in range(count)
+    ]
+    return feed
+
+
+def december_row(feed, when="2026-12-14T06:40:00"):
+    now = web_status.parse_time(when)
+    return now, web_status.describe(now, now - 30, feed)
+
+
+@pytest.mark.parametrize(
+    ("case", "level", "badge", "headline", "sentence", "summary"),
+    [
+        (
+            "missed",
+            "missed",
+            "Missed",
+            "Not everything is backed up: 3 folders missed their latest copy.",
+            "Last night's copy didn't happen. Next try 15 Dec, 02:00.",
+            "Last night's copy didn't happen for 3 folders. Next try 15 Dec, 02:00.",
+        ),
+        (
+            "retry",
+            "retry",
+            "Retrying",
+            "Not everything is backed up: 2 folders missed their latest copy.",
+            "Last night's copy didn't happen. Trying again every 15 minutes.",
+            "Last night's copy didn't happen for 2 folders. Trying again every 15 minutes.",
+        ),
+        (
+            "owner",
+            "owner",
+            "Needs attention",
+            "A Keeper needs its owner's attention.",
+            "This Keeper needs its owner's attention.",
+            "This Keeper needs its owner's attention.",
+        ),
+        ("normal", "ok", "Backed up", "Everything is backed up.", "Backing up normally.", None),
+        ("running", "busy", "Copying now", "Copying now.", "Copying now.", "Copying now."),
+    ],
+)
+def test_latest_planned_copy_on_home_and_folder_pages(
+    case, level, badge, headline, sentence, summary
+):
+    if case == "missed":
+        feed = december_feed(count=3, last_result="success")
+    elif case == "retry":
+        feed = december_feed(count=2, retrying=True)
+        feed["jobs"][0]["status"] = "failed"
+    elif case in ("owner", "normal"):
+        feed = december_feed(last_success="2026-12-14T03:44:00")
+        if case == "normal":
+            feed["overall"] = "ok"
+    else:
+        feed = december_feed()
+        feed["running"] = {"job": "f-0"}
+    now, row = december_row(feed)
+    assert row.level == level
+    if summary:
+        assert row.text == summary
+    assert len(row.folders) == len(feed["jobs"])
+    for _, folder_text, folder_level in row.folders:
+        assert sentence in folder_text
+        assert folder_level == level
+    if level in ("missed", "retry"):
+        assert "Last copy 13 Dec, 03:44." in row.detail
+        assert "Next copy" not in row.detail
+
+    keeper = store.Keeper("id", "Keeper", "", "", "", "", "", "")
+    home = web.home_page([keeper], [], {keeper.id: row}, now, "token")
+    detail = web_p3.keeper_page(keeper, row, "token", kit_saved=True)
+    names = [name for name, _, _ in row.folders]
+    files = "".join(web_p6.folder_rows(names, [(keeper.name, row)], now))
+    for page in (home, detail, files):
+        assert f">{badge}</span>" in page
+        if level != "ok":
+            assert "Everything is backed up" not in page
+            assert ">Backed up</span>" not in page
+            assert 'class="ui-badge ui-ok"' not in page
+    headline_kind = level if level in ("ok", "busy") else "attention"
+    assert f'class="ui-status ui-{headline_kind}"' in home
+    assert headline in home.replace("&#x27;", "'")
+    if level != "ok":
+        assert 'class="ui-status ui-ok"' not in home
+    if level in ("missed", "retry"):
+        assert "Last successful copy 1 day ago." in files
+
+
+@pytest.mark.parametrize(
+    ("when", "next_run", "expected"),
+    [
+        ("2026-12-15T06:40:00", "2026-12-15T02:00:00", "The copy planned for 14 Dec, 02:00"),
+        ("2026-12-14T16:40:00", "2026-12-15T14:00:00", "The copy planned for 14 Dec, 14:00"),
+    ],
+)
+def test_missed_copy_outside_last_night(when, next_run, expected):
+    _, row = december_row(december_feed(next_run=next_run), when)
+    assert row.level == "missed"
+    assert row.text.startswith(f"{expected} didn't happen. Next try ")
+
+
+@pytest.mark.parametrize(
+    "job_fields",
+    [
+        {"last_success": None},
+        {"last_success": "garbled"},
+        {"next_run": None},
+        {"next_run": "garbled"},
+        {"enabled": False},
+        {"last_success": "2026-12-14T02:00:00"},
+        {"status": "failed", "retrying": 1},
+    ],
+)
+def test_missed_state_requires_an_enabled_ok_job_with_an_older_copy(job_fields):
+    feed = december_feed(**job_fields)
+    assert web_status.missed_state(feed["jobs"][0], feed) is None
+
+
+def test_retry_without_a_planned_time():
+    feed = december_feed(status="failed", retrying=True, next_run=None, enabled=False)
+    assert web_status.missed_state(feed["jobs"][0], feed) == "retry"
+    _, row = december_row(feed)
+    assert row.level == "retry"
+    assert row.text == "The latest copy didn't happen. Trying again every 15 minutes."
 
 
 def test_email_not_confirmed_comes_first():

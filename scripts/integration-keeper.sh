@@ -89,6 +89,12 @@ start_keeper() { # extra docker args...
 stop_keeper() { # unmount the share first: a share that is still mounted makes removal very slow
   docker exec "$KEEPER" umount -l /mnt/sources/sender >/dev/null 2>&1
   docker rm -f "$KEEPER" >/dev/null 2>&1
+  local i # a removal can fail while docker is still busy with it: wait until it is really gone
+  for i in $(seq 30); do
+    docker container inspect "$KEEPER" >/dev/null 2>&1 || return 0
+    sleep 2
+    docker rm -f "$KEEPER" >/dev/null 2>&1
+  done
 }
 
 reset_volumes() { # keeps rbs (the pairing state), clears the Backup Controller volumes
@@ -189,7 +195,7 @@ write_state "$ID-rbs" || { echo "could not write the Keeper state"; exit 1; }
 
 echo "== 9. not paired"
 out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-rbs0:/var/lib/rbs" "$IMG" 2>&1)"; rc=$?
-out="$(printf '%s\n' "$out" | grep -v '^Remote Backup Share ')"  # the version line comes first
+out="$(printf '%s\n' "$out" | grep -v ': Starting Remote Backup Share ')"  # the version line comes first
 if [ "$rc" = 2 ] && [ "$out" = "This Keeper is not paired yet. Add the pairing code from your friend's Sender to the container settings and start it again." ]; then
   pass "9. no state and no code: exit 2 with the plain message"
 else
@@ -329,6 +335,28 @@ out="$(kx backupctl doctor 2>&1)"
 if printf '%s\n' "$out" | grep -q "PASS  source_folders"; then pass "8d. backupctl doctor shows source_folders fine"; else fail "8d. backupctl doctor shows source_folders fine"; printf '%s\n' "$out" | sed 's/^/      | /'; fi
 [ "$(kx grep -c '^  allowed_sources:' /etc/backup-controller/config.yaml)" = 1 ] && pass "8d. the settings list the allowed folder" || fail "8d. the settings list the allowed folder"
 
+echo "== 8e. the Keeper's log in plain words"
+# Move the schedule to two minutes from now, so a real scheduled backup runs and its lines come
+# through the Keeper's log.
+at="$(kx python -c "
+import os
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+print((datetime.now(ZoneInfo(os.environ.get('TZ') or 'Europe/London')) + timedelta(minutes=2)).strftime('%H:%M'))")"
+kx sed -i "s/^  time: .*/  time: \"$at\"/" /etc/backup-controller/config.yaml
+sched_done() { local l; l="$(klog)"; case "$l" in *"The scheduled backup finished."*|*"The scheduled backup ended with problems"*) return 0;; *) return 1;; esac; }
+if wait_for 240 sched_done; then pass "8e. the scheduled backup runs and the Keeper's log says so in plain words"; else fail "8e. the scheduled backup runs and the Keeper's log says so"; klog | tail -15 | sed 's/^/      | /'; fi
+L="$(klog)"; [[ "$L" == *"Starting the scheduled backup."* ]] && pass "8e. the log says: Starting the scheduled backup." || fail "8e. the log says: Starting the scheduled backup."
+if grep -q "Folder '[^']*': " <<<"$L"; then pass "8e. a result line names the folder"; else fail "8e. a result line names the folder"; klog | tail -12 | sed 's/^/      | /'; fi
+if grep -qE "Folder f-[0-9a-f]{10}|^  f-[0-9a-f]{10}|f-[0-9a-f]{10}: ok" <<<"$L"; then fail "8e. no folder id in the log's result lines"; else pass "8e. no folder id in the log's result lines"; fi
+if grep -qE "Backup space: [0-9.]+ GB left of the 20 GB limit\. [0-9.]+ GB is always kept free\." <<<"$L"; then pass "8e. the space line is in GB and shows the 20 GB limit"; else fail "8e. the space line is in GB and shows the 20 GB limit"; klog | tail -12 | sed 's/^/      | /'; fi
+if grep -qE "container: |names-endpoint listening|heal-sources|backup run:|GiB|no interrupted run" <<<"$L"; then fail "8e. no routine lines or raw words are left in the log"; grep -E "container: |names-endpoint listening|heal-sources|backup run:|GiB|no interrupted run" <<<"$L" | head -5 | sed 's/^/      | /'; else pass "8e. no routine lines or raw words are left in the log"; fi
+# Every line starts with a time, except the lines Docker itself adds.
+bad="$(grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (keeper|sender): ' <<<"$L" | grep -v '^$' | head -5)"
+if [ -z "$bad" ]; then pass "8e. every line in the Keeper's log starts with a time"; else fail "8e. every line in the Keeper's log starts with a time"; printf '%s\n' "$bad" | sed 's/^/      | /'; fi
+if [ "$(grep -c 'Backups may use up to 20 GB' <<<"$L")" = 1 ]; then pass "8e. the limit line appears once, for the change"; else fail "8e. the limit line appears once, for the change"; fi
+note "the Keeper's log so far:"; printf '%s\n' "$L" | sed 's/^/      | /'
+
 echo "== 11. idle memory"
 sleep 15
 note "idle: $(docker stats --no-stream --format '{{.MemUsage}} (cpu {{.CPUPerc}})' "$KEEPER")"
@@ -399,7 +427,7 @@ if wait_for 90 sh -c "[ -z \"\$(docker ps -aq --filter name=$KEEPER)\" ]" && sta
 else fail "C4. the Keeper starts with the built-in WireGuard and a limit"; klog | tail -10 | sed 's/^/      | /'; fi
 stop_keeper
 out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-rbs:/var/lib/rbs" -e MAX_TRANSFER_SPEED_MBPS=fast "$IMG" 2>&1)"; rc=$?
-out="$(printf '%s\n' "$out" | grep -v '^Remote Backup Share ')"
+out="$(printf '%s\n' "$out" | grep -v ': Starting Remote Backup Share ')"
 if [ "$rc" = 2 ] && [ "$out" = "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, such as 20, or empty for no limit." ]; then pass "C3. a bad speed stops with the plain message"; else fail "C3. a bad speed stops with the plain message"; note "$rc $out"; fi
 
 echo "== bad limit"

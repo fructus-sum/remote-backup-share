@@ -9,6 +9,9 @@ BACK = ("Keepers", "/keepers")
 BADGES = {
     "ok": ("ok", "Backed up"),
     "busy": ("busy", "Copying now"),
+    "retry": ("attention", "Retrying"),
+    "missed": ("problem", "Missed"),
+    "owner": ("attention", "Needs attention"),
     "warn": ("attention", "Needs you"),
     "bad": ("problem", "Needs you"),
     "wait": ("wait", "Waiting"),
@@ -103,6 +106,8 @@ def keeper_page(
     csrf: str,
     *,
     kit_saved: bool,
+    can_run_missed: bool = False,
+    messages: ui.HTML | str = "",
     has_address: bool | None = None,
     endpoint: str = "",
     nonce: str | None = None,
@@ -178,6 +183,12 @@ def keeper_page(
             address,
             ui.section("Needs you", tasks) if tasks else "",
             ui.section("Folders", folder_rows) if folder_rows else "",
+            ui.button(
+                "Run missed backups",
+                form={"action": f"/run-missed/{keeper.id}", "csrf": csrf},
+            )
+            if can_run_missed and not row.unreachable
+            else "",
             checklist,
             ui.button("Open the remote screen", f"/screen/{keeper.id}", kind="quiet"),
             ui.HTML(
@@ -187,6 +198,7 @@ def keeper_page(
         csrf=csrf,
         nav="Keepers",
         back=BACK,
+        messages=messages,
     )
 
 
