@@ -5,6 +5,12 @@ All notable changes to this project are listed here, newest first. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+- The Keeper's log now has a time on every line, names each folder instead of a code, shows
+  sizes in the same units as the settings (GB) and hides routine messages from the backup
+  program. The size limit is only mentioned when it changed.
+
 ### Fixed
 
 - Home shows when a folder missed its latest copy or a Keeper needs its owner's attention.

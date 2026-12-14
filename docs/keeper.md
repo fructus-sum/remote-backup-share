@@ -53,7 +53,7 @@ To hand a copy to your friend, see [Getting your files back](restore.md#part-1-f
 
 Agree on how much space your friend needs and what storage you provide (single disk, RAID array or ZFS mirror, for example). Allow room for the first copy and its history, and ensure the disk has enough free space. If you swap backups, the allowances need not match; each person controls their own Keeper's limit.
 
-`KEEPER_LIMIT_GB` is the most the backups may use, in whole gigabytes (for example `500`). Empty means no limit. It is applied at every start, so change it and restart the container. It is not shown or changeable from the remote screen. If the limit would be passed, copies are skipped and your friend's Sender says "The Keeper is short of space, so copies are being skipped."
+`KEEPER_LIMIT_GB` is the most the backups may use, in whole gigabytes (for example `500`). Empty means no limit. It is applied at every start, so change it and restart the container. The log says "Backups may use up to 500 GB." when it changed, and says nothing when it is the same. It is not shown or changeable from the remote screen. If the limit would be passed, copies are skipped and your friend's Sender says "The Keeper is short of space, so copies are being skipped."
 
 ## Speed limit
 

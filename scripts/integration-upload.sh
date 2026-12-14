@@ -81,7 +81,7 @@ if [ "$t" -lt 10 ]; then pass "U3c. without the setting the same copy is much fa
 echo "== U4. a bad value"
 docker rm -f "$SENDER" >/dev/null 2>&1
 out="$(docker run --rm --label dev.ephemeral=true --memory 512m --cpus 1 -v "$ID-app:/appdata" -e MAX_TRANSFER_SPEED_MBPS=fast "$SIMG" 2>&1)"; rc=$?
-out="$(printf '%s\n' "$out" | grep -v '^Remote Backup Share ')"
+out="$(printf '%s\n' "$out" | grep -v ': Starting Remote Backup Share ')"
 if [ "$rc" = 2 ] && [ "$out" = "MAX_TRANSFER_SPEED_MBPS must be a whole number of megabits per second, such as 20, or empty for no limit." ]; then pass "U4. a bad speed stops the Sender with the plain message"; else fail "U4. a bad speed stops the Sender with the plain message"; note "$rc $out"; fi
 
 echo "== U5. both sides set a limit: the lower one wins"

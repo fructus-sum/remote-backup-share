@@ -18,7 +18,7 @@ from pathlib import Path
 
 from rbs import logs, proc, speed
 from rbs import state as st
-from rbs.keeper import commands, endpoint, folders, render, watch
+from rbs.keeper import backuplog, commands, endpoint, folders, render, watch
 from rbs.proc import run, wg_interface_create
 from rbs.version import banner
 
@@ -306,6 +306,39 @@ def _validate_config(args: list[str], file: Path) -> int:
     ).returncode
 
 
+def configured_limit(path: Path | None = None) -> str | None:
+    """The size limit now in Backup Controller's settings (`storage.limit`), or None for no
+    limit. None as well when the file cannot be read, so the limit is then set again."""
+    import yaml
+
+    try:
+        data = yaml.safe_load((path or BC_CONFIG).read_text(encoding="utf-8"))
+        limit = data["storage"].get("limit")
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return None
+    return str(limit).strip() if limit else None
+
+
+def ensure_limit(
+    limit: str,
+    runner: Callable[[list[str]], tuple[int, str]] = proc.run_quiet,
+    path: Path | None = None,
+) -> bool:
+    """Set Backup Controller's size limit (`<N>GB`, or `none`) when it differs from the one it
+    has, and say so. Returns True when it was changed. A failure stops the start."""
+    current = configured_limit(path)
+    if current == (None if limit == "none" else limit):
+        return False
+    cmd = ["backupctl", "storage", "set-limit", limit]
+    returncode, said = runner(cmd)
+    proc.check_exit(cmd, returncode, proc.first_line(said))
+    if limit == "none":
+        log("Backups may use all free space (no limit set).")
+    else:
+        log(f"Backups may use up to {limit[:-2]} GB.")
+    return True
+
+
 def ensure_host_key() -> str:
     """Make the SSH host key once. Returns its public half as one line (`ssh-ed25519 AAAA...`)."""
     ssh_dir = Path(render.SSH_DIR)
@@ -374,7 +407,7 @@ def hold_until_email_confirmed(
 
 
 def start(directory: Path) -> int:
-    print(banner(), flush=True)
+    log(f"Starting {banner()}.")
     code = os.environ.get("RBS_PAIRING_CODE", "").strip()
     if code:
         from rbs.keeper import pairing
@@ -414,8 +447,9 @@ def start(directory: Path) -> int:
             break
         time.sleep(5)
     if not NAMES_KEY.exists():
-        run(["backupctl", "names-endpoint", "new-key"])
-    run(["backupctl", "storage", "set-limit", limit])
+        proc.run_captured(["backupctl", "names-endpoint", "new-key"])
+        log("Made the key for the file-names service.")
+    ensure_limit(limit)
     hold_until_email_confirmed()
     start_sshd(state, commands.load(directory, state))
     subprocess.Popen(
@@ -427,8 +461,7 @@ def start(directory: Path) -> int:
         start_new_session=True,
     )
     log("Starting the backup program.")
-    os.execvp("backupctl", ["backupctl", "container", "run"])
-    return 1  # not reached
+    return backuplog.run(["backupctl", "container", "run"])
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -559,8 +559,8 @@ class Monitor:
             self.log(f"Keeper {k.name}: connected through the private tunnel.")
         elif up and before is False:
             self.log(f"Keeper {k.name}: back in contact.")
-        elif not up and before:
-            self.log(f"Keeper {k.name}: has gone quiet; the private connection is down.")
+        # A connection that goes down needs no line of its own: the summary below already
+        # says "Can't reach this Keeper since ..." for the same outage.
         if not answered and k.id not in self._said:
             return  # no real answer from this Keeper yet: nothing worth saying
         # "Last copy 3 hours ago" changes on its own, so it is not part of the comparison

@@ -911,7 +911,7 @@ class Starter:
 
 
 def start() -> int:
-    print(banner(), flush=True)
+    log(f"Starting {banner()}.")
     upload = speed.parse_speed(os.environ.get(speed.SETTING))
     net, directory = settings()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
