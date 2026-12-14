@@ -89,6 +89,12 @@ start_keeper() { # extra docker args...
 stop_keeper() { # unmount the share first: a share that is still mounted makes removal very slow
   docker exec "$KEEPER" umount -l /mnt/sources/sender >/dev/null 2>&1
   docker rm -f "$KEEPER" >/dev/null 2>&1
+  local i # a removal can fail while docker is still busy with it: wait until it is really gone
+  for i in $(seq 30); do
+    docker container inspect "$KEEPER" >/dev/null 2>&1 || return 0
+    sleep 2
+    docker rm -f "$KEEPER" >/dev/null 2>&1
+  done
 }
 
 reset_volumes() { # keeps rbs (the pairing state), clears the Backup Controller volumes
