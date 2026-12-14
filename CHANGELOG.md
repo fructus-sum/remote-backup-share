@@ -14,6 +14,9 @@ All notable changes to this project are listed here, newest first. The format fo
 ### Fixed
 
 - Home shows when a folder missed its latest copy or a Keeper needs its owner's attention.
+- A backup that loses the Sender's share in the middle of a copy (for example when the Sender's
+  internet address changes at night) is tried again every 15 minutes, and the Keeper's owner is
+  only emailed if it is still failing after 3 hours. The Keeper uses Backup Controller 0.7.3.
 
 ## [0.1.22] - 2026-12-13
 
