@@ -39,7 +39,7 @@ RESTART_GAP_SECONDS = 900  # a longer Sender stop is not counted as the Keeper's
 class Row:
     text: str  # the status in plain words
     detail: str = ""  # small print under it
-    level: str = "ok"  # "ok", "busy", "warn", "bad", "wait"
+    level: str = "ok"  # see LEVEL_RANK
     stops: int = 0  # open safety stops
     email_step: bool = False  # the owner still has to do the email step (and clear the pause)
     folders: list[tuple[str, str, str]] = field(default_factory=list)  # (folder, text, level)
@@ -162,16 +162,20 @@ def describe(
     running = status.get("running")
     running_id = running.get("job") if isinstance(running, dict) else None
     paused = bool(status.get("globally_paused"))
-    rows = [(_job_name(j), _one(j, now, extra, paused, running_id)) for j in shown]
+    rows = [(_job_name(j), _one(j, status, now, extra, paused, running_id)) for j in shown]
 
-    top = _summary(status.get("email"), email_done, stops, extra, running, paused, shown, rows)
+    top = _summary(status, email_done, stops, extra, running, paused, shown, rows)
     if (
         isinstance(raw_jobs, list)
         and (raw_jobs or status.get("overall") != "not_started")
         and all(isinstance(j, dict) and isinstance(j.get("id"), str) and j["id"] for j in raw_jobs)
     ):
         top.job_ids = frozenset(j["id"] for j in jobs)
-    top.folders = [(name, row.text, row.level) for name, row in rows] if folder_jobs else []
+    if folder_jobs:
+        top.folders = [
+            (name, top.text, top.level) if top.level == "owner" else (name, row.text, row.level)
+            for name, row in rows
+        ]
     top.last_copy = max(
         (row.last_copy for _, row in rows if row.last_copy is not None), default=None
     )
@@ -181,7 +185,8 @@ def describe(
     return top
 
 
-def _summary(email, email_done, stops, extra, running, paused, shown, rows) -> Row:
+def _summary(status, email_done, stops, extra, running, paused, shown, rows) -> Row:
+    email = status.get("email")
     if isinstance(email, dict) and email.get("confirmed") is False:
         return Row(
             "Waiting for you to set up email.",
@@ -226,10 +231,25 @@ def _summary(email, email_done, stops, extra, running, paused, shown, rows) -> R
         )
     top = max((r for _, r in rows), key=lambda r: LEVEL_RANK.get(r.level, 0))
     text = "Backing up normally." if len(rows) > 1 and top.level == "ok" else top.text
+    if top.level in ("retry", "missed"):
+        count = sum(row.level == top.level for _, row in rows)
+        if count > 1:
+            text = text.replace(" didn't happen.", f" didn't happen for {count} folders.", 1)
+    if top.level == "ok" and status.get("overall") == "attention_required":
+        return Row("This Keeper needs its owner's attention.", top.detail, "owner")
     return Row(text, top.detail, top.level)
 
 
-LEVEL_RANK = {"ok": 0, "wait": 1, "busy": 2, "warn": 3, "bad": 4}
+LEVEL_RANK = {
+    "ok": 0,
+    "wait": 1,
+    "busy": 2,
+    "retry": 3,
+    "missed": 4,
+    "owner": 5,
+    "warn": 6,
+    "bad": 7,
+}
 
 
 def _only_place_holder(jobs: list[dict]) -> bool:
@@ -243,20 +263,58 @@ def _job_name(job: dict) -> str:
     return "A folder"
 
 
-def _one(job: dict, now: float, extra: list[str], paused: bool, running_id: object) -> Row:
+def missed_state(job: dict, status: dict) -> str | None:
+    if job.get("retrying") is True:
+        return "retry"
+    if (
+        status.get("overall") != "attention_required"
+        or status.get("running")
+        or job.get("status") != "ok"
+        or job.get("enabled") is False
+    ):
+        return None
+    last = parse_time(job.get("last_success"))
+    later = parse_time(job.get("next_run"))
+    if last is not None and later is not None and last < later - 86400:
+        return "missed"
+    return None
+
+
+def _planned_copy(later: float | None, now: float) -> str:
+    if later is None:
+        return "The latest copy"
+    planned = later - 86400
+    hour = time.localtime(planned).tm_hour
+    if 0 <= now - planned <= 86400 and (hour >= 18 or hour < 8):
+        return "Last night's copy"
+    return f"The copy planned for {clock(planned)}"
+
+
+def _one(
+    job: dict, status: dict, now: float, extra: list[str], paused: bool, running_id: object
+) -> Row:
     """One job's status in plain words."""
     last = parse_time(job.get("last_success"))
     later = parse_time(job.get("next_run"))
     facts = []
     if last:
         facts.append(f"Last copy {clock(last)}.")
-    if later and job.get("status") in ("ok", "warning"):
+    running_job = running_id is not None and job.get("id") == running_id
+    missed = None if running_job or paused else missed_state(job, status)
+    if not missed and later and job.get("status") in ("ok", "warning"):
         facts.append(f"Next copy {clock(later)}.")
     detail = " ".join(facts + extra)
-    if running_id is not None and job.get("id") == running_id:
+    if running_job:
         return Row("Copying now.", detail, "busy", last_copy=last)
     if paused:
         return Row("Paused.", detail, "warn", last_copy=last)
+    if missed:
+        text = f"{_planned_copy(later, now)} didn't happen."
+        if missed == "retry":
+            text += " Trying again every 15 minutes."
+        elif later is not None:
+            text += f" Next try {clock(later)}."
+        return Row(text, detail, missed, last_copy=last)
     kind = job.get("status")
     if kind == "running":
         return Row("Copying now.", detail, "busy", last_copy=last)

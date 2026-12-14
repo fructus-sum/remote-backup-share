@@ -9,6 +9,9 @@ BACK = ("Keepers", "/keepers")
 BADGES = {
     "ok": ("ok", "Backed up"),
     "busy": ("busy", "Copying now"),
+    "retry": ("attention", "Retrying"),
+    "missed": ("problem", "Missed"),
+    "owner": ("attention", "Needs attention"),
     "warn": ("attention", "Needs you"),
     "bad": ("problem", "Needs you"),
     "wait": ("wait", "Waiting"),

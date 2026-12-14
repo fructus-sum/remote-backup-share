@@ -41,6 +41,8 @@ A Keeper is a friend's computer that keeps a locked copy of your files. They can
 | Copying now. | A backup is running |
 | Copy is overdue. | A backup is later than planned |
 | Last copy failed. | The last backup did not work. The Keeper tries again by itself |
+| Last night's copy didn't happen. Trying again every 15 minutes. | The Keeper could not make last night's copy and keeps trying |
+| Last night's copy didn't happen. Next try 15 Dec, 02:00. | Last night's copy was missed. The next one is planned for that time |
 | The last copy was held back to protect your files. | A safety stop is waiting |
 | Paused: a safety stop needs you. | Some changes wait for you to approve them (see [Safety stops](#safety-stops)) |
 | Paused. | Backups are paused |
@@ -49,10 +51,13 @@ A Keeper is a friend's computer that keeps a locked copy of your files. They can
 | No backup is set up yet. | The Keeper has no backup jobs yet |
 | Nothing to back up yet. | There is no folder in `/data` yet |
 | This Keeper needs your attention. | Open the remote screen |
+| This Keeper needs its owner's attention. | Something on the Keeper needs its owner. Ask them to check it |
 | Waiting for you to set up email. | See [Email step](#email-step) |
 | Waiting for you to finish the email step. | The address is confirmed. An updated Keeper clears its email hold automatically. An older Keeper may still ask you to clear the pause |
 | Can't reach this Keeper since 28 Nov, 14:05. | The Sender can't reach it. Small print: either "The private connection is up, but the Keeper did not answer." or "The private connection is down. Is the Keeper switched on and running?" |
 | Your encryption keys are not the ones (name)'s backups were made with. Restore your settings folder or rebuild from your recovery kit. | See [Troubleshooting](troubleshooting.md) |
+
+Home only says "Everything is backed up." when every folder has its latest planned copy.
 
 Open **Keepers** and choose a Keeper by name to see its folders, last and next copy times when known, how much space it uses and what to do next. If the Sender cannot reach the Keeper, its page lists things to check. You can also open its remote screen there.
 

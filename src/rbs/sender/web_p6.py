@@ -13,6 +13,9 @@ SKIP_NOTICE = (
 FOLDER_BADGES = {
     "ok": ("ok", "Backed up"),
     "busy": ("busy", "Copying now"),
+    "retry": ("attention", "Retrying"),
+    "missed": ("stop", "Missed"),
+    "owner": ("attention", "Needs attention"),
     "warn": ("attention", "Needs you"),
     "bad": ("stop", "Needs you"),
     "wait": ("wait", "Waiting"),

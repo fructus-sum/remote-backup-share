@@ -279,6 +279,13 @@ def home_page(
     needs_you = len(todos) + sum(
         row.level in ("warn", "bad") and not (row.stops or row.email_step) for row in active_rows
     )
+    missed = sum(
+        sum(level in ("retry", "missed") for _, _, level in row.folders)
+        if row.folders
+        else row.level in ("retry", "missed")
+        for row in active_rows
+    )
+    owners = sum(row.level == "owner" for row in active_rows)
     if unreachable and unreachable == len(active_rows):
         who = "Keeper" if unreachable == 1 else "Keepers"
         status = web_ui.status_line(
@@ -287,6 +294,18 @@ def home_page(
     elif needs_you:
         word = "thing needs" if needs_you == 1 else "things need"
         status = web_ui.status_line(f"{needs_you} {word} you.", "attention")
+    elif missed:
+        folders = "1 folder missed its" if missed == 1 else f"{missed} folders missed their"
+        status = web_ui.status_line(
+            f"Not everything is backed up: {folders} latest copy.", "attention"
+        )
+    elif owners:
+        text = (
+            "A Keeper needs its owner's attention."
+            if owners == 1
+            else f"{owners} Keepers need their owners' attention."
+        )
+        status = web_ui.status_line(text, "attention")
     elif active_rows and all(row.level == "ok" for row in active_rows):
         last = max(
             (row.last_copy for row in active_rows if row.last_copy is not None), default=None
