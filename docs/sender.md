@@ -61,6 +61,8 @@ Home only says "Everything is backed up." when every folder has its latest plann
 
 Open **Keepers** and choose a Keeper by name to see its folders, last and next copy times when known, how much space it uses and what to do next. If the Sender cannot reach the Keeper, its page lists things to check. You can also open its remote screen there.
 
+After you fix a problem, choose **Run missed backups** on the Keeper's page to get a safe copy straight away. It only backs up folders whose last copy was missed or failed.
+
 If a Keeper has not answered for more than 2 days, the home page says so, and the log says it once a day. Time while the Sender itself was stopped is not counted. Nothing is emailed.
 
 Home and **Your files** show how many links in the folders you back up could not be copied. Links left out by a skip rule do not count. See [Limits](limitations.md#links).

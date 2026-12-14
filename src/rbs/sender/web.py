@@ -54,7 +54,7 @@ from rbs.sender import (
 
 MAX_BODY = 4096
 MAX_COMMAND_BODY = 32 * 1024
-COMMAND_ROUTE = re.compile(r"/(stops|email)/([0-9a-f]{6})")
+COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed)/([0-9a-f]{6})")
 MAX_FOLDER_SKIP_BODY = 512 * 1024
 FOLDER_ID = r"f-[0-9a-f]{10}"
 FOLDER_SKIP_ROUTE = re.compile(rf"/files/skip/({FOLDER_ID})(?:/(move|delete))?")
@@ -813,19 +813,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 keeper = self._keeper(match[1])
                 if keeper is None:
                     return self._send(404, error_page("That Keeper is not here any more.", csrf))
-                address_status = self._address_status(store.load(ctx.directory))
-                return self._send(
-                    200,
-                    web_p3.keeper_page(
-                        keeper,
-                        ctx.monitor.snapshot()[0].get(keeper.id),
-                        csrf,
-                        kit_saved=bool(web_kit.saved_date(ctx.directory)),
-                        has_address=address_status.get(keeper.id),
-                        endpoint=ctx.sender_address.endpoint if address_status else "",
-                        nonce=self.nonce,
-                    ),
-                )
+                return self._keeper_detail(keeper, csrf)
             match = re.fullmatch(r"/remove/([0-9a-f]{6})", path)
             if match:
                 keeper = next((k for k in store.load(ctx.directory) if k.id == match[1]), None)
@@ -833,6 +821,25 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return self._send(404, error_page("That Keeper is not here any more.", csrf))
                 return self._send(200, web_p3.remove_page(keeper, csrf))
             self._send(404, error_page("There is nothing here.", csrf))
+
+        def _keeper_detail(
+            self, keeper: store.Keeper, csrf: str, *, messages: web_ui.HTML | str = ""
+        ) -> None:
+            address_status = self._address_status(store.load(ctx.directory))
+            return self._send(
+                200,
+                web_p3.keeper_page(
+                    keeper,
+                    ctx.monitor.snapshot()[0].get(keeper.id),
+                    csrf,
+                    kit_saved=bool(web_kit.saved_date(ctx.directory)),
+                    can_run_missed=commands.ready(ctx.directory, keeper),
+                    messages=messages,
+                    has_address=address_status.get(keeper.id),
+                    endpoint=ctx.sender_address.endpoint if address_status else "",
+                    nonce=self.nonce,
+                ),
+            )
 
         def _notice_page(self, path, query, notices):
             keepers = store.load(ctx.directory)
@@ -1064,6 +1071,11 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             keeper = self._keeper(keeper_id)
             if keeper is None:
                 return self._send(404, error_page("That Keeper is not here any more.", csrf))
+            if kind == "run-missed":
+                answer = ctx.command_runner.run(keeper, "run-missed", {})
+                return self._keeper_detail(
+                    keeper, csrf, messages=web_commands.run_missed_message(answer)
+                )
             if not commands.ready(ctx.directory, keeper):
                 return self._send(403, error_page("Use the remote screen for this Keeper.", csrf))
             if kind == "stops":

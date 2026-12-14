@@ -5,6 +5,10 @@ All notable changes to this project are listed here, newest first. The format fo
 
 ## [Unreleased]
 
+### Added
+
+- Each Keeper's page has a **Run missed backups** button to retry missed or failed backups.
+
 ### Changed
 
 - The Keeper's log now has a time on every line, names each folder instead of a code, shows

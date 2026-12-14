@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from html import escape
 
-from rbs.sender import commands, store
+from rbs.sender import commands, store, web_status
 from rbs.sender import web_ui as ui
 
 SECURITY = (
@@ -59,6 +59,30 @@ ANSWER_TEXT = {
     "refused": REFUSED,
 }
 AUTO_START = "Backups start by themselves once the address is confirmed"
+
+RUN_MISSED_FEEDBACK = {
+    "nothing_to_do": ("success", "There are no missed backups to run. Everything is up to date."),
+    "busy": ("attention", "A backup is running now. Try again when it has finished."),
+    "paused": ("attention", "Backups are paused on this Keeper, so nothing was started."),
+    "cooldown": (
+        "attention",
+        "The Sender is still waiting for this Keeper's last answer. Try again in a moment.",
+    ),
+    "refused": ("problem", "This Keeper can't do this yet. Ask its owner to update it."),
+    "unreadable": ("problem", web_status.unreachable(None, True).text),
+}
+
+
+def run_missed_message(answer: commands.Answer) -> ui.HTML:
+    if answer.result == "started":
+        folders = "the missed folders"
+        if answer.jobs is not None:
+            noun = "folder" if answer.jobs == 1 else "folders"
+            folders = f"{answer.jobs} missed {noun}"
+        return ui.message(
+            "success", f"Started backing up {folders}. The Keeper starts within about a minute."
+        )
+    return ui.message(*RUN_MISSED_FEEDBACK.get(answer.result, RUN_MISSED_FEEDBACK["unreadable"]))
 
 
 def _form(url: str, csrf: str, action: str, fields: str, button: str, *, stop: str = "") -> str:
