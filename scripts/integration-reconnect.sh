@@ -383,7 +383,7 @@ kx K sh -c 'cat > /etc/backup-controller/smtp.credentials <<CRED
 host = 127.0.0.1
 port = 2525
 security = none
-from_addr = backup@example.test
+from_addr = backup@example.org
 CRED
 chown backup-controller:backup-controller /etc/backup-controller/smtp.credentials
 chmod 0600 /etc/backup-controller/smtp.credentials'
