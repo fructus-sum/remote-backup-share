@@ -3,7 +3,7 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.23] - 2026-12-14
 
 ### Added
 
@@ -14,6 +14,8 @@ All notable changes to this project are listed here, newest first. The format fo
 - The Keeper's log now has a time on every line, names each folder instead of a code, shows
   sizes in the same units as the settings (GB) and hides routine messages from the backup
   program. The size limit is only mentioned when it changed.
+- The Sender's log says once, not twice, when a Keeper can no longer be reached, and the first
+  line of both logs has a time.
 
 ### Fixed
 
