@@ -325,7 +325,9 @@ def run(
 
 # --- the page -----------------------------------------------------------------------------------
 
-# What each key-bar button sends: the same bytes xterm.js sends for that key.
+# What each key-bar button sends: the same bytes xterm.js sends for that key. The arrows are in
+# their normal form here; the script sends the application form (ESC O A) instead of ESC [ A
+# while the program on the screen has asked for it, as curses does.
 KEYS = {
     "up": "\x1b[A",
     "down": "\x1b[B",
@@ -392,12 +394,14 @@ function send(d){if(ws.readyState!==1){return;}var b=enc.encode(d);
 for(var i=0;i<b.length;i+=4096){ws.send(b.slice(i,i+4096));}}
 term.onData(send);
 var keys=%s;
+function keyBytes(k){var arrow=k==='up'||k==='down'||k==='left'||k==='right';
+return arrow&&term.modes.applicationCursorKeysMode?keys[k].replace('[','O'):keys[k];}
 var bar=document.getElementById('keybar');
 if(bar){bar.addEventListener('mousedown',function(e){e.preventDefault();});
 bar.addEventListener('click',function(e){var t=e.target;
 while(t&&t!==bar&&!t.getAttribute('data-key')){t=t.parentNode;}
 if(!t||t===bar){return;}var k=t.getAttribute('data-key');
-if(k==='keyboard'){term.focus();}else if(keys[k]){send(keys[k]);}});}
+if(k==='keyboard'){term.focus();}else if(keys[k]){send(keyBytes(k));}});}
 window.addEventListener('resize',size);
 if(window.ResizeObserver){new ResizeObserver(size).observe(actions);}
 })();

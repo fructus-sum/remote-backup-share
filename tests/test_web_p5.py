@@ -74,6 +74,18 @@ def test_remote_screen_script_leaves_focus_alone_until_f6():
     )
 
 
+def test_key_bar_arrows_follow_the_terminals_cursor_key_mode():
+    # curses turns on application cursor keys and then only knows ESC O A, not ESC [ A.
+    script = web_screen.SCRIPT
+    key_bytes = script.split("function keyBytes(k){", 1)[1].split("var bar=", 1)[0]
+    for name in ("up", "down", "left", "right"):
+        assert f"k==='{name}'" in key_bytes
+        assert re.fullmatch(r"\x1b\[[ABCD]", web_screen.KEYS[name])
+    assert "term.modes.applicationCursorKeysMode?keys[k].replace('[','O'):keys[k]" in key_bytes
+    assert "send(keyBytes(k));" in script
+    assert "send(keys[k])" not in script
+
+
 def test_safety_stop_summary_and_progressive_file_list():
     k = keeper()
     k.name = "Pat <Keeper>"
