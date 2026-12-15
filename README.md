@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/logo.png" alt="" width="160"></p>
+
 # Remote Backup Share
 
 Encrypted off-site backups between friends, using two Docker containers.

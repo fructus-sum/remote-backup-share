@@ -13,6 +13,7 @@
   <Category>Backup: Network:Other</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/templates/unraid/rbs-sender.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/docs/images/sender.png</Icon>
   <ExtraParams>--restart=unless-stopped --cap-add=NET_ADMIN --cap-add=SYS_ADMIN --device=/dev/fuse --device=/dev/net/tun</ExtraParams>
   <PostArgs/>
   <CPUset/>

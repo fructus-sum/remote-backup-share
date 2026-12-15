@@ -3,7 +3,8 @@
 FROM python:3.13.18-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
       org.opencontainers.image.licenses="GPL-3.0-or-later" \
-      org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender"
+      org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender" \
+      net.unraid.docker.icon="https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/docs/images/keeper.png"
 # The time zone for schedules and the times shown; change it with the TZ setting.
 ENV TZ=Europe/London
 

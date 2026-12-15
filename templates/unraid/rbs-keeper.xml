@@ -12,6 +12,7 @@
   <Overview>The Keeper of Remote Backup Share. It keeps dated, locked (encrypted) copies of a friend's files on this NAS. You cannot read them, and nobody can without the friend's recovery kit. Your friend gives you a pairing code to start it with.</Overview>
   <Category>Backup: Network:Other</Category>
   <TemplateURL>https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/templates/unraid/rbs-keeper.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/docs/images/keeper.png</Icon>
   <ExtraParams>--restart=unless-stopped --cap-add=NET_ADMIN --cap-add=SYS_ADMIN --cap-add=DAC_READ_SEARCH --device=/dev/net/tun</ExtraParams>
   <PostArgs/>
   <CPUset/>

@@ -3,6 +3,12 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The Sender and Keeper have their own icons on Unraid's Docker page.
+
 ## [0.1.23] - 2026-12-14
 
 ### Added
