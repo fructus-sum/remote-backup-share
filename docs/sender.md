@@ -63,6 +63,14 @@ Open **Keepers** and choose a Keeper by name to see its folders, last and next c
 
 After you fix a problem, choose **Run missed backups** on the Keeper's page to get a safe copy straight away. It only backs up folders whose last copy was missed or failed.
 
+### Free space warnings
+
+A Keeper warns when it is running short of space. On the Keeper's page, **Free space warnings** shows two levels. The first is when it warns. The second is how much it keeps free: backups that would use that space are skipped. If the Keeper has a size limit, both levels count against the limit.
+
+To change them, choose **Change**, type the two numbers and choose **Email me a code**. The Keeper emails a code to the address it sends alerts to, and the email lists the old and new levels. Type the code on the Sender to save them. The code works once, for 30 minutes. The Keeper's email must be set up and confirmed first. The new levels apply from the Keeper's next backup. An older Keeper may say it can't do this yet. Ask its owner to update it.
+
+The numbers are whole percentages. Keep at least 1% free, warn below 100%, and keep no more free than the warning level.
+
 If a Keeper has not answered for more than 2 days, the home page says so, and the log says it once a day. Time while the Sender itself was stopped is not counted. Nothing is emailed.
 
 Home and **Your files** show how many links in the folders you back up could not be copied. Links left out by a skip rule do not count. See [Limits](limitations.md#links).

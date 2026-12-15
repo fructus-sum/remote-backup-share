@@ -51,6 +51,8 @@ ACTIONS = frozenset(
         "email-confirm-send",
         "email-confirm",
         "run-missed",
+        "space-levels-set",
+        "space-levels-confirm",
     }
 )
 _ASKED = {
@@ -61,6 +63,8 @@ _ASKED = {
     "email-confirm-send": "asked for an email confirmation code",
     "email-confirm": "sent the email confirmation code",
     "run-missed": "asked to run the missed backups",
+    "space-levels-set": "asked to change its free-space levels",
+    "space-levels-confirm": "sent the code to change its free-space levels",
 }
 _STOP_ID = re.compile(r"[a-z0-9][a-z0-9_-]*-[0-9]{8}T[0-9]{6}Z")
 _MASKED = re.compile(r"(?:[!-?A-~])?\*{3}@[A-Za-z0-9.-]+")
@@ -226,6 +230,9 @@ def _log_answer(keeper: store.Keeper, action: str, answer: Answer) -> None:
         if answer.result == "started":
             said = f"started {answer.jobs}." if answer.jobs is not None else "started."
         pairing.log(f"Keeper {keeper.name}: {asked}: {said}")
+    elif action.startswith("space-levels"):
+        said = web_commands.SPACE_ANSWER_TEXT.get(answer.result, "It gave no usable answer.")
+        pairing.log(f"Keeper {keeper.name}: {asked}. {said}")
     else:
         said = web_commands.ANSWER_TEXT.get(answer.result, "It gave no usable answer.")
         pairing.log(f"Keeper {keeper.name}: {asked}. {said}")
@@ -243,7 +250,7 @@ class Runner:
             action == "stop-approve" and not stop_id_ok(fields.get("stop"))
         ):
             return Answer("refused")
-        send_code = action == "email-confirm-send" or (
+        send_code = action in {"email-confirm-send", "space-levels-set"} or (
             action == "stop-approve" and "code" not in fields
         )
         with self.lock:

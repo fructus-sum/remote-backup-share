@@ -3,7 +3,8 @@
 FROM python:3.13.18-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/fructus-sum/remote-backup-share" \
       org.opencontainers.image.licenses="GPL-3.0-or-later" \
-      org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender"
+      org.opencontainers.image.description="Remote Backup Share Keeper: keeps dated, encrypted backups of a friend's Sender" \
+      net.unraid.docker.icon="https://raw.githubusercontent.com/fructus-sum/remote-backup-share/main/docs/images/keeper.png"
 # The time zone for schedules and the times shown; change it with the TZ setting.
 ENV TZ=Europe/London
 
@@ -25,8 +26,8 @@ RUN groupadd --system backup-readers \
  && mkdir -p /run/sshd
 
 # Backup Controller, from the wheel built by scripts/fetch-bc.sh, with the encryption extra.
-COPY vendor/backup_controller-0.7.3-py3-none-any.whl /tmp/bc/
-RUN pip install --no-cache-dir /tmp/bc/backup_controller-0.7.3-py3-none-any.whl "cryptography>=42,<52" \
+COPY vendor/backup_controller-0.7.4-py3-none-any.whl /tmp/bc/
+RUN pip install --no-cache-dir /tmp/bc/backup_controller-0.7.4-py3-none-any.whl "cryptography>=42,<52" \
  && rm -rf /tmp/bc
 
 COPY pyproject.toml README.md /src/

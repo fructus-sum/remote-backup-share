@@ -36,10 +36,26 @@ def _tracked() -> list[tuple[str, str]]:
         if not rel:
             continue
         try:
-            out.append((rel, (root / rel).read_text(encoding="utf-8", errors="ignore")))
+            if rel.endswith(".png"):
+                out.append((rel, _png_text((root / rel).read_bytes())))
+            else:
+                out.append((rel, (root / rel).read_text(encoding="utf-8", errors="ignore")))
         except OSError:
             continue
     return out
+
+
+def _png_text(data: bytes) -> str:
+    """The text a PNG carries (its metadata chunks). The compressed picture itself is left out:
+    read as text it is random bytes, which match the checks by chance."""
+    out, pos = [], 8
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        kind = data[pos + 4 : pos + 8]
+        if kind not in (b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS"):
+            out.append(data[pos + 8 : pos + 8 + size].decode("utf-8", "ignore"))
+        pos += 12 + size
+    return "\n".join(out)
 
 
 def _personal_words() -> list[str]:
@@ -105,3 +121,12 @@ def test_the_scan_catches_what_it_should():
     assert scan("a.txt", "an " + "A" + "I helper", [])
     assert scan("a.txt", "Some Na-me", ["some" + "name"])
     assert not scan("a.txt", "plain text", ["some" + "name"])
+
+
+def test_png_metadata_is_checked():
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return len(body).to_bytes(4, "big") + kind + body + b"\0\0\0\0"
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IDAT", b"x@-cqu.sunt") + chunk(b"tEXt", b"x@private.net")
+    text = _png_text(png)
+    assert "private.net" in text and "cqu.sunt" not in text

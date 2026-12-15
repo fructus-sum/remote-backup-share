@@ -82,8 +82,8 @@ destination:
   root: /backups
   expected_filesystem_id: configured-during-install
 storage:
-  warning_free_percent: 20
-  critical_free_percent: 10
+  warning_free_percent: 10
+  critical_free_percent: 5
   minimum_free: 1GB
 schedule:
   type: daily

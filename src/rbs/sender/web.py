@@ -54,7 +54,7 @@ from rbs.sender import (
 
 MAX_BODY = 4096
 MAX_COMMAND_BODY = 32 * 1024
-COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed)/([0-9a-f]{6})")
+COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed|space)/([0-9a-f]{6})")
 MAX_FOLDER_SKIP_BODY = 512 * 1024
 FOLDER_ID = r"f-[0-9a-f]{10}"
 FOLDER_SKIP_ROUTE = re.compile(rf"/files/skip/({FOLDER_ID})(?:/(move|delete))?")
@@ -553,12 +553,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             self.send_header("Content-Length", str(len(data)))
             if terminal:  # the pages with the terminal: our own files and our own WebSocket
                 policy = (
-                    "default-src 'none'; style-src 'self' 'unsafe-inline'; "
+                    "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
                     f"script-src 'self' 'nonce-{self.nonce}'; connect-src 'self'; "
                 )
             else:
                 policy = (
-                    "default-src 'none'; style-src 'unsafe-inline'; "
+                    "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                     f"script-src 'nonce-{self.nonce}'; "
                 )
             self.send_header(
@@ -666,6 +666,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             else:
                 form = {}
             token = self._token()
+            if method == "GET" and path == "/logo.png":
+                return self._logo()
             if method == "GET" and path == "/restore-help":
                 return self._restore_help(token, split.query)
             if method == "GET" and re.fullmatch(r"/screen/[0-9a-f]{6}/ws", path):
@@ -727,6 +729,19 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
         def _keeper(self, keeper_id: str) -> store.Keeper | None:
             return next((k for k in store.load(ctx.directory) if k.id == keeper_id), None)
 
+        def _logo(self) -> None:
+            data = web_ui.LOGO
+            if data is None:
+                return self._send(404, error_page("There is nothing here."))
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _static(self, name: str) -> None:
             if name == "screen.js":
                 data, kind = web_screen.SCRIPT.encode("utf-8"), "text/javascript; charset=utf-8"
@@ -751,7 +766,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return self._send(200, web_p4.fresh_page(csrf, len(store.load(ctx.directory))))
                 if path == "/setup/rebuild":
                     return self._send(200, web_p4.rebuild_page(csrf, self.nonce))
-                if path not in ("/password", "/account") and not path.startswith("/static/"):
+                if path not in ("/password", "/account", "/logo.png") and not path.startswith(
+                    "/static/"
+                ):
                     return self._send(303, "", location="/")
             if path in web_notices.BACKS:
                 notices = ctx.hidden_notices.page(csrf, path, ctx.now())
@@ -759,6 +776,17 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             match = re.fullmatch(r"/static/([a-z.-]{1,30})", path)
             if match:
                 return self._static(match[1])
+            match = re.fullmatch(r"/space/([0-9a-f]{6})", path)
+            if match:
+                keeper = self._keeper(match[1])
+                if keeper is None:
+                    return self._send(404, error_page("That Keeper is not here any more.", csrf))
+                if not commands.ready(ctx.directory, keeper):
+                    return self._send(
+                        403, error_page("Use the remote screen for this Keeper.", csrf)
+                    )
+                row = ctx.monitor.snapshot()[0].get(keeper.id)
+                return self._send(200, web_commands.space_page(keeper, csrf, row))
             match = re.fullmatch(r"/(screen|stops|email)/([0-9a-f]{6})", path)
             if match:
                 params = parse_qs(query)
@@ -1065,6 +1093,41 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     ctx.monitor.trigger()
             return self._send(status, web_commands.email_page(keeper, csrf, current, view))
 
+        def _space_command(self, keeper: store.Keeper, form: dict[str, str], csrf: str) -> None:
+            row = ctx.monitor.snapshot()[0].get(keeper.id)
+            step = form.get("action", "")
+            if step == "set":
+                values = {name: form.get(name, "").strip() for name in ("warning", "critical")}
+                levels, errors = web_commands.check_levels(values["warning"], values["critical"])
+                if levels is None:
+                    return self._send(
+                        400, web_commands.space_page(keeper, csrf, row, values, errors)
+                    )
+                answer = ctx.command_runner.run(
+                    keeper,
+                    "space-levels-set",
+                    {"warning": levels[0], "critical": levels[1]},
+                )
+                return self._send(
+                    200,
+                    web_commands.space_page(keeper, csrf, row, values, answer=answer, step=step),
+                )
+            if step == "confirm":
+                code = "".join(form.get("code", "").split())
+                if re.fullmatch(r"[0-9]{8}", code):
+                    answer = ctx.command_runner.run(keeper, "space-levels-confirm", {"code": code})
+                else:
+                    answer = commands.Answer("bad_code")
+                if answer.result == "saved":
+                    ctx.monitor.trigger()
+                    return self._keeper_detail(
+                        keeper, csrf, messages=web_ui.message("success", web_commands.SPACE_SAVED)
+                    )
+                return self._send(
+                    200, web_commands.space_page(keeper, csrf, row, answer=answer, step=step)
+                )
+            return self._send(400, error_page("That request was not understood.", csrf))
+
         def _keeper_command(
             self, kind: str, keeper_id: str, form: dict[str, str], csrf: str
         ) -> None:
@@ -1078,6 +1141,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
             if not commands.ready(ctx.directory, keeper):
                 return self._send(403, error_page("Use the remote screen for this Keeper.", csrf))
+            if kind == "space":
+                return self._space_command(keeper, form, csrf)
             if kind == "stops":
                 return self._approve_stop(keeper, form, csrf)
             return self._email_command(keeper, form, csrf)
