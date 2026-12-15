@@ -362,12 +362,14 @@ klevels() { kx python -c 'import yaml
 s = yaml.safe_load(open("/etc/backup-controller/config.yaml"))["storage"]
 print(s["warning_free_percent"], s["critical_free_percent"])'; }
 starts() { klog | grep -c "Starting the backup program"; }
-restart_keeper() { local n; n="$(starts)"; docker restart "$KEEPER" >/dev/null; more_starts() { [ "$(starts)" -gt "$n" ]; }; wait_for 120 more_starts; }
+STARTS_BEFORE=0 # global: wait_for has its own local n, which a helper's n would read instead
+more_starts() { [ "$(starts)" -gt "$STARTS_BEFORE" ]; }
+restart_keeper() { STARTS_BEFORE="$(starts)"; docker restart "$KEEPER" >/dev/null; wait_for 120 more_starts; }
 [ "$(klevels)" = "10 5" ] && pass "8f. a new Keeper warns at 10% left and keeps 5% free" || fail "8f. a new Keeper's levels are 10/5 (got: $(klevels))"
 kx test -f /var/lib/rbs/space-levels-10-5 && pass "8f. the one-time move is marked done on a new Keeper" || fail "8f. the one-time move is marked done on a new Keeper"
 kx backupctl storage set-levels --warning 20 --critical 10 >/dev/null 2>&1
 kx rm -f /var/lib/rbs/space-levels-10-5 # as a Keeper from before this release
-if restart_keeper && [ "$(klevels)" = "10 5" ] && klog | grep -q "Free-space warning now at 10% left, and 5% is kept free."; then
+if restart_keeper && [ "$(klevels)" = "10 5" ] && grep -q "Free-space warning now at 10% left, and 5% is kept free." <<<"$(klog)"; then
   pass "8f. an older Keeper on the old levels moves to 10/5 at its next start, and says so"
 else
   fail "8f. an older Keeper moves to 10/5 (got: $(klevels))"; klog | tail -8 | sed 's/^/      | /'
