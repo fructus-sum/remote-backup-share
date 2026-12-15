@@ -308,7 +308,7 @@ kx K ip route replace 10.254.0.1/32 dev wg0
 
 echo "== 9. the share is lost during a copy; the job waits to retry; Run missed backups finishes it"
 # Real incident (issue 12): the Sender's address changed at night, the tunnel was away about ten
-# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.3 the
+# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.4 the
 # job goes on the 15-minute retry list instead, with no failure email, and the owner can press
 # "Run missed backups" on the Sender's page. K (email on, into a mail catcher) copies a file that is
 # slow to copy; the Sender leaves the network for 2 minutes and comes back with the same address.
@@ -377,7 +377,7 @@ docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/n
 wcl POST /login "password=$PW" >/dev/null
 # Email on in K, into Backup Controller's own mail catcher (plain, on 127.0.0.1:2525 in K), so a
 # failure email would show: a message in the catcher, or a notification event.
-git -C "$HOME/code/BackupController" show v0.7.3:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.7.4:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
 docker cp "$WORK/mailsink.py" "$(kname K):/tmp/mailsink.py" >/dev/null
 kx K sh -c 'cat > /etc/backup-controller/smtp.credentials <<CRED
 host = 127.0.0.1
@@ -474,6 +474,37 @@ RM2="$(run_missed)"
 [ "${RM2%% *}" = nothing_to_do ] && pass "9o. a second Run missed backups answers 'nothing_to_do'" || { fail "9o. a second Run missed backups answers 'nothing_to_do'"; note "answer: $RM2"; }
 [ "$(failure_mails)" = 0 ] && pass "9p. still no failure email at the end" || fail "9p. still no failure email at the end"
 note "emails in the catcher: $(mail_subjects)"
+
+# Free-space levels: a new Keeper starts at 10/5, and the Sender changes them with an emailed code.
+levels() { feed | python3 -c 'import json, sys
+s = json.load(sys.stdin).get("space") or {}
+print(s.get("warning_free_percent"), s.get("critical_free_percent"))'; }
+space_cmd() { # action json-fields: the Sender's command channel, as its page uses it; prints the result
+  sx python -c 'import json, sys
+from pathlib import Path
+from rbs.sender import commands, store
+directory = Path("/appdata")
+keeper = next(k for k in store.load(directory) if k.name == "K")
+print(commands.Runner(directory).run(keeper, sys.argv[1], json.loads(sys.argv[2])).result)' "$1" "$2" | tail -n 1
+}
+newest_code() { kx K python -c 'import email, glob, os, re
+from email import policy
+path = max(glob.glob("/marks/mail/*.eml"), key=os.path.getmtime)
+msg = email.message_from_bytes(open(path, "rb").read(), policy=policy.default)
+body = msg.get_body(("plain",)).get_content()
+print(re.findall(r"\b[0-9]{%d}\b" % int(__import__("sys").argv[1]), body)[0])' "$(kx K python -c 'from backup_controller.core import confirm_codes; print(confirm_codes.CODE_DIGITS)')"; }
+[ "$(levels)" = "10 5" ] && pass "9q. a new Keeper warns at 10% left and keeps 5% free" || fail "9q. a new Keeper's levels are 10/5 (got: $(levels))"
+M0="$(mail_count)"
+LS="$(space_cmd space-levels-set '{"warning": 15, "critical": 7}')"
+[ "$LS" = code_sent ] && pass "9r. asking to change the levels answers 'code_sent'" || { fail "9r. asking to change the levels answers 'code_sent'"; note "answer: $LS"; }
+more_mail() { [ "$(mail_count)" -gt "$M0" ]; }
+wait_for 30 more_mail && CODE="$(newest_code)" && [ -n "$CODE" ] && pass "9s. the code arrived by email" || fail "9s. the code arrived by email"
+[ "$(space_cmd space-levels-confirm '{"code": "00000000"}')" != saved ] && pass "9t. a wrong code does not save the levels" || fail "9t. a wrong code does not save the levels"
+LC="$(space_cmd space-levels-confirm "{\"code\": \"$CODE\"}")"
+[ "$LC" = saved ] && pass "9u. the right code answers 'saved'" || { fail "9u. the right code answers 'saved'"; note "answer: $LC"; }
+kx K backupctl run >/dev/null 2>&1 # the levels show from the next free-space check
+[ "$(levels)" = "15 7" ] && pass "9v. K's feed now shows 15% and 7%" || fail "9v. K's feed shows the new levels (got: $(levels))"
+docker logs "$SENDER" 2>&1 | grep -q "$CODE" && fail "9w. the code is not in the Sender's log" || pass "9w. the code is not in the Sender's log"
 kx K pkill -f mailsink.py
 sx rm -f /tmp/jar
 tool -v "$ID-data:/data" --entrypoint rm "$SIMG" -f /data/docs/big.bin

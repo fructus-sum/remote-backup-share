@@ -339,6 +339,35 @@ def ensure_limit(
     return True
 
 
+def ensure_space_levels(
+    directory: Path,
+    runner: Callable[[list[str]], tuple[int, str]] = proc.run_quiet,
+    path: Path | None = None,
+) -> bool:
+    """Update the old free-space defaults once, leaving the owner's later changes alone."""
+    import yaml
+
+    marker = directory / "space-levels-10-5"
+    if marker.exists():
+        return False
+    try:
+        data = yaml.safe_load((path or BC_CONFIG).read_text(encoding="utf-8"))
+        storage = data["storage"]
+        warning = storage.get("warning_free_percent")
+        critical = storage.get("critical_free_percent")
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return False
+
+    changed = warning == 20 and critical == 10
+    if changed:
+        cmd = ["backupctl", "storage", "set-levels", "--warning", "10", "--critical", "5"]
+        rc, said = runner(cmd)
+        proc.check_exit(cmd, rc, proc.first_line(said))
+        log("Free-space warning now at 10% left, and 5% is kept free.")
+    marker.touch()
+    return changed
+
+
 def ensure_host_key() -> str:
     """Make the SSH host key once. Returns its public half as one line (`ssh-ed25519 AAAA...`)."""
     ssh_dir = Path(render.SSH_DIR)
@@ -450,6 +479,7 @@ def start(directory: Path) -> int:
         proc.run_captured(["backupctl", "names-endpoint", "new-key"])
         log("Made the key for the file-names service.")
     ensure_limit(limit)
+    ensure_space_levels(directory)
     hold_until_email_confirmed()
     start_sshd(state, commands.load(directory, state))
     subprocess.Popen(

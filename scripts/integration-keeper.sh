@@ -357,6 +357,24 @@ if [ -z "$bad" ]; then pass "8e. every line in the Keeper's log starts with a ti
 if [ "$(grep -c 'Backups may use up to 20 GB' <<<"$L")" = 1 ]; then pass "8e. the limit line appears once, for the change"; else fail "8e. the limit line appears once, for the change"; fi
 note "the Keeper's log so far:"; printf '%s\n' "$L" | sed 's/^/      | /'
 
+echo "== 8f. free-space levels: new Keepers 10/5; an older Keeper moves from 20/10 once"
+klevels() { kx python -c 'import yaml
+s = yaml.safe_load(open("/etc/backup-controller/config.yaml"))["storage"]
+print(s["warning_free_percent"], s["critical_free_percent"])'; }
+starts() { klog | grep -c "Starting the backup program"; }
+restart_keeper() { local n; n="$(starts)"; docker restart "$KEEPER" >/dev/null; more_starts() { [ "$(starts)" -gt "$n" ]; }; wait_for 120 more_starts; }
+[ "$(klevels)" = "10 5" ] && pass "8f. a new Keeper warns at 10% left and keeps 5% free" || fail "8f. a new Keeper's levels are 10/5 (got: $(klevels))"
+kx test -f /var/lib/rbs/space-levels-10-5 && pass "8f. the one-time move is marked done on a new Keeper" || fail "8f. the one-time move is marked done on a new Keeper"
+kx backupctl storage set-levels --warning 20 --critical 10 >/dev/null 2>&1
+kx rm -f /var/lib/rbs/space-levels-10-5 # as a Keeper from before this release
+if restart_keeper && [ "$(klevels)" = "10 5" ] && klog | grep -q "Free-space warning now at 10% left, and 5% is kept free."; then
+  pass "8f. an older Keeper on the old levels moves to 10/5 at its next start, and says so"
+else
+  fail "8f. an older Keeper moves to 10/5 (got: $(klevels))"; klog | tail -8 | sed 's/^/      | /'
+fi
+kx backupctl storage set-levels --warning 20 --critical 10 >/dev/null 2>&1 # the owner's own choice later
+restart_keeper && [ "$(klevels)" = "20 10" ] && pass "8f. a later choice of 20/10 is kept at the next start" || fail "8f. a later choice of 20/10 is kept (got: $(klevels))"
+
 echo "== 11. idle memory"
 sleep 15
 note "idle: $(docker stats --no-stream --format '{{.MemUsage}} (cpu {{.CPUPerc}})' "$KEEPER")"

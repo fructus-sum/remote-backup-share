@@ -2,7 +2,7 @@
 
 from html import escape
 
-from rbs.sender import store, web_status
+from rbs.sender import store, web_commands, web_status
 from rbs.sender import web_ui as ui
 
 BACK = ("Keepers", "/keepers")
@@ -190,6 +190,7 @@ def keeper_page(
             if can_run_missed and not row.unreachable
             else "",
             checklist,
+            _space_section(keeper, row) if can_run_missed and not row.unreachable else "",
             ui.button("Open the remote screen", f"/screen/{keeper.id}", kind="quiet"),
             ui.HTML(
                 f"<p>{ui.button('Remove this Keeper', f'/remove/{keeper.id}', kind='danger')}</p>"
@@ -199,6 +200,17 @@ def keeper_page(
         nav="Keepers",
         back=BACK,
         messages=messages,
+    )
+
+
+def _space_section(keeper: store.Keeper, row: web_status.Row) -> str:
+    sentence = web_commands.space_sentence(row)
+    return ui.section(
+        "Free space warnings",
+        ui.HTML(
+            (f"<p>{escape(sentence)}</p>" if sentence else "")
+            + str(ui.button("Change", f"/space/{keeper.id}"))
+        ),
     )
 
 

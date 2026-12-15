@@ -337,3 +337,46 @@ def test_a_failure_to_set_the_limit_stops_the_start(tmp_path, capsys):
     with pytest.raises(st.StateError, match=r"backupctl, exit 1\)\. It said: The backup limit"):
         start.ensure_limit("400GB", runner, path)
     assert "Backups may use" not in capsys.readouterr().out
+
+
+def levels_file(tmp_path, warning, critical):
+    return limit_file(
+        tmp_path,
+        f"storage:\n  warning_free_percent: {warning}\n  critical_free_percent: {critical}\n",
+    )
+
+
+@pytest.mark.parametrize(("warning", "critical"), [(20, 10), (20.0, 10.0)])
+def test_old_space_levels_are_changed_once_and_logged(tmp_path, capsys, warning, critical):
+    path = levels_file(tmp_path, warning, critical)
+    calls = []
+    runner = lambda cmd: calls.append(cmd) or (0, "")  # noqa: E731
+    assert start.ensure_space_levels(tmp_path, runner, path)
+    assert (tmp_path / "space-levels-10-5").read_bytes() == b""
+    assert not start.ensure_space_levels(tmp_path, runner, path)
+    assert calls == [["backupctl", "storage", "set-levels", "--warning", "10", "--critical", "5"]]
+    out = re.sub(r"(?m)^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", capsys.readouterr().out)
+    assert out == "keeper: Free-space warning now at 10% left, and 5% is kept free.\n"
+
+
+@pytest.mark.parametrize(("warning", "critical"), [(30, 15), (10, 5)])
+def test_other_space_levels_are_left_alone(tmp_path, warning, critical):
+    path = levels_file(tmp_path, warning, critical)
+    runner = lambda cmd: pytest.fail("called")  # noqa: E731
+    assert not start.ensure_space_levels(tmp_path, runner, path)
+    assert (tmp_path / "space-levels-10-5").is_file()
+
+
+def test_missing_config_leaves_space_levels_for_next_start(tmp_path):
+    runner = lambda cmd: pytest.fail("called")  # noqa: E731
+    assert not start.ensure_space_levels(tmp_path, runner, tmp_path / "missing.yaml")
+    assert not (tmp_path / "space-levels-10-5").exists()
+
+
+def test_a_failure_to_set_space_levels_stops_the_start(tmp_path, capsys):
+    runner = lambda cmd: (1, "The levels were not changed.\nmore")  # noqa: E731
+    path = levels_file(tmp_path, 20, 10)
+    with pytest.raises(st.StateError, match=r"backupctl, exit 1\)\. It said: The levels"):
+        start.ensure_space_levels(tmp_path, runner, path)
+    assert not (tmp_path / "space-levels-10-5").exists()
+    assert "Free-space warning" not in capsys.readouterr().out

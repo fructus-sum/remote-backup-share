@@ -91,6 +91,8 @@ def test_bc_config(state):
     text = render.render_bc_config(state, "Europe/Berlin")
     for line in (
         "  container: true",
+        "  warning_free_percent: 10",
+        "  critical_free_percent: 5",
         '  timezone: "Europe/Berlin"',
         '  time: "02:00"',
         "    source: /mnt/sources/sender",

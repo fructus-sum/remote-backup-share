@@ -308,6 +308,8 @@ def command_page(app, auth, monkeypatch):
         ("stops", "send"),
         ("stops", "approve"),
         ("run-missed", ""),
+        ("space", "set"),
+        ("space", "confirm"),
         *[("email", action) for action in ("save", "test", "send", "confirm", "save-confirm")],
     ],
 )
@@ -515,3 +517,100 @@ def test_email_web_flow(command_page, monkeypatch, capsys):
     assert calls[1][1] == calls[-1][1] == {"code": "12345678"}
     logs = capsys.readouterr().out
     assert form["password"] not in logs and PASSWORD not in logs and "12345678" not in logs
+
+
+def _space_row(**changes):
+    values = {"space_warning": 10, "space_critical": 5, **changes}
+    return web_status.Row("Backing up normally.", **values)
+
+
+def test_space_section_shows_levels(command_page, monkeypatch):
+    ctx, k, _, request = command_page
+    row = _space_row()
+    monkeypatch.setattr(ctx.monitor, "snapshot", lambda: ({k.id: row}, 0))
+    _, page = request("GET", f"/keeper/{k.id}")
+    assert "Free space warnings" in page and f'href="/space/{k.id}"' in page
+    assert "Warns when less than 10% of the space is left. Keeps 5% free." in page
+    row = _space_row(space_limited=True)
+    monkeypatch.setattr(ctx.monitor, "snapshot", lambda: ({k.id: row}, 0))
+    _, page = request("GET", f"/keeper/{k.id}")
+    assert "Warns when less than 10% of its size limit is left." in page
+    row = _space_row(space_warning=None, space_critical=None)
+    monkeypatch.setattr(ctx.monitor, "snapshot", lambda: ({k.id: row}, 0))
+    _, page = request("GET", f"/keeper/{k.id}")
+    assert "Free space warnings" in page and "Warns when" not in page
+    _, form = request("GET", f"/space/{k.id}")
+    assert re.search(r'name="warning"[^>]*value="10"', form)
+    assert re.search(r'name="critical"[^>]*value="5"', form)
+
+
+@pytest.mark.parametrize(
+    ("warning", "critical", "text"),
+    [
+        ("abc", "5", "Enter a whole number"),
+        ("10", "5.5", "Enter a whole number"),
+        ("10", "0", "Keep at least 1% free."),
+        ("100", "5", "Warn at less than 100%."),
+        ("5", "10", "can't be more than the warning level"),
+    ],
+)
+def test_space_levels_checked_before_sending(command_page, monkeypatch, warning, critical, text):
+    ctx, k, token, request = command_page
+    monkeypatch.setattr(ctx.command_runner, "run", lambda *args: pytest.fail("command ran"))
+    status, page = request(
+        "POST",
+        f"/space/{k.id}",
+        {"token": token, "action": "set", "warning": warning, "critical": critical},
+    )
+    assert status == 400 and text in unescape(page) and "Nothing was sent." in page
+
+
+def test_space_levels_flow(command_page, monkeypatch):
+    ctx, k, token, request = command_page
+    path = f"/space/{k.id}"
+    sent = []
+    logs = []
+    replies = iter(
+        [
+            line(result="code_sent", to="o***@example.org"),
+            line(result="wrong_code", tries_left=4),
+            line(result="saved"),
+        ]
+    )
+
+    def exchange(argv, payload):
+        sent.append(json.loads(payload))
+        return commands.parse_answer(next(replies))
+
+    monkeypatch.setattr(commands, "_exchange", exchange)
+    monkeypatch.setattr(pairing, "log", logs.append)
+    _, page = request(
+        "POST", path, {"token": token, "action": "set", "warning": "12", "critical": "6"}
+    )
+    assert 'autocomplete="one-time-code"' in page and "We sent a code" in page
+    _, page = request("POST", path, {"token": token, "action": "confirm", "code": "1234 5678"})
+    assert "You have 4 tries left." in page and "12345678" not in page
+    _, page = request("POST", path, {"token": token, "action": "confirm", "code": "1234 5678"})
+    assert "Saved. The new levels apply from this Keeper's next backup." in unescape(page)
+    assert sent == [
+        {"warning": 12, "critical": 6, "action": "space-levels-set"},
+        {"code": "12345678", "action": "space-levels-confirm"},
+        {"code": "12345678", "action": "space-levels-confirm"},
+    ]
+    assert len(logs) == 3 and not any("12345678" in entry for entry in logs)
+    assert any("free-space levels" in entry for entry in logs)
+
+
+def test_space_levels_refused_and_bad_code(command_page, monkeypatch):
+    ctx, k, token, request = command_page
+    path = f"/space/{k.id}"
+    monkeypatch.setattr(commands, "_exchange", lambda argv, payload: commands.Answer("refused"))
+    _, page = request(
+        "POST", path, {"token": token, "action": "set", "warning": "10", "critical": "5"}
+    )
+    assert "do this yet. Ask its owner to update it." in page
+    _, page = request("POST", path, {"token": token, "action": "confirm", "code": "12345678"})
+    assert "This Keeper can&#x27;t do this yet." in page or "can't do this yet" in unescape(page)
+    monkeypatch.setattr(ctx.command_runner, "run", lambda *args: pytest.fail("command ran"))
+    _, page = request("POST", path, {"token": token, "action": "confirm", "code": "12"})
+    assert "Enter the eight numbers from the email." in page

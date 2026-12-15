@@ -1,5 +1,6 @@
 """Forms and plain feedback for the Keeper's web commands."""
 
+import re
 from dataclasses import dataclass
 from html import escape
 
@@ -377,4 +378,133 @@ def email_page(
         head=ui.HTML("""<style>
 @media(max-width:40rem){.keeper-command .ui-field input{width:100%;box-sizing:border-box}}
 </style>"""),
+    )
+
+
+SPACE_SAVED = "Saved. The new levels apply from this Keeper's next backup."
+SPACE_OLD = "This Keeper can't do this yet. Ask its owner to update it."
+SPACE_ANSWER_TEXT = {
+    "code_sent": "A code was sent to the Keeper's email address.",
+    "saved": "The new levels were saved.",
+    "wrong_code": WRONG,
+    "expired": EXPIRED,
+    "too_many": TOO_MANY,
+    "cooldown": COOLDOWN,
+    "busy": BUSY,
+    "no_email": NO_EMAIL,
+    "not_confirmed": NOT_CONFIRMED,
+    "refused": "The Keeper did not accept it.",
+}
+
+
+def space_sentence(row: web_status.Row | None) -> str:
+    """The current levels in plain words, or nothing when they are not known."""
+    if row is None or row.space_warning is None or row.space_critical is None:
+        return ""
+    of = "of its size limit" if row.space_limited else "of the space"
+    return (
+        f"Warns when less than {row.space_warning}% {of} is left. Keeps {row.space_critical}% free."
+    )
+
+
+def check_levels(warning: str, critical: str) -> tuple[tuple[int, int] | None, dict[str, str]]:
+    errors: dict[str, str] = {}
+    numbers: dict[str, int] = {}
+    for name, text in (("warning", warning), ("critical", critical)):
+        if re.fullmatch(r"[0-9]{1,3}", text):
+            numbers[name] = int(text)
+        else:
+            errors[name] = "Enter a whole number, such as 10."
+    if not errors:
+        low, high = numbers["critical"], numbers["warning"]
+        if low < 1:
+            errors["critical"] = "Keep at least 1% free."
+        if high >= 100:
+            errors["warning"] = "Warn at less than 100%."
+        if not errors and low > high:
+            errors["critical"] = "The amount kept free can't be more than the warning level."
+    if errors:
+        return None, errors
+    return (numbers["warning"], numbers["critical"]), {}
+
+
+def _space_problem(answer: commands.Answer, step: str) -> str:
+    if answer.result == "refused":  # the levels are checked here first, so an older Keeper
+        return SPACE_OLD
+    if answer.result == "unreadable":
+        return web_status.unreachable(None, True).text
+    return (
+        _problem(answer)
+        or {"no_email": NO_EMAIL, "not_confirmed": NOT_CONFIRMED}.get(answer.result)
+        or SPACE_OLD
+    )
+
+
+def space_page(
+    k: store.Keeper,
+    csrf: str,
+    row: web_status.Row | None,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    *,
+    answer: commands.Answer | None = None,
+    step: str = "",
+) -> str:
+    url = f"/space/{k.id}"
+    values = values or {}
+    errors = errors or {}
+    word = answer.result if answer else ""
+    warning = values.get("warning") or str(row.space_warning if row and row.space_warning else 10)
+    critical = values.get("critical") or str(
+        row.space_critical if row and row.space_critical else 5
+    )
+    code_step = (step == "set" and word == "code_sent") or (
+        step == "confirm" and word in {"wrong_code", "bad_code", "cooldown", "busy", "unreadable"}
+    )
+    if answer is None:
+        message = ""
+    elif word == "code_sent":
+        message = ui.message("success", _sent(answer, short=True))
+    else:
+        message = ui.message("problem", _space_problem(answer, step))
+    if code_step:
+        code_error = _problem(answer) if word in {"wrong_code", "bad_code"} else None
+        body = ui.HTML(
+            "<p>Type the code to save the new levels. It works once.</p>"
+            + _form(url, csrf, "confirm", _code_field(error=code_error), "Save the levels")
+        )
+    else:
+        fields = ui.field(
+            "Warn when less than this % is left",
+            "warning",
+            value=warning,
+            error=errors.get("warning"),
+            inputmode="numeric",
+            required=True,
+            maxlength=3,
+        ) + ui.field(
+            "Keep this % free",
+            "critical",
+            value=critical,
+            hint="Backups that would use it are skipped.",
+            error=errors.get("critical"),
+            inputmode="numeric",
+            required=True,
+            maxlength=3,
+        )
+        sentence = space_sentence(row)
+        body = ui.HTML(
+            (f"<p>{escape(sentence)}</p>" if sentence else "")
+            + "<p>A code is emailed to the address this Keeper sends alerts to.</p>"
+            + _form(url, csrf, "set", fields, "Email me a code")
+        )
+    if errors:
+        message = ui.message("problem", "Check the levels below. Nothing was sent.")
+    return ui.page(
+        f"Free space warnings for {k.name}",
+        body,
+        nav="Keepers",
+        csrf=csrf,
+        messages=ui.HTML(message),
+        back=(k.name, f"/keeper/{k.id}"),
     )

@@ -48,6 +48,9 @@ class Row:
     unreachable: bool = False
     email_current: int = 0  # current setup step, when known and still needed
     job_ids: frozenset[str] | None = None  # None when the inventory is unavailable
+    space_warning: int | None = None  # free-space levels in percent, when the Keeper reports them
+    space_critical: int | None = None
+    space_limited: bool = False  # the levels count against a size limit, not the whole disk
 
 
 # --- words ------------------------------------------------------------------------------------
@@ -103,6 +106,17 @@ def _space_detail(status: dict) -> list[str]:
         if used is not None:
             parts.append(f"Using {size(used)}" + (f" of {size(limit)}." if limit else "."))
     return parts
+
+
+def _space_levels(status: dict) -> tuple[int | None, int | None, bool]:
+    space = status.get("space")
+    if not isinstance(space, dict):
+        return None, None, False
+    warning, critical = space.get("warning_free_percent"), space.get("critical_free_percent")
+    limited = bool(space.get("limit_bytes"))
+    if type(warning) is int and type(critical) is int and 1 <= critical <= warning < 100:
+        return warning, critical, limited
+    return None, None, limited
 
 
 def unreachable(since: float | None, handshake_up: bool) -> Row:
@@ -176,6 +190,7 @@ def describe(
             (name, top.text, top.level) if top.level == "owner" else (name, row.text, row.level)
             for name, row in rows
         ]
+    top.space_warning, top.space_critical, top.space_limited = _space_levels(status)
     top.last_copy = max(
         (row.last_copy for _, row in rows if row.last_copy is not None), default=None
     )

@@ -54,7 +54,7 @@ from rbs.sender import (
 
 MAX_BODY = 4096
 MAX_COMMAND_BODY = 32 * 1024
-COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed)/([0-9a-f]{6})")
+COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed|space)/([0-9a-f]{6})")
 MAX_FOLDER_SKIP_BODY = 512 * 1024
 FOLDER_ID = r"f-[0-9a-f]{10}"
 FOLDER_SKIP_ROUTE = re.compile(rf"/files/skip/({FOLDER_ID})(?:/(move|delete))?")
@@ -776,6 +776,17 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             match = re.fullmatch(r"/static/([a-z.-]{1,30})", path)
             if match:
                 return self._static(match[1])
+            match = re.fullmatch(r"/space/([0-9a-f]{6})", path)
+            if match:
+                keeper = self._keeper(match[1])
+                if keeper is None:
+                    return self._send(404, error_page("That Keeper is not here any more.", csrf))
+                if not commands.ready(ctx.directory, keeper):
+                    return self._send(
+                        403, error_page("Use the remote screen for this Keeper.", csrf)
+                    )
+                row = ctx.monitor.snapshot()[0].get(keeper.id)
+                return self._send(200, web_commands.space_page(keeper, csrf, row))
             match = re.fullmatch(r"/(screen|stops|email)/([0-9a-f]{6})", path)
             if match:
                 params = parse_qs(query)
@@ -1082,6 +1093,41 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     ctx.monitor.trigger()
             return self._send(status, web_commands.email_page(keeper, csrf, current, view))
 
+        def _space_command(self, keeper: store.Keeper, form: dict[str, str], csrf: str) -> None:
+            row = ctx.monitor.snapshot()[0].get(keeper.id)
+            step = form.get("action", "")
+            if step == "set":
+                values = {name: form.get(name, "").strip() for name in ("warning", "critical")}
+                levels, errors = web_commands.check_levels(values["warning"], values["critical"])
+                if levels is None:
+                    return self._send(
+                        400, web_commands.space_page(keeper, csrf, row, values, errors)
+                    )
+                answer = ctx.command_runner.run(
+                    keeper,
+                    "space-levels-set",
+                    {"warning": levels[0], "critical": levels[1]},
+                )
+                return self._send(
+                    200,
+                    web_commands.space_page(keeper, csrf, row, values, answer=answer, step=step),
+                )
+            if step == "confirm":
+                code = "".join(form.get("code", "").split())
+                if re.fullmatch(r"[0-9]{8}", code):
+                    answer = ctx.command_runner.run(keeper, "space-levels-confirm", {"code": code})
+                else:
+                    answer = commands.Answer("bad_code")
+                if answer.result == "saved":
+                    ctx.monitor.trigger()
+                    return self._keeper_detail(
+                        keeper, csrf, messages=web_ui.message("success", web_commands.SPACE_SAVED)
+                    )
+                return self._send(
+                    200, web_commands.space_page(keeper, csrf, row, answer=answer, step=step)
+                )
+            return self._send(400, error_page("That request was not understood.", csrf))
+
         def _keeper_command(
             self, kind: str, keeper_id: str, form: dict[str, str], csrf: str
         ) -> None:
@@ -1095,6 +1141,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
             if not commands.ready(ctx.directory, keeper):
                 return self._send(403, error_page("Use the remote screen for this Keeper.", csrf))
+            if kind == "space":
+                return self._space_command(keeper, form, csrf)
             if kind == "stops":
                 return self._approve_stop(keeper, form, csrf)
             return self._email_command(keeper, form, csrf)

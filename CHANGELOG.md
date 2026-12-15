@@ -3,12 +3,21 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.24] - 2026-12-15
 
 ### Added
 
+- Each Keeper's page on the Sender has **Free space warnings**: when the Keeper warns that space
+  is running short, and how much it keeps free. Change them with a code the Keeper emails.
 - The Sender and Keeper have their own icons on Unraid's Docker page.
 - The Sender's web page shows the project logo.
+
+### Changed
+
+- A Keeper now warns when less than 10% of its space is left (it was 20%), and keeps 5% free
+  (it was 10%). A Keeper set up before this release moves to these levels once, at its first
+  start after the update, unless its levels were changed.
+- The Keeper uses Backup Controller 0.7.4.
 
 ## [0.1.23] - 2026-12-14
 
