@@ -8,6 +8,7 @@ All notable changes to this project are listed here, newest first. The format fo
 ### Added
 
 - The Sender and Keeper have their own icons on Unraid's Docker page.
+- The Sender's web page shows the project logo.
 
 ## [0.1.23] - 2026-12-14
 

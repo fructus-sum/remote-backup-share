@@ -2,6 +2,7 @@
 """Sender web page, part 2: WebSocket, tickets, safety-stop names, recovery kit, email step,
 silent Keepers."""
 
+import http.client
 import json
 import os
 import re
@@ -549,12 +550,34 @@ def screen_site(site2):
     return site2, store.load(site2.ctx.directory)[0]
 
 
+@pytest.mark.parametrize("waiting", [False, True])
+def test_the_logo_needs_no_session(site, waiting):
+    site.ctx.waiting = lambda: waiting
+    conn = http.client.HTTPConnection("127.0.0.1", site.port, timeout=10)
+    try:
+        conn.request("GET", "/logo.png")
+        reply = conn.getresponse()
+        assert reply.status == 200
+        assert reply.getheader("Content-Type") == "image/png"
+        assert reply.getheader("Cache-Control") == "public, max-age=86400"
+        assert reply.read().startswith(b"\x89PNG")
+    finally:
+        conn.close()
+
+
+def test_the_page_shows_the_logo_and_favicon(site2):
+    _, page = site2.go("GET", "/")
+    assert 'src="/logo.png" alt=""' in page
+    assert '<link rel="icon" type="image/png" href="/logo.png">' in page
+
+
 def test_the_screen_page_and_its_files(site2):
     k = add_keeper(site2)
     reply, page = site2.go("GET", f"/screen/{k.id}")
     assert 'id="term"' in page and "/static/xterm.js" in page
     csp = reply.getheader("Content-Security-Policy")
     assert "script-src 'self' 'nonce-" in csp and "connect-src 'self'" in csp
+    assert "img-src 'self'" in csp
     assert "default-src 'none'" in csp
     reply, body = site2.go("GET", "/static/xterm.js")
     assert reply.status == 200 and "javascript" in reply.getheader("Content-Type")
@@ -567,6 +590,7 @@ def test_the_screen_page_and_its_files(site2):
 
 def test_the_other_pages_keep_the_strict_policy(site2):
     csp = site2.go("GET", "/")[0].getheader("Content-Security-Policy")
+    assert "img-src 'self'" in csp
     assert "connect-src" not in csp and "script-src 'nonce-" in csp
 
 

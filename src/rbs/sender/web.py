@@ -553,12 +553,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             self.send_header("Content-Length", str(len(data)))
             if terminal:  # the pages with the terminal: our own files and our own WebSocket
                 policy = (
-                    "default-src 'none'; style-src 'self' 'unsafe-inline'; "
+                    "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
                     f"script-src 'self' 'nonce-{self.nonce}'; connect-src 'self'; "
                 )
             else:
                 policy = (
-                    "default-src 'none'; style-src 'unsafe-inline'; "
+                    "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
                     f"script-src 'nonce-{self.nonce}'; "
                 )
             self.send_header(
@@ -666,6 +666,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             else:
                 form = {}
             token = self._token()
+            if method == "GET" and path == "/logo.png":
+                return self._logo()
             if method == "GET" and path == "/restore-help":
                 return self._restore_help(token, split.query)
             if method == "GET" and re.fullmatch(r"/screen/[0-9a-f]{6}/ws", path):
@@ -727,6 +729,19 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
         def _keeper(self, keeper_id: str) -> store.Keeper | None:
             return next((k for k in store.load(ctx.directory) if k.id == keeper_id), None)
 
+        def _logo(self) -> None:
+            data = web_ui.LOGO
+            if data is None:
+                return self._send(404, error_page("There is nothing here."))
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _static(self, name: str) -> None:
             if name == "screen.js":
                 data, kind = web_screen.SCRIPT.encode("utf-8"), "text/javascript; charset=utf-8"
@@ -751,7 +766,9 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return self._send(200, web_p4.fresh_page(csrf, len(store.load(ctx.directory))))
                 if path == "/setup/rebuild":
                     return self._send(200, web_p4.rebuild_page(csrf, self.nonce))
-                if path not in ("/password", "/account") and not path.startswith("/static/"):
+                if path not in ("/password", "/account", "/logo.png") and not path.startswith(
+                    "/static/"
+                ):
                     return self._send(303, "", location="/")
             if path in web_notices.BACKS:
                 notices = ctx.hidden_notices.page(csrf, path, ctx.now())

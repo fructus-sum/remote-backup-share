@@ -88,7 +88,11 @@ def test_menu_on_keeper_pages():
 def test_logged_out_pages_show_the_product_header_only():
     for page in (web.login_page(), web_p6.guide_page(None)):
         assert '<header class="top">' in page
-        assert '<a class="brand" href="/">Remote Backup Share</a>' in page
+        assert (
+            '<a class="brand" href="/">'
+            '<img class="brand-logo" src="/logo.png" alt="" width="36" height="36">'
+            "Remote Backup Share</a>" in page
+        )
         assert "<nav" not in page
         assert "Log out" not in page
 
@@ -275,3 +279,8 @@ def test_gallery_script(tmp_path):
     for state in ("Done", "Current", "To do"):
         assert f'<span class="vh">({state})</span>' in gallery
     assert "<script" not in gallery
+
+
+def test_the_header_logo_gives_way_on_narrow_signed_in_screens():
+    # Signed in, a narrow phone has room for the name and "Log out" only, so the logo goes.
+    assert "@media(max-width:24rem){.signed-in .brand-logo{display:none}}" in web_ui.CSS

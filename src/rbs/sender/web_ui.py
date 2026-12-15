@@ -1,9 +1,20 @@
 """Shared presentation for the Sender's web pages."""
 
 from html import escape
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from rbs.version import banner
+
+
+def _read_logo() -> bytes | None:
+    try:
+        return Path(__file__).with_name("logo.png").read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+LOGO = _read_logo()
 
 CSS = """
 :root{
@@ -45,6 +56,7 @@ a{color:var(--accent)}
 .top-inner{max-width:46rem;margin:auto;padding:var(--s2) var(--s4)}
 .brand{font-weight:bold;display:flex;align-items:center;min-height:48px;
 color:var(--ink);text-decoration:none;width:fit-content}
+.brand-logo{flex:none;width:36px;height:36px;margin-right:var(--s2)}
 .signed-in .brand{max-width:calc(100% - 6rem)}
 .top nav{margin-top:var(--s2);gap:var(--s2);align-items:flex-start}
 .nav-wide{display:flex}
@@ -79,9 +91,11 @@ justify-content:space-between;flex-wrap:wrap}
 .card>div{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
 .card>.actions{flex:0 1 auto;display:flex;gap:var(--s2);flex-wrap:wrap;max-width:100%}
 @media(max-width:30rem){
+  .brand-logo{width:32px;height:32px}
   .card>.actions{flex:1 1 100%;flex-direction:column}
   .card .btn,.card form,.card button{width:100%}
 }
+@media(max-width:24rem){.signed-in .brand-logo{display:none}}
 .small{font-size:.85rem;color:var(--muted)}
 .vh{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
 clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
@@ -193,7 +207,9 @@ def header(logged_in: bool, current: str | None) -> str:
         )
     return (
         '<header class="top"><div class="top-inner">'
-        '<a class="brand" href="/">Remote Backup Share</a>'
+        '<a class="brand" href="/">'
+        '<img class="brand-logo" src="/logo.png" alt="" width="36" height="36">'
+        "Remote Backup Share</a>"
         f"{nav}</div></header>"
     )
 
@@ -258,6 +274,7 @@ def page(
     return HTML(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<link rel="icon" type="image/png" href="/logo.png">'
         f"{_render(head)}{refresh_meta}<title>{escape(title)}</title>"
         f"<style>{CSS}</style></head><body>"
         '<a class="skip" href="#main">Skip to the content</a>'
