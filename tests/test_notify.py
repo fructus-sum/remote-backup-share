@@ -285,6 +285,41 @@ def test_ticks_choose_the_methods_and_one_failing_does_not_stop_the_others(app, 
     assert settings.ways("save") == ("email", "telegram")
 
 
+def _slow(world, outcome):
+    """The next send runs out of time but carries on; `outcome` says how it ends later."""
+    done = threading.Event()
+    failure = [] if outcome == "sent" else [notify_send.Failure(notify_send.NOT_ACCEPTED)]
+    thread = threading.Thread(target=done.wait)
+    thread.start()
+
+    def send(method, settings, subject, title, body):
+        world.fake.send = original
+        raise notify_send.StillSending(thread, failure)
+
+    original = world.fake.send
+    world.fake.send = send
+    return done, thread
+
+
+@pytest.mark.parametrize("outcome", ["sent", "failed"])
+def test_a_slow_send_that_got_through_late_is_not_sent_twice(app, clock, outcome):
+    world = World(app, clock)
+    world.step()
+    done, thread = _slow(world, outcome)
+    world.step(24 * 3600)  # the kit reminder: its send runs out of time
+    assert world.fake.sent == [] and world.notifier._retries
+    clock.t += 60
+    world.notifier.deliver()  # still going: only looked at, not sent again
+    assert world.fake.sent == [] and world.notifier._retries
+    done.set()
+    thread.join()
+    clock.t += 300
+    world.notifier.deliver()
+    assert len(world.fake.sent) == (0 if outcome == "sent" else 1)
+    assert not world.notifier._retries
+    assert world.notifier.failed_at("email") is None  # the last try worked
+
+
 def test_a_failed_send_is_retried_three_times_then_given_up(app, clock):
     world = World(app, clock)
     world.step()

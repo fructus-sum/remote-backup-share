@@ -466,7 +466,7 @@ class Notifier:
         self.ready = ready
         self.transport = transport or notify_send.Transport(self.check_destination)
         self.items: queue.Queue[Item] = queue.Queue(maxsize=QUEUE_SIZE)
-        self._retries: list[tuple[float, Item, str, int]] = []
+        self._retries: list[tuple[float, Item, str, int, object]] = []
         self._down: dict[str, float] = {}  # Keeper id -> first silent round of this run
         self._behind = False
         self._lock = threading.RLock()
@@ -631,11 +631,26 @@ class Notifier:
 
     # --- sending (the worker thread) ---
 
-    def _send(self, item: Item, method: str, attempt: int) -> None:
+    def _send(self, item: Item, method: str, attempt: int, late=None) -> None:
+        """`late`: an earlier attempt that ran out of time but carried on (`StillSending`)."""
         settings = self.settings().methods[method]
         if not settings:
             return
         about = f"Notification ({item.event}{', ' + item.keeper if item.keeper else ''})"
+        if late is not None:
+            outcome = late.outcome()
+            if outcome is True:  # the slow attempt got through after all: don't send it twice
+                self._record(method, True)
+                self.log(f"{about} sent by {NAMES[method]}.")
+                return
+            if outcome is None:  # still going: look again at the next retry
+                if attempt < len(RETRY_AFTER) and len(self._retries) < QUEUE_SIZE:
+                    self._retries.append(
+                        (self.now() + RETRY_AFTER[attempt], item, method, attempt + 1, late)
+                    )
+                else:
+                    self.log(f"{about} could not be sent by {NAMES[method]}. Giving up.")
+                return
         try:
             self.transport.send(
                 method, settings, f"Remote Backup Share: {item.title}", item.title, item.body
@@ -649,7 +664,10 @@ class Notifier:
                 f"{about} could not be sent by {NAMES[method]}: {failure.category}{code}{after}"
             )
             if not last:
-                self._retries.append((self.now() + RETRY_AFTER[attempt], item, method, attempt + 1))
+                slow = failure if isinstance(failure, notify_send.StillSending) else None
+                self._retries.append(
+                    (self.now() + RETRY_AFTER[attempt], item, method, attempt + 1, slow)
+                )
         else:
             self._record(method, True)
             self.log(f"{about} sent by {NAMES[method]}.")
@@ -659,17 +677,17 @@ class Notifier:
         now = self.now()
         due = [r for r in self._retries if r[0] <= now]
         self._retries = [r for r in self._retries if r[0] > now]
-        work = [(item, method, attempt) for _, item, method, attempt in due]
+        work = [(item, method, attempt, late) for _, item, method, attempt, late in due]
         try:
             item = self.items.get(timeout=wait) if wait else self.items.get_nowait()
             while True:
-                work += [(item, method, 0) for method in item.methods]
+                work += [(item, method, 0, None) for method in item.methods]
                 item = self.items.get_nowait()
         except queue.Empty:
             pass
-        for item, method, attempt in work:
+        for item, method, attempt, late in work:
             try:
-                self._send(item, method, attempt)
+                self._send(item, method, attempt, late)
             except Exception:  # its text could hold a secret, so it is not logged
                 self.log("A notification could not be sent.")
 

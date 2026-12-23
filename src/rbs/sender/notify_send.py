@@ -52,6 +52,22 @@ class Failure(Exception):
         self.code = code
 
 
+class StillSending(Failure):
+    """The time limit passed, but the attempt carries on in the background and may still get
+    through. `outcome()` says how it ended: None while it runs, True when it was sent, else the
+    `Failure`. A retry looks at this first, so a message that got through late is not sent twice."""
+
+    def __init__(self, thread: threading.Thread, failure: list[Failure]):
+        super().__init__(UNREACHABLE)
+        self._thread = thread
+        self._failure = failure
+
+    def outcome(self) -> bool | Failure | None:
+        if self._thread.is_alive():
+            return None
+        return self._failure[0] if self._failure else True
+
+
 class PlainNotAllowed(Failure):
     """Unencrypted sending to an address that is not on the home network."""
 
@@ -183,7 +199,7 @@ class Transport:
         thread.start()
         thread.join(self.total_seconds)
         if thread.is_alive():
-            raise Failure(UNREACHABLE)
+            raise StillSending(thread, failure)
         if failure:
             raise failure[0]
 
