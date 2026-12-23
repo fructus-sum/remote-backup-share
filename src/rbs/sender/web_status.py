@@ -250,6 +250,14 @@ def _summary(status, email_done, stops, extra, running, paused, shown, rows) -> 
     return Row(text, top.detail, top.level)
 
 
+PROBLEMS = {
+    "lost_during_copy": "Your NAS went out of reach during the copy.",
+    "source_unavailable": "The Keeper could not reach your files.",
+    "skipped_space": "The Keeper ran out of space.",
+    "safety_stop": "It was stopped to protect your files.",
+    "error": "Something went wrong on the Keeper. Its owner can see more in the Keeper's log.",
+}
+
 LEVEL_RANK = {
     "ok": 0,
     "wait": 1,
@@ -336,6 +344,9 @@ def _one(
     if kind == "warning":
         return Row("Copy is overdue.", detail, "warn", last_copy=last)
     if kind == "failed":
+        problem = job.get("last_problem")
+        if isinstance(problem, str) and problem in PROBLEMS:
+            detail = " ".join([PROBLEMS[problem], *facts, *extra])
         return Row("Last copy failed.", detail, "bad", last_copy=last)
     if kind == "blocked":
         return Row(
