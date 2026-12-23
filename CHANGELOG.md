@@ -14,12 +14,15 @@ All notable changes to this project are listed here, newest first. The format fo
 
 ### Changed
 
-- Keeper uses Backup Controller 0.7.5.
+- Keeper uses Backup Controller 0.7.6.
 
 ### Fixed
 
 - A backup that failed because the shared folder dropped out for a while during the night is now
   tried again every 15 minutes, as it should be. (Backup Controller 0.7.5)
+- After a busy night the Sender could show "No copy yet." for a Keeper that has copies. It now
+  shows the last copy. (Backup Controller 0.7.6)
+- A slow notification that got through late is no longer sent a second time.
 - The arrow buttons on the remote screen's key bar work in screens that use them to move around.
 
 ## [0.1.24] - 2026-12-15

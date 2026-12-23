@@ -3,7 +3,7 @@
 # one this project is pinned to). Uses the existing `gh` sign-in; the clone is temporary.
 set -euo pipefail
 
-TAG="${1:-v0.7.5}"
+TAG="${1:-v0.7.6}"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

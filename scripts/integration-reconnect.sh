@@ -308,7 +308,7 @@ kx K ip route replace 10.254.0.1/32 dev wg0
 
 echo "== 9. the share is lost during a copy; the job waits to retry; Run missed backups finishes it"
 # Real incident (issue 12): the Sender's address changed at night, the tunnel was away about ten
-# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.5 the
+# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.6 the
 # job goes on the 15-minute retry list instead, with no failure email, and the owner can press
 # "Run missed backups" on the Sender's page. K (email on, into a mail catcher) copies a file that is
 # slow to copy; the Sender leaves the network for 2 minutes and comes back with the same address.
@@ -377,7 +377,7 @@ docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/n
 wcl POST /login "password=$PW" >/dev/null
 # Email on in K, into Backup Controller's own mail catcher (plain, on 127.0.0.1:2525 in K), so a
 # failure email would show: a message in the catcher, or a notification event.
-git -C "$HOME/code/BackupController" show v0.7.5:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.7.6:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
 docker cp "$WORK/mailsink.py" "$(kname K):/tmp/mailsink.py" >/dev/null
 kx K sh -c 'cat > /etc/backup-controller/smtp.credentials <<CRED
 host = 127.0.0.1
