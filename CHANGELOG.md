@@ -3,6 +3,14 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The Sender can send you a message by email, ntfy or Telegram: when a Keeper's backups don't
+  match your keys, a Keeper is out of reach or a backup could not be confirmed, and as a reminder
+  to save and test your recovery kit. Set it up on the new **Notifications** page.
+
 ## [0.1.24] - 2026-12-15
 
 ### Added

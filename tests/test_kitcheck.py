@@ -246,7 +246,9 @@ def test_the_upload_is_not_kept(site, sender):
     post(site, kit())
     post(site, kit(key=OTHER))
     after = sorted(p.name for p in sender.rglob("*"))
-    assert [n for n in after if n not in before] == []
+    # only the date of the match is noted, nothing of the kit
+    assert [n for n in after if n not in before] == ["kit.json"]
+    assert set(json.loads((sender / "web" / "kit.json").read_text())) == {"tested", "tested_at"}
 
 
 def test_needs_a_login_and_the_form_token(site):

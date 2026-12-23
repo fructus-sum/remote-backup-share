@@ -33,6 +33,7 @@ from rbs.sender import (
     commands,
     folders,
     kitcheck,
+    notify,
     pairing,
     render,
     skip,
@@ -42,6 +43,7 @@ from rbs.sender import (
     web_guide,
     web_kit,
     web_notices,
+    web_notify,
     web_p3,
     web_p4,
     web_p5,
@@ -56,6 +58,7 @@ MAX_BODY = 4096
 MAX_COMMAND_BODY = 32 * 1024
 COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed|space)/([0-9a-f]{6})")
 MAX_FOLDER_SKIP_BODY = 512 * 1024
+NOTIFY_ROUTE = re.compile(r"/notifications(?:/(email|ntfy|telegram)(?:/(remove|test|find))?)?")
 FOLDER_ID = r"f-[0-9a-f]{10}"
 FOLDER_SKIP_ROUTE = re.compile(rf"/files/skip/({FOLDER_ID})(?:/(move|delete))?")
 MAX_KIT_BODY = 256 * 1024  # the recovery kit pasted on the set-up page
@@ -475,6 +478,9 @@ class Context:
     skip_pending: Callable[[], bool] = lambda: False  # the saved skip list is not applied yet
     skip_changed: Callable[[], None] = lambda: None  # tells the Sender to look at it now
     sender_address: folders.SenderAddress | None = None
+    notifier: notify.Notifier | None = None
+    # A bot key typed for "Find my chat number", per session, until it is saved. Memory only.
+    bot_keys: dict[str, str] = field(default_factory=dict)
     checks: dict[str, list[float]] = field(default_factory=dict)  # kit checks per session
     checks_lock: threading.Lock = field(default_factory=threading.Lock)
     command_runner: commands.Runner = field(init=False)
@@ -497,6 +503,8 @@ class Context:
     def __post_init__(self) -> None:
         self.command_runner = commands.Runner(self.directory)
         self.hidden_notices = web_notices.Store(self.directory)
+        if self.notifier is None:
+            self.notifier = notify.Notifier(self.directory, now=self.now, subnet=self.net.subnet)
         if self.assets is None:
             self.assets = web_screen.load_assets(
                 Path(os.environ.get("RBS_XTERM_DIR", str(web_screen.XTERM_DIR)))
@@ -602,7 +610,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     return False
             return True
 
-        def _form(self, limit: int = MAX_BODY) -> dict[str, str] | None:
+        def _form(self, limit: int = MAX_BODY, fields_limit: int = 20) -> dict[str, str] | None:
             kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             try:
                 length = int(self.headers.get("Content-Length", ""))
@@ -612,7 +620,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return None
             try:
                 raw = self.rfile.read(length).decode("utf-8")
-                fields = parse_qs(raw, keep_blank_values=True, max_num_fields=20)
+                fields = parse_qs(raw, keep_blank_values=True, max_num_fields=fields_limit)
             except ValueError:
                 return None
             return {k: v[0] for k, v in fields.items()}
@@ -658,7 +666,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 limit = MAX_FOLDER_SKIP_BODY if folder_skip else MAX_KIT_BODY if big else MAX_BODY
                 if COMMAND_ROUTE.fullmatch(path):
                     limit = MAX_COMMAND_BODY
-                form = self._form(limit)
+                form = self._form(limit, 30 if path == "/notifications" else 20)
                 if form is None:
                     return self._send(400, error_page("That request was not understood."))
                 if path == "/login":
@@ -802,9 +810,16 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             if path == "/account":
                 return self._send(200, web_p6.account_page(csrf))
             if path == "/recovery":
-                return self._send(
-                    200, web_p6.recovery_page(csrf, web_kit.saved_date(ctx.directory))
+                page = web_p6.recovery_page(
+                    csrf,
+                    web_kit.saved_date(ctx.directory),
+                    web_kit.tested_date(ctx.directory),
                 )
+                return self._send(200, page)
+            match = NOTIFY_ROUTE.fullmatch(path)
+            if match and match[2] in (None, "remove"):
+                done = parse_qs(query).get("done", [""])[0]
+                return self._notifications(match[1], match[2], csrf, done)
             if path == "/kit":
                 view = parse_qs(query).get("view", [""])[0]
                 return self._send(200, web_p6.kit_ask_page(csrf, view=view))
@@ -1185,6 +1200,84 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
             finally:
                 ctx.screens.release(keeper.id)
 
+        def _notifications(self, method, action, csrf, done="") -> None:
+            settings = ctx.notifier.settings()
+            if method is None:
+                failed = {m: ctx.notifier.failed_at(m) for m in notify.METHODS}
+                return self._send(200, web_notify.main_page(settings, failed, csrf, done=done))
+            if action == "remove":
+                if not settings.methods[method]:
+                    return self._send(303, "", location="/notifications")
+                return self._send(200, web_notify.remove_page(method, csrf))
+            return self._method_page(method, csrf, saved=done == "saved")
+
+        def _method_page(self, method, csrf, *, status=200, **shown) -> None:
+            shown.setdefault("pending", bool(ctx.bot_keys.get(self.session.sha)))
+            settings = ctx.notifier.settings().methods[method]
+            self._send(status, web_notify.method_page(method, settings, csrf, **shown))
+
+        def _notify_post(self, path: str, form: dict[str, str], csrf: str) -> None:
+            method, action = NOTIFY_ROUTE.fullmatch(path).groups()
+            settings = ctx.notifier.settings()
+            if method is None:
+                timing, errors = notify.check_timing(form)
+                ticks = {
+                    event: {m: f"{event}_{m}" in form for m in notify.METHODS}
+                    for event in notify.EVENTS
+                }
+                if errors:
+                    failed = {m: ctx.notifier.failed_at(m) for m in notify.METHODS}
+                    page = web_notify.main_page(
+                        settings, failed, csrf, errors=errors, values=form, ticks=ticks
+                    )
+                    return self._send(400, page)
+                settings.events, settings.timing = ticks, timing
+                ctx.notifier.save(settings)
+                return self._send(303, "", location="/notifications?done=choices")
+            saved = settings.methods[method]
+            if action == "remove":
+                if form.get("confirm") != "yes":
+                    return self._send(303, "", location=f"/notifications/{method}")
+                ctx.notifier.remove(method)
+                if method == "telegram":
+                    ctx.bot_keys.pop(self.session.sha, None)
+                return self._send(303, "", location=f"/notifications?done={method}")
+            if action == "test":
+                if not saved:
+                    return self._send(303, "", location=f"/notifications/{method}")
+                return self._method_page(method, csrf, result=ctx.notifier.test(method))
+            if action == "find":
+                return self._find_chat(method, form, saved, csrf)
+            if method == "telegram":
+                pending = ctx.bot_keys.get(self.session.sha, "")
+                new, errors = notify.check_telegram(form, saved, pending)
+            else:
+                check = notify.check_email if method == "email" else notify.check_ntfy
+                new, errors = check(form, saved, ctx.notifier.check_destination)
+            if errors:
+                return self._method_page(method, csrf, status=400, form=form, errors=errors)
+            settings.methods[method] = new
+            ctx.notifier.save(settings)
+            if method == "telegram":
+                ctx.bot_keys.pop(self.session.sha, None)
+            return self._send(303, "", location=f"/notifications/{method}?done=saved")
+
+        def _find_chat(self, method, form, saved, csrf) -> None:
+            if method != "telegram":
+                return self._send(404, error_page("There is nothing here.", csrf))
+            typed = form.get("key", "").strip()
+            token = typed or ctx.bot_keys.get(self.session.sha) or (saved or {}).get("token", "")
+            if not notify.bot_key_ok(token):
+                errors = {"key": "Paste the whole key from BotFather."}
+                return self._method_page(method, csrf, status=400, form=form, errors=errors)
+            if typed:
+                if len(ctx.bot_keys) >= 20:
+                    ctx.bot_keys.clear()
+                ctx.bot_keys[self.session.sha] = typed
+            chats, problem = ctx.notifier.find_chats(token)
+            shown = {**form, "chat": chats[0][0] if len(chats) == 1 else ""}
+            return self._method_page(method, csrf, form=shown, found=(chats, problem))
+
         def _kit(self, form: dict[str, str], csrf: str) -> None:
             password = form.get("password", "")
             if len(password) > 500:
@@ -1254,7 +1347,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
 
         def _kit_check(self, form: dict[str, str], csrf: str) -> None:
             """Compare a kit with this Sender's keys. Not a password try, so it never counts
-            towards the login lock-out; but limited per session. Nothing is saved."""
+            towards the login lock-out; but limited per session. Of a match only the date is
+            saved."""
 
             def show(status: int, message: str, level: str) -> None:
                 self._send(
@@ -1281,6 +1375,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 result = ctx.check_kit(text)
             except st.StateError as exc:
                 return show(400, str(exc), "error")
+            if result.matched:
+                web_kit.mark_tested(ctx.directory, ctx.now())
             word = "matched" if result.matched else "did not match"
             pairing.log(f"A recovery kit was checked: it {word}.")
             show(200, result.message(), "good" if result.matched else "error")
@@ -1474,6 +1570,12 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 return self._keeper_command(command[1], command[2], form, csrf)
             if path == "/kit":
                 return self._kit(form, csrf)
+            if NOTIFY_ROUTE.fullmatch(path):
+                try:
+                    return self._notify_post(path, form, csrf)
+                except Exception:  # its text could hold a secret, so it is not logged
+                    pairing.log("Notification page failed.")
+                    return self._send(500, error_page("The Sender could not do that.", csrf))
             if path == "/password":
                 return self._password(form, csrf)
             if path == "/kit/check":

@@ -16,6 +16,7 @@ LINKS = [
     ("/keepers", "Keepers"),
     ("/files", "Your files"),
     ("/recovery", "Recovery"),
+    ("/notifications", "Notifications"),
     ("/account", "Account"),
 ]
 

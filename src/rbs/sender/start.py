@@ -37,6 +37,7 @@ from rbs.sender import (
     folders,
     keyid,
     kitcheck,
+    notify,
     pairing,
     rebuild,
     render,
@@ -694,7 +695,10 @@ def start_web(
         elif outcome == "saved":
             log("The web page password was saved.")
         silent = float(os.environ.get("RBS_TEST_SILENT_SECONDS") or web_status.SILENT_SECONDS)
-        monitor = web_status.Monitor(directory, silent_seconds=silent, log=log)
+        notifier = notify.Notifier(
+            directory, log=log, subnet=net.subnet, ready=starter.ready.is_set
+        )
+        monitor = web_status.Monitor(directory, silent_seconds=silent, log=log, notifier=notifier)
         starter.backups_running = monitor.backups_running
 
         def endpoint() -> str:
@@ -705,6 +709,7 @@ def start_web(
             net=net,
             auth=auth,
             monitor=monitor,
+            notifier=notifier,
             endpoint=endpoint,
             reload=lambda: reload(directory, net),
             links=link_report,
@@ -725,6 +730,7 @@ def start_web(
         return
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=monitor.run, args=(stop, log), daemon=True).start()
+    threading.Thread(target=notifier.run, args=(stop,), daemon=True).start()
     log(f"The web page is ready on port {web.PORT}.")
 
 

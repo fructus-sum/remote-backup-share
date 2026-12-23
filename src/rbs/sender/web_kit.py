@@ -2,8 +2,8 @@
 
 The kit is the encrypted view's settings file, its password and its master key. It never changes
 (the view stays the same over time), so one save is enough. The web page shows it only after the
-web password is typed again, never logs it, and keeps only the date it was saved in
-`/appdata/web/kit.json` (`{"saved": "2026-11-29"}`).
+web password is typed again, never logs it, and keeps only the dates it was saved and last
+tested in `/appdata/web/kit.json`.
 """
 
 from __future__ import annotations
@@ -40,20 +40,60 @@ def today(now: float) -> str:
     return f"{t.tm_mday} {time.strftime('%b %Y', t)}"
 
 
-def saved_date(directory: Path) -> str:
-    """The date the owner said the kit was saved, or "" when it has not been."""
+def clock(when: float) -> str:
+    """e.g. "28 Nov, 14:05", in the container's time zone."""
+    t = time.localtime(when)
+    return f"{t.tm_mday} {time.strftime('%b, %H:%M', t)}"
+
+
+def record(directory: Path) -> dict:
+    """What `kit.json` holds: `saved` and `tested` (dates) and `saved_at` and `tested_at`."""
     try:
         data = json.loads((directory / "web" / KIT_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ""
-    value = data.get("saved") if isinstance(data, dict) else ""
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def saved_date(directory: Path) -> str:
+    """The date the owner said the kit was saved, or "" when it has not been."""
+    value = record(directory).get("saved", "")
     return value if isinstance(value, str) else ""
+
+
+def tested_date(directory: Path) -> str:
+    """The date the kit last passed "Test my kit", or "" when it never has."""
+    value = record(directory).get("tested", "")
+    return value if isinstance(value, str) else ""
+
+
+def saved_time(data: dict) -> float:
+    """When the kit was saved (older versions kept only the date), or 0 when not known."""
+    if type(data.get("saved_at")) in (int, float):
+        return data["saved_at"]
+    try:
+        return time.mktime(time.strptime(str(data.get("saved")), "%d %b %Y"))
+    except (ValueError, OverflowError):
+        return 0.0
+
+
+def tested_time(data: dict) -> float:
+    value = data.get("tested_at")
+    return value if type(value) in (int, float) else 0.0
+
+
+def _write(directory: Path, data: dict) -> None:
+    st.write_atomic(directory / "web" / KIT_FILE, json.dumps(data) + "\n")
 
 
 def mark_saved(directory: Path, now: float) -> str:
     when = today(now)
-    st.write_atomic(directory / "web" / KIT_FILE, json.dumps({"saved": when}) + "\n")
+    _write(directory, {**record(directory), "saved": when, "saved_at": now})
     return when
+
+
+def mark_tested(directory: Path, now: float) -> None:
+    _write(directory, {**record(directory), "tested": today(now), "tested_at": now})
 
 
 def group(key: str) -> str:

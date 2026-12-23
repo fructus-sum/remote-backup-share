@@ -61,6 +61,8 @@ color:var(--ink);text-decoration:none;width:fit-content}
 .top nav{margin-top:var(--s2);gap:var(--s2);align-items:flex-start}
 .nav-wide{display:flex}
 .nav-compact{display:none}
+.top nav.nav-wide{flex-wrap:wrap}
+.nav-wide .btn{white-space:nowrap}
 .top nav .btn:hover{background:var(--wait-bg)}
 .top nav [aria-current=page]{background:var(--wait-bg);border:2px solid var(--accent);
 padding:calc(var(--s2) - 1px) calc(var(--s4) - 1px);font-weight:bold;color:var(--accent)}
@@ -173,6 +175,26 @@ background:var(--bad);border-color:var(--bad);color:var(--accent-ink)}
 .ui-steps [aria-current=step]{font-weight:bold}
 .ui-disclosure summary{min-height:48px;cursor:pointer;padding:var(--s3) 0}
 .ui-keyhelp kbd{padding:var(--s1);border:1px solid var(--line);border-radius:var(--r-control)}
+.notify{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--hair)}
+.notify caption{text-align:left;padding:0 0 var(--s2)}
+.notify th,.notify td{border-bottom:1px solid var(--hair);vertical-align:middle}
+.notify th{text-align:left;padding:var(--s2)}
+.notify thead th{font-size:.85rem}
+.notify thead th+th{text-align:center;padding:var(--s2) var(--s1);white-space:nowrap;
+overflow-wrap:normal}
+.notify tbody th{font-weight:normal}
+.notify tbody th strong{display:block}
+.notify td{width:4.25rem;text-align:center;padding:0}
+.notify td label{display:flex;align-items:center;justify-content:center;min-height:56px;margin:0;
+cursor:pointer}
+.notify input{width:1.4rem;height:1.4rem;margin:0}
+@media(max-width:23rem){
+  .notify thead th{font-size:.7rem}
+  .notify th{padding:var(--s2) var(--s1)}
+  .notify thead th+th{padding:var(--s2) 2px}
+  .notify td{width:3rem}
+  .notify tbody .small{display:block;font-size:.75rem}
+}
 """
 
 NAV_ITEMS = (
@@ -180,6 +202,7 @@ NAV_ITEMS = (
     ("Keepers", "/keepers"),
     ("Your files", "/files"),
     ("Recovery", "/recovery"),
+    ("Notifications", "/notifications"),
     ("Account", "/account"),
 )
 
@@ -393,6 +416,7 @@ def field(
     spellcheck=None,
     inputmode=None,
     ident=None,
+    autofocus=False,
 ):
     ident = escape(ident or name)
     descriptions = []
@@ -406,6 +430,8 @@ def field(
     attrs = f'id="{ident}" name="{escape(name)}"'
     if required:
         attrs += " required"
+    if autofocus:
+        attrs += " autofocus"
     if maxlength is not None:
         attrs += f' maxlength="{escape(str(maxlength))}"'
     if descriptions:
