@@ -1587,6 +1587,7 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 target = "/recovery" if form.get("return") == "recovery" else "/?done=kit"
                 return self._send(303, "", location=target)
             if path == "/logout":
+                ctx.bot_keys.pop(self.session.sha, None)  # a typed, unsaved Telegram key
                 ctx.auth.end(token)
                 return self._send(
                     303, "", cookie=self._cookie("", end=True), location="/?done=logout"
