@@ -265,6 +265,40 @@ def test_every_job_status_has_plain_words(job_status, text, level):
     assert (row.text, row.level) == (text, level)
 
 
+@pytest.mark.parametrize(
+    ("code", "sentence"),
+    [
+        ("lost_during_copy", "Your NAS went out of reach during the copy."),
+        ("source_unavailable", "The Keeper could not reach your files."),
+        ("skipped_space", "The Keeper ran out of space."),
+        ("safety_stop", "It was stopped to protect your files."),
+        (
+            "error",
+            "Something went wrong on the Keeper. Its owner can see more in the Keeper's log.",
+        ),
+    ],
+)
+def test_failed_copy_explains_problem_first(code, sentence):
+    row = words(job_status="failed", last_problem=code)
+    assert row.detail == f"{sentence} {words(job_status='failed').detail}"
+
+
+@pytest.mark.parametrize(
+    "job", [{}, {"last_problem": None}, {"last_problem": "unknown"}, {"last_problem": []}]
+)
+def test_failed_copy_without_known_problem_keeps_detail(job):
+    row = words(job_status="failed", **job)
+    last = web_status.clock(NOW - 3 * 3600)
+    assert row.detail == f"Last copy {last}. Using 5.0 GB of 100.0 GB."
+
+
+def test_failed_copy_with_attention_required():
+    feed = status(job_status="failed", retrying=False)
+    feed["overall"] = "attention_required"
+    row = web_status.describe(NOW, NOW - 30, feed)
+    assert (row.text, row.level) == ("Last copy failed.", "bad")
+
+
 def december_feed(*, count=1, **job):
     feed = status(
         last_success="2026-12-13T03:44:00",

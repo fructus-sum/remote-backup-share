@@ -2,7 +2,7 @@
 
 For the owner of the files. This page covers everything you can do on the Sender's web page.
 
-Open `http://<your machine>:8080` on your home network. It uses plain HTTP, and a Keeper cannot reach it. **Never forward this port on your router.** The menu has **Home**, **Keepers**, **Your files**, **Recovery** and **Account**.
+Open `http://<your machine>:8080` on your home network. It uses plain HTTP, and a Keeper cannot reach it. **Never forward this port on your router.** The menu has **Home**, **Keepers**, **Your files**, **Recovery**, **Notifications** and **Account**.
 
 ## Password
 
@@ -101,13 +101,39 @@ Type your web password again to download, print or show the kit. Once you have p
 
 ## Test my kit
 
-In **Recovery**, choose **Test my kit** and give it your `recovery-kit.txt`. Choose the file or paste its text. If you only have the paper copy, paste the master key line. The result tells you whether the kit opens this Sender's backups. You can check up to 10 times in 10 minutes per login. A failed check does not count towards the password lock-out. The page shows no kit details and the Sender logs only whether the kit matched.
+In **Recovery**, choose **Test my kit** and give it your `recovery-kit.txt`. Choose the file or paste its text. If you only have the paper copy, paste the master key line. The result tells you whether the kit opens this Sender's backups. You can check up to 10 times in 10 minutes per login. A failed check does not count towards the password lock-out. The page shows no kit details and the Sender logs only whether the kit matched. After a match, **Recovery** shows **Last tested on** with the date.
 
 The results:
 
 - "Your recovery kit matches this Sender. Keep it safe, away from this NAS."
 - "This kit does not match this Sender. It may be from a different Sender or from before its keys were changed. Save a new kit from 'Recovery kit'." The part that does not match is named.
 - When the kit has only some of the parts (for example only the master key), it says which part matched and which could not be checked.
+
+## Notifications
+
+Your NAS can send you a message when something needs you. This is optional, and it is off until you set up at least one way to reach you. The Keeper's own alert emails are not changed.
+
+Open **Notifications** and set up any of these. Each has a **Send a test** button, and you can remove it again.
+
+- **Email:** your mail server, port, the kind of secure connection, a user name and password, and the address to send to. Use an app password (a separate password your email provider makes for one app) or a send-only account, never your main mailbox password. **Not encrypted** works only for a mail server on your home network, with no user name or password.
+- **ntfy:** a free app for your phone. Install it, subscribe to the same topic name as on the page, then save. Keep the topic name hard to guess: anyone who knows it can read your messages. An address starting with `http://` works only for your own server on your home network.
+- **Telegram:** make a bot with BotFather, open it and press **Start**. Paste the bot key, then use **Find my chat number** or type the number.
+
+Then tick how you want to hear about each thing:
+
+| What happened | When you get a message |
+| --- | --- |
+| Keys don't match | A Keeper's backups were made with different keys |
+| Keeper out of reach | It has not been reached for the number of hours you set. This is off (0) until you set it |
+| Backup not confirmed | A Keeper was out of reach when a backup was due, and still is after the waiting time (3 hours). One message lists the folders |
+| Save your recovery kit | Every 24 hours until you say it is saved |
+| Test your recovery kit | 3 months after it was saved or last tested, then again every 3 months until a test works |
+
+You can change the numbers under **Timing**. Each problem is told once, with no message when it is over. A problem that started before you set anything up is sent once you do, if it is still there. Folders that are paused or switched off are left out.
+
+Messages hold the names of your Keepers and folders and some times, never file names. They pass through the mail, ntfy or Telegram service you chose. Passwords and keys are saved in the Sender's `/appdata` folder and are never shown again. If you change a server's address or settings, type its password again. A certificate that can't be checked is always refused.
+
+If a message can't be sent, the Sender tries again three times, and **Notifications** shows **Last message failed** until one gets through.
 
 ## Email step
 

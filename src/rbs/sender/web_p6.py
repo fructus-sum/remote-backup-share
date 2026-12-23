@@ -483,11 +483,12 @@ def kit_status(saved):
     )
 
 
-def recovery_page(csrf, saved):
+def recovery_page(csrf, saved, tested=""):
     return ui.page(
         "Recovery",
         (
             kit_status(saved),
+            paragraph(f"Last tested on {tested}") if tested else "",
             paragraph(
                 "Your recovery kit opens your backups if this NAS is lost. Keep it somewhere safe."
             ),

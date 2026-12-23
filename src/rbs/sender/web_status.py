@@ -19,7 +19,8 @@ from pathlib import Path
 
 from rbs import folderlist as fl
 from rbs import state as st
-from rbs.sender import keyid, pairing, store
+from rbs.sender import keyid, notify, pairing, store
+from rbs.sender.web_kit import clock
 
 HANDSHAKE_MAX_AGE = 180  # seconds; older than this the private connection counts as down
 POLL_SECONDS = 60
@@ -64,12 +65,6 @@ def parse_time(value: object) -> float | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
-
-
-def clock(when: float) -> str:
-    """e.g. "28 Nov, 14:05", in the container's time zone."""
-    t = time.localtime(when)
-    return f"{t.tm_mday} {time.strftime('%b, %H:%M', t)}"
 
 
 def ago(then: float, now: float) -> str:
@@ -255,6 +250,14 @@ def _summary(status, email_done, stops, extra, running, paused, shown, rows) -> 
     return Row(text, top.detail, top.level)
 
 
+PROBLEMS = {
+    "lost_during_copy": "Your NAS went out of reach during the copy.",
+    "source_unavailable": "The Keeper could not reach your files.",
+    "skipped_space": "The Keeper ran out of space.",
+    "safety_stop": "It was stopped to protect your files.",
+    "error": "Something went wrong on the Keeper. Its owner can see more in the Keeper's log.",
+}
+
 LEVEL_RANK = {
     "ok": 0,
     "wait": 1,
@@ -341,6 +344,9 @@ def _one(
     if kind == "warning":
         return Row("Copy is overdue.", detail, "warn", last_copy=last)
     if kind == "failed":
+        problem = job.get("last_problem")
+        if isinstance(problem, str) and problem in PROBLEMS:
+            detail = " ".join([PROBLEMS[problem], *facts, *extra])
         return Row("Last copy failed.", detail, "bad", last_copy=last)
     if kind == "blocked":
         return Row(
@@ -399,6 +405,7 @@ class Monitor:
         silent_seconds: float = SILENT_SECONDS,
         log: Callable[[str], None] = pairing.log,
         key_id: Callable[[], str] = keyid.load,
+        notifier: notify.Notifier | None = None,
     ):
         self.directory = directory
         self.now = now
@@ -407,6 +414,7 @@ class Monitor:
         self.silent_seconds = silent_seconds
         self.log = log
         self.key_id = key_id
+        self.notifier = notifier
         self.rows: dict[str, Row] = {}
         self.checked = 0.0
         self.silent: dict[str, float] = {}  # Keeper id -> seconds without an answer
@@ -515,6 +523,7 @@ class Monitor:
         quiet_since = {}
         current_key = self.key_id()
         newly_done = False
+        found = []
         for k in keepers:
             status = answers.get(k.id)
             if status is not None:
@@ -553,6 +562,8 @@ class Monitor:
                     self.log(silent_text(k.name, now - since))
             else:
                 self._logged.pop(k.id, None)
+            contact = max(self._last_contact.get(k.id, since), created)
+            found.append(notify.Seen(k, status, since, contact))
         gone = set(self._said) - {k.id for k in keepers}
         for old in gone:
             self._said.pop(old, None)
@@ -561,6 +572,11 @@ class Monitor:
             self.rows, self.checked, self.silent = rows, now, silent
             self._quiet_since = quiet_since
         self._save_seen(now, {k.id for k in keepers}, force=newly_done)
+        if self.notifier:
+            try:
+                self.notifier.check(found, current_key, parse_time)
+            except Exception:  # monitoring must never depend on this
+                self.log("Notifications could not be checked.")
 
     def _log_changes(
         self, k: store.Keeper, now: float, handshake: float, row: Row, answered: bool

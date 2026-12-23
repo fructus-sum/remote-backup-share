@@ -7,6 +7,7 @@ For anyone who wants to know what is safe, what each side can see and do, and ho
 - **The recovery kit** opens your backups. Anyone with the kit and a copy of the backups can read your files. Keep it away from the Sender.
 - **The pairing code** works once and runs out after 24 hours. Until it is used, anyone who has it can pair as that Keeper once. That shows on the Sender's page as a new Keeper, and nothing is backed up until you finish the email step. Send it in a private message.
 - **`/appdata`** on the Sender holds the encryption keys. **`/var/lib/rbs`** on the Keeper holds its keys from pairing.
+- **Notification passwords and keys** (email password, ntfy access key, Telegram bot key) are kept in the Sender's `/appdata`, readable only by its administrator, and are never shown again on the page.
 - **The web page password** protects the page, which can show the recovery kit and open the remote screens.
 
 ## What each side can see and do

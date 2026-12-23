@@ -349,7 +349,9 @@ if wait_for 240 sched_done; then pass "8e. the scheduled backup runs and the Kee
 L="$(klog)"; [[ "$L" == *"Starting the scheduled backup."* ]] && pass "8e. the log says: Starting the scheduled backup." || fail "8e. the log says: Starting the scheduled backup."
 if grep -q "Folder '[^']*': " <<<"$L"; then pass "8e. a result line names the folder"; else fail "8e. a result line names the folder"; klog | tail -12 | sed 's/^/      | /'; fi
 if grep -qE "Folder f-[0-9a-f]{10}|^  f-[0-9a-f]{10}|f-[0-9a-f]{10}: ok" <<<"$L"; then fail "8e. no folder id in the log's result lines"; else pass "8e. no folder id in the log's result lines"; fi
-if grep -qE "Backup space: [0-9.]+ GB left of the 20 GB limit\. [0-9.]+ GB is always kept free\." <<<"$L"; then pass "8e. the space line is in GB and shows the 20 GB limit"; else fail "8e. the space line is in GB and shows the 20 GB limit"; klog | tail -12 | sed 's/^/      | /'; fi
+# With under 20 GB really free on this machine, the disk is the smaller figure and the plain disk
+# wording is the right one (Backup Controller picks it), so either line passes.
+if grep -qE "Backup space: [0-9.]+ GB left of the 20 GB limit\. [0-9.]+ GB is always kept free\.|Backup disk space: [0-9.]+ GB free of [0-9.]+ GB\. [0-9.]+ GB is always kept free\." <<<"$L"; then pass "8e. the space line is in GB (the 20 GB limit, or the disk when it is smaller)"; else fail "8e. the space line is in GB"; klog | tail -12 | sed 's/^/      | /'; fi
 if grep -qE "container: |names-endpoint listening|heal-sources|backup run:|GiB|no interrupted run" <<<"$L"; then fail "8e. no routine lines or raw words are left in the log"; grep -E "container: |names-endpoint listening|heal-sources|backup run:|GiB|no interrupted run" <<<"$L" | head -5 | sed 's/^/      | /'; else pass "8e. no routine lines or raw words are left in the log"; fi
 # Every line starts with a time, except the lines Docker itself adds.
 bad="$(grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (keeper|sender): ' <<<"$L" | grep -v '^$' | head -5)"

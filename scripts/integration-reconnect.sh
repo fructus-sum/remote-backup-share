@@ -308,7 +308,7 @@ kx K ip route replace 10.254.0.1/32 dev wg0
 
 echo "== 9. the share is lost during a copy; the job waits to retry; Run missed backups finishes it"
 # Real incident (issue 12): the Sender's address changed at night, the tunnel was away about ten
-# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.4 the
+# minutes during a copy, and every job failed at once with an email. With Backup Controller 0.7.6 the
 # job goes on the 15-minute retry list instead, with no failure email, and the owner can press
 # "Run missed backups" on the Sender's page. K (email on, into a mail catcher) copies a file that is
 # slow to copy; the Sender leaves the network for 2 minutes and comes back with the same address.
@@ -377,7 +377,7 @@ docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/n
 wcl POST /login "password=$PW" >/dev/null
 # Email on in K, into Backup Controller's own mail catcher (plain, on 127.0.0.1:2525 in K), so a
 # failure email would show: a message in the catcher, or a notification event.
-git -C "$HOME/code/BackupController" show v0.7.4:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.7.6:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
 docker cp "$WORK/mailsink.py" "$(kname K):/tmp/mailsink.py" >/dev/null
 kx K sh -c 'cat > /etc/backup-controller/smtp.credentials <<CRED
 host = 127.0.0.1
@@ -437,6 +437,7 @@ wait_for 120 handshake "$(kname K)" && wait_for 60 connects "$(kname K)" 10.254.
 # While the job waits: it is retrying (failed until it backs up), the events say the share went
 # away during the run, and no failure email went out.
 wait_for 60 job_is retrying true && pass "9g. the job is waiting to retry (feed: retrying true)" || { fail "9g. the job is waiting to retry"; feed | head -c 600; }
+job_is last_problem '"lost_during_copy"' && pass "9g2. the feed says why: lost_during_copy" || { fail "9g2. the feed says why: lost_during_copy"; note "last_problem: $(job_field last_problem)"; }
 job_is last_result '"failed"' && job_is status '"failed"' && pass "9h. its status and last result are 'failed' until it backs up" || fail "9h. status and last result are 'failed'"
 SU1="$(events source_unavailable | wc -l)"
 if [ "$SU1" -gt "$SU0" ] && events source_unavailable | tail -n "$((SU1 - SU0))" | grep -q '"during_run":true'; then
@@ -470,6 +471,7 @@ if wait_for 240 job_is retrying false && job_is last_result '"success"' && [ "$(
 else
   fail "9n. the job backed up after the cut"; feed | head -c 600
 fi
+job_is last_problem null && pass "9n2. after the backup the reason is cleared" || { fail "9n2. after the backup the reason is cleared"; note "last_problem: $(job_field last_problem)"; }
 RM2="$(run_missed)"
 [ "${RM2%% *}" = nothing_to_do ] && pass "9o. a second Run missed backups answers 'nothing_to_do'" || { fail "9o. a second Run missed backups answers 'nothing_to_do'"; note "answer: $RM2"; }
 [ "$(failure_mails)" = 0 ] && pass "9p. still no failure email at the end" || fail "9p. still no failure email at the end"

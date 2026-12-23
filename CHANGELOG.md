@@ -3,6 +3,28 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.25] - 2026-12-23
+
+### Added
+
+- The Sender can send you a message by email, ntfy or Telegram: when a Keeper's backups don't
+  match your keys, a Keeper is out of reach or a backup could not be confirmed, and as a reminder
+  to save and test your recovery kit. Set it up on the new **Notifications** page.
+- The Sender says why the last copy to a Keeper failed.
+
+### Changed
+
+- Keeper uses Backup Controller 0.7.6.
+
+### Fixed
+
+- A backup that failed because the shared folder dropped out for a while during the night is now
+  tried again every 15 minutes, as it should be. (Backup Controller 0.7.5)
+- After a busy night the Sender could show "No copy yet." for a Keeper that has copies. It now
+  shows the last copy. (Backup Controller 0.7.6)
+- A slow notification that got through late is no longer sent a second time.
+- The arrow buttons on the remote screen's key bar work in screens that use them to move around.
+
 ## [0.1.24] - 2026-12-15
 
 ### Added
