@@ -124,6 +124,7 @@ def test_the_keeper_example_has_what_the_keeper_needs():
         "RBS_PAIRING_CODE",
         "KEEPER_LIMIT_GB",
         "MAX_TRANSFER_SPEED_MBPS",
+        "ALLOW_LOG_DOWNLOAD",
     }
     targets = {v.split(":")[1] for v in svc["volumes"]}
     assert targets == {

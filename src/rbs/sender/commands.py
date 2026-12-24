@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +67,24 @@ _ASKED = {
     "run-missed": "asked to run the missed backups",
     "space-levels-set": "asked to change its free-space levels",
     "space-levels-confirm": "sent the code to change its free-space levels",
+}
+LOG_RANGES = ("24h", "7d", "all")
+LOG_SECONDS = 180.0
+LOG_HEAD_LIMIT = 4096
+LOG_MAX_PACKED = 20 * 1024 * 1024
+LOG_MAX_TEXT = 10 * 1024 * 1024
+LOG_REFUSALS = frozenset({"logs_off", "remote_off", "busy", "refused"})
+OLD_KEEPER = "That is not something this command does. Nothing was done."
+LOG_SAID = {
+    "ok": "the logs arrived",
+    "unreachable": "it could not be reached",
+    "old": "it is too old to give its logs",
+    "logs_off": "its owner has turned off log downloads",
+    "remote_off": "its owner has turned off remote access",
+    "slow": "it took too long",
+    "busy": "a download was already running",
+    "refused": "it did not accept the request",
+    "unreadable": "its answer could not be read",
 }
 _STOP_ID = re.compile(r"[a-z0-9][a-z0-9_-]*-[0-9]{8}T[0-9]{6}Z")
 _MASKED = re.compile(r"(?:[!-?A-~])?\*{3}@[A-Za-z0-9.-]+")
@@ -238,10 +258,130 @@ def _log_answer(keeper: store.Keeper, action: str, answer: Answer) -> None:
         pairing.log(f"Keeper {keeper.name}: {asked}. {said}")
 
 
+@dataclass(frozen=True)
+class LogsResult:
+    """`word` is "ok" or one of `LOG_SAID`; `data` is what the caller built from the texts."""
+
+    word: str
+    data: bytes = b""
+
+
+class _Slow(Exception):
+    pass
+
+
+def read_logs(
+    argv: list[str], payload: bytes, seconds: float = LOG_SECONDS
+) -> tuple[str, bytes, bytes]:
+    """Ask a Keeper for its logs over `argv` and read the answer as if the Keeper were hostile.
+
+    Returns `(word, keeper text, program text)`; the texts are only set when `word` is "ok". The
+    answer is one JSON line (4 KB at most), then exactly `size` bytes of one gzip stream that
+    unpacks to exactly `keeper` + `program` bytes, then the end, with exit code 0. Anything else
+    is "unreadable"; nothing at all is "unreachable"; running out of time is "slow"."""
+    deadline = time.monotonic() + seconds
+    try:
+        child = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
+    except OSError:
+        return "unreachable", b"", b""
+    try:
+        assert child.stdin is not None and child.stdout is not None
+        try:
+            child.stdin.write(payload)
+            child.stdin.close()
+        except OSError:
+            pass
+        fd = child.stdout.fileno()
+
+        def take(room: int) -> bytes:
+            """Up to `room` bytes; b"" at the end of the output."""
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise _Slow
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                raise _Slow
+            return os.read(fd, min(room, 65536))
+
+        def finished(code: int) -> bool:
+            try:
+                return child.wait(timeout=max(0.01, deadline - time.monotonic())) == code
+            except subprocess.TimeoutExpired:
+                raise _Slow from None
+
+        head = bytearray()
+        while b"\n" not in head:
+            if len(head) >= LOG_HEAD_LIMIT:
+                return "unreadable", b"", b""
+            chunk = take(LOG_HEAD_LIMIT - len(head))
+            if not chunk:
+                return ("unreachable" if not head else "unreadable"), b"", b""
+            head += chunk
+        line, _, rest = bytes(head).partition(b"\n")
+        try:
+            reply = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return "unreadable", b"", b""
+        if (
+            not isinstance(reply, dict)
+            or type(reply.get("format")) is not int
+            or reply["format"] != 1
+            or not isinstance(reply.get("result"), str)
+        ):
+            return "unreadable", b"", b""
+        result = reply["result"]
+        if result in LOG_REFUSALS:
+            if rest or take(1) or not finished(1):
+                return "unreadable", b"", b""
+            if result == "refused" and reply.get("message") == OLD_KEEPER:
+                return "old", b"", b""
+            return result, b"", b""
+        sizes = [reply.get(name) for name in ("size", "keeper", "program")]
+        if result != "logs" or any(type(n) is not int or n < 0 for n in sizes):
+            return "unreadable", b"", b""
+        size, keeper_size, program_size = sizes
+        if size > LOG_MAX_PACKED or max(keeper_size, program_size) > LOG_MAX_TEXT:
+            return "unreadable", b"", b""
+        packed = bytearray(rest)
+        while len(packed) < size:
+            chunk = take(size - len(packed))
+            if not chunk:
+                return "unreadable", b"", b""
+            packed += chunk
+        if len(packed) != size or take(1) or not finished(0):
+            return "unreadable", b"", b""
+        total = keeper_size + program_size
+        unpacker = zlib.decompressobj(31)
+        try:
+            text = unpacker.decompress(bytes(packed), total + 1)
+        except zlib.error:
+            return "unreadable", b"", b""
+        if (
+            len(text) != total
+            or not unpacker.eof
+            or unpacker.unused_data
+            or unpacker.unconsumed_tail
+        ):
+            return "unreadable", b"", b""
+        return "ok", text[:keeper_size], text[keeper_size:]
+    except _Slow:
+        return "slow", b"", b""
+    except OSError:
+        return "unreadable", b"", b""
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+        child.stdout.close()
+
+
 class Runner:
     def __init__(self, directory: Path):
         self.directory = directory
         self.lock = threading.Lock()
+        self.logs_active = False  # its own state: a download never makes other actions "busy"
         self.active: set[str] = set()
         self.cooldown: dict[str, float] = {}
 
@@ -292,3 +432,43 @@ class Runner:
                 self.active.remove(keeper.id)
         _log_answer(keeper, action, answer)
         return answer
+
+    def download_logs(
+        self,
+        keeper: store.Keeper,
+        range_word: str,
+        finish: Callable[[bytes, bytes], bytes] | None = None,
+    ) -> LogsResult:
+        """Fetch a Keeper's logs. One download at a time for the whole Sender. `finish` turns the
+        two texts into the file to hand over and runs while the place is still taken."""
+        word, data = "refused", b""
+        with self.lock:
+            taken = not self.logs_active
+            if taken:
+                self.logs_active = True
+        if not taken:
+            word = "busy"
+        else:
+            try:
+                if range_word in LOG_RANGES and ready(self.directory, keeper):
+                    payload = json.dumps({"action": "logs", "range": range_word}).encode() + b"\n"
+                    with tempfile.TemporaryDirectory() as tmp:
+                        key = store.commands_key_path(keeper.id, self.directory)
+                        argv = pairing.remote_screen_command(keeper, key, Path(tmp) / "known_hosts")
+                        argv[1] = "-T"
+                        word, first, second = read_logs(argv, payload)
+                    if word == "ok" and finish is not None:
+                        try:
+                            data = finish(first, second)
+                        except Exception:
+                            word = "unreadable"
+            except (OSError, ValueError, subprocess.SubprocessError):
+                word, data = "unreachable", b""
+            except Exception:
+                word, data = "unreadable", b""
+            finally:
+                with self.lock:
+                    self.logs_active = False
+        shown = range_word if range_word in LOG_RANGES else "?"
+        pairing.log(f"Keeper {keeper.name}: asked for its logs ({shown}): {LOG_SAID.get(word)}.")
+        return LogsResult(word, data)

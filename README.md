@@ -125,6 +125,9 @@ services:
       # Most backup speed in megabits per second (like your broadband speed), e.g. 20.
       # Empty means no limit. Change it and restart the container to try another value.
       MAX_TRANSFER_SPEED_MBPS: ""
+      # Lets your friend download this Keeper's logs to find out why a copy failed. Passwords and
+      # keys are taken out first. Use "no" to switch it off.
+      ALLOW_LOG_DOWNLOAD: "yes"
     volumes:
       - /path/to/rbs-keeper/config:/etc/backup-controller
       - /path/to/rbs-keeper/state:/var/lib/backup-controller

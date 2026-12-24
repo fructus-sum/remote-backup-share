@@ -60,6 +60,7 @@ Image: `ghcr.io/fructus-sum/rbs-keeper`
 | `SENDER_ADDRESS` | The Sender's new public name and port in `name:port` form. Use it if the Keeper missed an address change. The Keeper saves it and applies the same value once, so you can remove the setting after it connects. | none | Every start |
 | `KEEPER_LIMIT_GB` | The most the backups may use, in whole gigabytes. Empty means no limit. | no limit | Every start |
 | `MAX_TRANSFER_SPEED_MBPS` | The most backup speed, in megabits per second. A whole number up to 10000. Empty or 0 means no limit. | no limit | Every start |
+| `ALLOW_LOG_DOWNLOAD` | Lets your friend download this Keeper's logs from their Sender. `yes` or `no`. See [Logs your friend can download](keeper.md#logs-your-friend-can-download). | `yes` | Every start |
 | `TZ` | Your time zone. It sets the time of the daily backup (02:00). | `Europe/London` | Written into the backup settings the first time the Keeper starts after pairing. After that, change the time zone in the backup program's settings. |
 
 ### Folders (volumes)
