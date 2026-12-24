@@ -1,4 +1,5 @@
 import base64
+import json
 import time
 
 import pytest
@@ -158,3 +159,55 @@ def test_times_with_an_offset_and_without():
     )
     assert logtext.line_time("no time") is None
     assert logtext.line_time("2026-13-45 99:00:00 x") is None
+
+
+def test_a_key_block_whose_start_was_cut_off_loses_its_body():
+    body = "Ab1" * 21 + "x"  # 64 characters: as long as an encrypted name can be
+    text = (
+        "2026-12-24 10:00:00 keeper: before\n"
+        f"2026-12-24 10:00:01 keeper: ssh says: {body}\n"
+        f"2026-12-24 10:00:01 keeper: ssh says: {body}\n"
+        "2026-12-24 10:00:01 keeper: ssh says: QUJD==\n"
+        "2026-12-24 10:00:01 keeper: ssh says: -----END OPENSSH PRIVATE KEY-----\nafter\n"
+    )
+    out = logtext.remove_secrets(text)
+    assert body not in out and "QUJD" not in out and "PRIVATE KEY-----" not in out
+    assert "keeper: before\n" in out and out.endswith("\nafter\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'{"password": "ab\"cdefgh", "port": 1}',
+        'password="ab cdefgh',
+        "password: 'ab cdefgh",
+        "run --password cdefgh now",
+        "redis://:cdefgh@mail.example.org",
+    ],
+)
+def test_odd_password_forms_are_removed(text):
+    assert "cdefgh" not in logtext.remove_secrets(text)
+
+
+def test_a_known_value_is_found_when_written_escaped():
+    value = 'ab"cd\\ef12é'
+    text = f"{value} | {json.dumps(value)} | {value!r} | {json.dumps(value, ensure_ascii=False)}"
+    out = logtext.remove_secrets(text, [value])
+    assert "ef12" not in out and out.count(logtext.REMOVED) == 4
+
+
+def test_a_login_that_is_a_word_only_goes_where_it_stands_alone():
+    out = logtext.remove_secrets("user backup: /backup/x /backups/y backup-1", words=["backup"])
+    assert out == f"user {logtext.REMOVED}: /backup/x /backups/y backup-1"
+
+
+def test_local_addresses_before_a_colon_are_hidden():
+    out = logtext.remove_secrets(
+        "connect to fd00::1: Connection refused\naa:bb:cc:dd:ee:ff: stale\n"
+        "fe80::1:2: no\n10.254.0.1: up\n2001:db8::5: far\n09:49:06 on time",
+        keep_addresses=["10.254.0.1"],
+    )
+    assert out == (
+        f"connect to {logtext.ADDRESS_MASK}: Connection refused\n{logtext.MAC_MASK}: stale\n"
+        f"{logtext.ADDRESS_MASK}: no\n10.254.0.1: up\n2001:db8::5: far\n09:49:06 on time"
+    )

@@ -88,6 +88,7 @@ def write_switch(say: Callable[[str], None]) -> bool:
     zone = os.environ.get("TZ", "").strip()
     record = {"format": FORMAT, "allow": allowed, "tz": zone if _ZONE.fullmatch(zone) else ""}
     try:
+        SWITCH_FILE.unlink(missing_ok=True)  # an older "yes" must not outlive a failed write
         st.write_atomic(SWITCH_FILE, json.dumps(record) + "\n", 0o600)
     except OSError:
         say("The setting for log downloads could not be saved, so they stay switched off.")
@@ -240,10 +241,14 @@ def _read(path: Path) -> str | None:
         return None
 
 
-def known_secrets(directory: Path, names_key: Path, smtp_file: str | None) -> list[str]:
-    """Exact values to take out, current and in `previous/`. Raises OSError when one of our own
+def known_secrets(
+    directory: Path, names_key: Path, smtp_file: str | None
+) -> tuple[list[str], list[str]]:
+    """Exact values to take out, current and in `previous/`, and the email login names, which are
+    only taken out as whole words. Raises OSError when one of our own
     files cannot be read; the email login file is only skipped."""
     values: list[str] = []
+    words: list[str] = []
     for root in (directory, directory / "previous"):
         for name in ("wg/private.key", "wg/preshared.key"):
             text = _read(root / name)
@@ -265,10 +270,11 @@ def known_secrets(directory: Path, names_key: Path, smtp_file: str | None) -> li
             from backup_controller.core import smtp_secret
 
             fields = smtp_secret.read_fields(smtp_file)
-            values += [str(fields.get(name, "")) for name in ("username", "password")]
+            values.append(str(fields.get("password", "")))
+            words.append(str(fields.get("username", "")))
         except Exception:
             pass  # the login file is the backup program's: its own removal is the other layer
-    return [value for value in values if value]
+    return [v for v in values if v], [w for w in words if w]
 
 
 def read_config() -> tuple[bool, str | None]:
@@ -368,16 +374,16 @@ def build(range_word: str, deadline: float, now: float, directory: Path) -> byte
         raise Refusal("remote_off")
     lock = take_lock()
     try:
-        secrets = known_secrets(directory, start.NAMES_KEY, smtp_file)
+        secrets, words = known_secrets(directory, start.NAMES_KEY, smtp_file)
         addresses = tunnel_addresses(directory)
         own = logtext.remove_secrets(
-            savedlog.read_all(directory / savedlog.FOLDER), secrets, addresses
+            savedlog.read_all(directory / savedlog.FOLDER), secrets, addresses, words
         )
         argv = [render.BACKUPCTL, "logs", "export", "--max-bytes", str(EXPORT_BYTES)]
         if since is not None:
             argv += ["--since", str(int(since))]
         raw = run_child(argv, deadline - time.monotonic(), EXPORT_BYTES + 64 * 1024)
-        program = logtext.remove_secrets(raw.decode("utf-8", "replace"), secrets, addresses)
+        program = logtext.remove_secrets(raw.decode("utf-8", "replace"), secrets, addresses, words)
         return answer(logtext.select(own, since, MAX_TEXT), logtext.select(program, None, MAX_TEXT))
     finally:
         os.close(lock)
