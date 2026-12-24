@@ -21,6 +21,10 @@ For anyone who wants to know what is safe, what each side can see and do, and ho
 
 Not covered: a hostile Keeper that hands back old or partial files when you restore. Restore a copy now and then to check your backups (see [Getting your files back](restore.md)).
 
+## Downloaded logs
+
+The Keeper sends its own log and the backup program's log to the Sender through the private tunnel. It takes out passwords and keys and hides email addresses and local network addresses. Even with this care, some private details may remain. Treat the zip file as private.
+
 ## Encryption
 
 Contents and file names are locked with gocryptfs, a well-known open-source encrypted file system (AES-SIV, with encrypted names), using version 2.7.0 or later. The Sender holds the keys and includes them in the recovery kit. The Keeper holds only locked data.
