@@ -79,11 +79,12 @@ def test_ssh_files(state):
     assert render.render_authorized_keys(state, commands_key).encode() == (
         f'command="{SCREEN_CMD}",restrict,pty '.encode()
         + state.remote_screen_key.encode()
-        + b'\ncommand="sudo -n /usr/local/bin/backupctl remote-command",restrict ssh-ed25519 AAAA\n'
+        + b'\ncommand="sudo -n /usr/local/bin/rbs-keeper remote-command"'
+        + b",restrict ssh-ed25519 AAAA\n"
     )
     assert render.render_sudoers().encode() == (
         b"rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/backupctl tui --remote\n"
-        b"rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/backupctl remote-command\n"
+        b"rbs-remote ALL=(root) NOPASSWD: /usr/local/bin/rbs-keeper remote-command\n"
     )
 
 

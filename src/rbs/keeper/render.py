@@ -17,6 +17,8 @@ SOURCE_DIR = f"{SOURCES_ROOT}/sender"
 FOLDERS_PORT = 7481  # the Sender's folder list
 SMB_CREDENTIALS = "/var/lib/rbs/smb.credentials"
 BACKUPCTL = "/usr/local/bin/backupctl"
+KEEPER_BIN = "/usr/local/bin/rbs-keeper"  # where pip puts the Keeper's own program
+REMOTE_COMMAND = f"{KEEPER_BIN} remote-command"  # the Sender's command key and its sudo rule
 REMOTE_USER = "rbs-remote"
 SCREEN_DIR = "/run/rbs-screen"
 SCREEN_SOCKET = f"{SCREEN_DIR}/screen.sock"
@@ -246,9 +248,9 @@ def render_authorized_keys(state: KeeperState, commands_key: str = "") -> str:
     screen = f'command="{forced_command()}",restrict,pty {state.remote_screen_key}\n'
     if not commands_key:
         return screen
-    return screen + f'command="sudo -n {BACKUPCTL} remote-command",restrict {commands_key}\n'
+    return screen + f'command="sudo -n {REMOTE_COMMAND}",restrict {commands_key}\n'
 
 
 def render_sudoers() -> str:
-    rule = f"{REMOTE_USER} ALL=(root) NOPASSWD: {BACKUPCTL}"
-    return f"{rule} tui --remote\n{rule} remote-command\n"
+    rule = f"{REMOTE_USER} ALL=(root) NOPASSWD:"
+    return f"{rule} {BACKUPCTL} tui --remote\n{rule} {REMOTE_COMMAND}\n"
