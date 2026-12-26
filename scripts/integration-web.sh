@@ -470,7 +470,7 @@ has "Open logs" && pass "14a. the Keeper's page has Open logs" || fail "14a. the
 web GET "/logs/$AID"
 has "How far back?" && has "Download logs" && pass "14b. the Logs page has the choice and the button" || fail "14b. the Logs page"
 logs_get 24h logs1
-if [ "$W_STATUS" = 200 ] && has "TYPE application/zip" && has "MEMBERS backup-program.txt keeper.txt" && has "Alpha-logs-$(date +%Y)"; then pass "14c. a zip with both logs arrives, named after the Keeper"; else fail "14c. the zip arrives ($W_STATUS)"; printf '%s\n' "$W_BODY" | head -c 1500; fi
+if [ "$W_STATUS" = 200 ] && has "TYPE application/zip" && has "MEMBERS backup-program.txt keeper.txt" && has "Alpha-logs-$(date +%Y)"; then pass "14c. a zip with both logs arrives, named after the Keeper"; else fail "14c. the zip arrives ($W_STATUS)"; printf '%s\n' "$W_BODY" | grep -o 'role="alert".*' | head -3; fi
 [ "$(grep -c 'planted path /backups/files/snapshots/[^/]*/\(docs\|many\)$' "$WORK/logs1/keeper.txt")" -ge 2 ] && pass "14d. the Keeper's log shows real names" || { fail "14d. real names in the Keeper's log"; grep "planted path" "$WORK/logs1/keeper.txt" | head -4; }
 [ "$(grep -c 'planted path /backups/files/snapshots/[^/]*/\(docs\|many\)$' "$WORK/logs1/backup-program.txt")" -ge 2 ] && pass "14e. the backup program's log shows real names" || { fail "14e. real names in the backup program's log"; grep "planted path" "$WORK/logs1/backup-program.txt" | head -4; tail -n 3 "$WORK/logs1/backup-program.txt"; }
 if [ "$(wc -l <"$WORK/secrets")" -ge 4 ] && [ "$(grep -h '^.*planted .* end' "$WORK"/logs1/*.txt | wc -l)" -ge 6 ] && ! grep -qFf "$WORK/secrets" "$WORK"/logs1/*.txt; then pass "14f. no key or password is in the files"; else fail "14f. no key or password is in the files"; fi

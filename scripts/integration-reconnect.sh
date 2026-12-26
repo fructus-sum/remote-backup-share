@@ -377,7 +377,7 @@ docker cp "$REPO/docker/test/web_client.py" "$SENDER:/tmp/web_client.py" >/dev/n
 wcl POST /login "password=$PW" >/dev/null
 # Email on in K, into Backup Controller's own mail catcher (plain, on 127.0.0.1:2525 in K), so a
 # failure email would show: a message in the catcher, or a notification event.
-git -C "$HOME/code/BackupController" show v0.7.6:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
+git -C "$HOME/code/BackupController" show v0.7.8:scripts/container-test/mailsink.py >"$WORK/mailsink.py"
 docker cp "$WORK/mailsink.py" "$(kname K):/tmp/mailsink.py" >/dev/null
 kx K sh -c 'cat > /etc/backup-controller/smtp.credentials <<CRED
 host = 127.0.0.1

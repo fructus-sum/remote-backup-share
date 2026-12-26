@@ -3,7 +3,7 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.1.26] - Unreleased
+## [0.1.26] - 2026-12-26
 
 ### Added
 
@@ -14,7 +14,7 @@ All notable changes to this project are listed here, newest first. The format fo
 
 - Log downloads are on after the update. The Keeper's owner can switch them off by setting
   `ALLOW_LOG_DOWNLOAD` to `no` and restarting the Keeper.
-- The Keeper uses Backup Controller 0.7.7.
+- The Keeper uses Backup Controller 0.7.8.
 
 ## [0.1.25] - 2026-12-23
 
