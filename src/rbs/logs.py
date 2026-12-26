@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 
@@ -13,8 +13,19 @@ def stamp() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+# Where a line is also kept, besides the container log. Empty unless a program (the Keeper) puts
+# its own saver here: the Sender's lines are only printed.
+SAVERS: list[Callable[[str], None]] = []
+
+
 def log(side: str, message: str) -> None:
-    print(f"{stamp()} {side}: {message}", flush=True)
+    line = f"{stamp()} {side}: {message}"
+    print(line, flush=True)
+    for save in SAVERS:  # after the print; a saver never breaks the program
+        try:
+            save(line)
+        except Exception:
+            pass
 
 
 # --- the helper programs' own output ---------------------------------------------------------

@@ -196,7 +196,11 @@ rolled_back() { # label keeper-volume-name
   [ "$(waiting_entries)" = 1 ] || { ok=0; note "waiting entries: $(waiting_entries)"; }
   [ "$(sx sh -c "sed -n 's/\"name\": \"\\(.*\\)\",/\\1/p' /appdata/keepers.json | grep -c $2")" = 0 ] || ok=0
   local left; left="$(rbs_files "$2")"
-  [ "$left" = "" ] || { ok=0; note "state left on the Keeper: $left"; }
+  # Only the Keeper's own log stays, to show why the pairing failed. The code is never in it.
+  [ "$left" = "logs " ] || { ok=0; note "state left on the Keeper: $left"; }
+  tool -e "CODE=$CODE_T" -v "$ID-k$2-rbs:/var/lib/rbs:ro" --entrypoint sh "$KIMG" -c '
+    cd /var/lib/rbs/logs && [ -s keeper.log ] && [ -z "$(ls -A | grep -vx -e keeper.log -e keeper.log.lock)" ] && ! grep -qF "$CODE" keeper.log' \
+    || { ok=0; note "the saved log is missing, holds the code or has other files next to it"; }
   [ "$ok" = 1 ]
 }
 forced() { # label name mode expected-text [keeper docker options...]

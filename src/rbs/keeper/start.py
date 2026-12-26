@@ -18,7 +18,7 @@ from pathlib import Path
 
 from rbs import logs, proc, speed
 from rbs import state as st
-from rbs.keeper import backuplog, commands, endpoint, folders, render, watch
+from rbs.keeper import backuplog, commands, endpoint, folders, logexport, render, savedlog, watch
 from rbs.proc import run, wg_interface_create
 from rbs.version import banner
 
@@ -390,6 +390,7 @@ def start_sshd(state: st.KeeperState, commands_key: str = "") -> None:
         proc.check_exit(cmd, returncode)
         os.replace(candidate, sudoers)
     commands.install(state, commands_key)
+    logexport.write_switch(log)  # before sshd: the Sender's command reads it
     run(["/usr/sbin/sshd", "-e", "-f", render.SSHD_CONFIG])
 
 
@@ -444,6 +445,7 @@ def start(directory: Path) -> int:
         return pairing.run(directory, code)
     if not st.has_state(directory):
         print(NOT_PAIRED)
+        savedlog.save_message(NOT_PAIRED)
         return 2
     limit = render.parse_limit(os.environ.get("KEEPER_LIMIT_GB"))
     speed = render.parse_speed(os.environ.get("MAX_TRANSFER_SPEED_MBPS"))
@@ -499,7 +501,10 @@ def main(argv: list[str] | None = None) -> int:
     if args == ["--version"]:
         print(banner())
         return 0
+    if args[:1] == ["remote-command"]:  # first, and never on to start(): no second Keeper
+        return logexport.entry(args)
     directory = Path(os.environ.get("RBS_STATE_DIR", str(st.DEFAULT_DIR)))
+    savedlog.enable(directory / savedlog.FOLDER)  # the Keeper's own log is also kept on disk
     try:
         if args == ["watch-tunnel"]:
             watch.supervise_worker()
@@ -516,4 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         return start(directory)
     except st.StateError as exc:
         print(str(exc), file=sys.stderr)
+        savedlog.save_message(str(exc))
         return 2
+    finally:
+        savedlog.disable()

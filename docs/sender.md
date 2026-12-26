@@ -63,6 +63,14 @@ Open **Keepers** and choose a Keeper by name to see its folders, last and next c
 
 After you fix a problem, choose **Run missed backups** on the Keeper's page to get a safe copy straight away. It only backs up folders whose last copy was missed or failed.
 
+### Download a Keeper's logs
+
+On the Keeper's page, choose **Open logs**, choose how far back to go, then choose **Download logs**. This can take up to 3 minutes. You get a zip file with `keeper.txt` and `backup-program.txt`.
+
+The Sender shows the names of your files wherever it can read them. Think before passing the zip file on.
+
+The Keeper needs version 0.1.26 or newer. Its owner can switch off log downloads.
+
 ### Free space warnings
 
 A Keeper warns when it is running short of space. On the Keeper's page, **Free space warnings** shows two levels. The first is when it warns. The second is how much it keeps free: backups that would use that space are skipped. If the Keeper has a size limit, both levels count against the limit.

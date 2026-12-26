@@ -419,6 +419,76 @@ fusermount3 -u /plain' sh "$1"
 out="$(decrypt_kit config 2>&1)"; [ $? = 0 ] && pass "11g. the kit (settings file and password) opens a copy of the Keeper's backup" || { fail "11g. the kit opens a copy of the backup"; echo "$out" | tail -5; }
 out="$(decrypt_kit masterkey 2>&1)"; [ $? = 0 ] && pass "11h. the kit's master key alone opens it too" || { fail "11h. the master key opens the backup"; echo "$out" | tail -5; }
 
+# --- 14. download the Keeper's logs -----------------------------------------------------------
+
+echo "== 14. download the Keeper's logs"
+logs_get() { # RANGE OUT: sets W_STATUS and W_BODY; the files go to $WORK/OUT
+  web_reply "$(docker exec "$ID-web" python /t/logs_client.py "http://$SENDER_IP:8080" "/w/$(basename "$JAR")" "$AID" "$1" "/w/$2" 2>&1)"
+}
+restart_keeper_a() { # [docker env options...]: a new container on the same folders, like an update
+  docker stop -t 30 "$(kname A)" >/dev/null 2>&1; docker rm -f "$(kname A)" >/dev/null 2>&1
+  run_keeper A "$@"
+  wait_for 90 sh -c "docker logs $(kname A) 2>&1 | grep 'Starting the backup program' >/dev/null"
+  wait_for 60 handshake "$(kname A)"
+  wait_for 60 connects "$SENDER" "$A_ADDR" 22
+}
+A_ADDR="$(sx python -c 'import json, sys; print(next(k["addr"] for k in json.load(open("/appdata/keepers.json"))["keepers"] if k["id"] == sys.argv[1]))' "$AID")"
+ENC_A="$(denc)"
+# Real secrets and a real encrypted path, put into both logs: the first must not arrive, the second
+# must arrive with its real name.
+kx A env "ENC=$ENC_A" python3 - <<'PY'
+import os
+import time
+from pathlib import Path
+
+folder = Path("/backups") / os.environ["ENC"] / "snapshots"
+snap = sorted(p for p in folder.iterdir() if not p.name.startswith("."))[-1]
+inside = sorted(p.name for p in snap.iterdir() if p.is_dir())
+names_key = Path("/etc/backup-controller/names-endpoint.key").read_text().strip()
+private = Path("/var/lib/rbs/wg/private.key").read_text().strip()
+share = next(
+    line.partition("=")[2]
+    for line in Path("/var/lib/rbs/smb.credentials").read_text().splitlines()
+    if line.startswith("password=")
+)
+text = [f"planted path {snap}/{name}" for name in inside]
+text += [f"planted {value} end" for value in (names_key, private, share)]
+text += ["planted from 192.168.77.5 and planted-person@example.org"]
+own = Path("/var/lib/rbs/logs/keeper.log")
+service = Path("/var/log/backup-controller/service.log")
+like = next(
+    line for line in reversed(service.read_text().splitlines()) if line[:4].isdigit() and " " in line
+)
+with own.open("a") as f:
+    f.writelines(f"{time.strftime('%Y-%m-%d %H:%M:%S')} keeper: {line}\n" for line in text)
+with service.open("a") as f:
+    f.writelines(f"{like} {line}\n" for line in text)
+PY
+kx A sh -c 'cat /etc/backup-controller/names-endpoint.key /var/lib/rbs/wg/private.key /var/lib/rbs/wg/preshared.key; sed -n "s/^password=//p" /var/lib/rbs/smb.credentials' | grep . >"$WORK/secrets"
+web GET "/keeper/$AID"
+has "Open logs" && pass "14a. the Keeper's page has Open logs" || fail "14a. the Keeper's page has Open logs"
+web GET "/logs/$AID"
+has "How far back?" && has "Download logs" && pass "14b. the Logs page has the choice and the button" || fail "14b. the Logs page"
+logs_get 24h logs1
+if [ "$W_STATUS" = 200 ] && has "TYPE application/zip" && has "MEMBERS backup-program.txt keeper.txt" && has "Alpha-logs-$(date +%Y)"; then pass "14c. a zip with both logs arrives, named after the Keeper"; else fail "14c. the zip arrives ($W_STATUS)"; printf '%s\n' "$W_BODY" | grep -o 'role="alert".*' | head -3; fi
+[ "$(grep -c 'planted path /backups/files/snapshots/[^/]*/\(docs\|many\)$' "$WORK/logs1/keeper.txt")" -ge 2 ] && pass "14d. the Keeper's log shows real names" || { fail "14d. real names in the Keeper's log"; grep "planted path" "$WORK/logs1/keeper.txt" | head -4; }
+[ "$(grep -c 'planted path /backups/files/snapshots/[^/]*/\(docs\|many\)$' "$WORK/logs1/backup-program.txt")" -ge 2 ] && pass "14e. the backup program's log shows real names" || { fail "14e. real names in the backup program's log"; grep "planted path" "$WORK/logs1/backup-program.txt" | head -4; tail -n 3 "$WORK/logs1/backup-program.txt"; }
+if [ "$(wc -l <"$WORK/secrets")" -ge 4 ] && [ "$(grep -h '^.*planted .* end' "$WORK"/logs1/*.txt | wc -l)" -ge 6 ] && ! grep -qFf "$WORK/secrets" "$WORK"/logs1/*.txt; then pass "14f. no key or password is in the files"; else fail "14f. no key or password is in the files"; fi
+! grep -q -e "192.168.77.5" -e "planted-person" "$WORK"/logs1/*.txt && pass "14g. local addresses and emails are hidden" || fail "14g. local addresses and emails are hidden"
+kx A grep -q "Your friend downloaded the logs (last 24 hours)" /var/lib/rbs/logs/keeper.log && grep "Your friend downloaded the logs (last 24 hours)" <<<"$(docker logs "$(kname A)" 2>&1)" >/dev/null && pass "14h. the Keeper notes the download, also in the container's log" || fail "14h. the Keeper notes the download"
+restart_keeper_a -e ALLOW_LOG_DOWNLOAD=no
+logs_get all logs2
+has "The Keeper&#x27;s owner has turned off log downloads." && [ ! -e "$WORK/logs2" ] && pass "14i. the owner's off switch is respected" || { fail "14i. the off switch"; printf '%s\n' "$W_BODY" | grep -o 'role="alert".*' | head -3; }
+restart_keeper_a
+logs_get all logs3
+[ "$W_STATUS" = 200 ] && grep -q "planted path" "$WORK/logs3/keeper.txt" && pass "14j. the log from before the new container is still there" || fail "14j. the older log is still there"
+# A Keeper from before this feature: its key runs the backup program's own command.
+kx A sh -c 'sed -i "s#/usr/local/bin/rbs-keeper remote-command#/usr/local/bin/backupctl remote-command#" /etc/sudoers.d/rbs-remote && for f in $(grep -rl "rbs-keeper remote-command" /etc/ssh /var/lib/rbs /run /home 2>/dev/null); do sed -i "s#/usr/local/bin/rbs-keeper remote-command#/usr/local/bin/backupctl remote-command#" "$f"; done'
+logs_get 24h logs4
+has "This Keeper needs an update before you can download its logs." && pass "14k. an older Keeper says it needs an update" || { fail "14k. an older Keeper"; printf '%s\n' "$W_BODY" | grep -o 'role="alert".*' | head -3; }
+restart_keeper_a
+page_has_soon 60 "Alpha" >/dev/null
+
 # --- 12. the remote screen in the browser -----------------------------------------------------
 
 echo "== 12. the remote screen"

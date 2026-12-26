@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from rbs import state as st
-from rbs.keeper import commands, folders, render, start, watch
+from rbs.keeper import commands, folders, logexport, render, start, watch
 
 
 def ed25519(byte):
@@ -78,6 +78,7 @@ def test_sudoers_is_validated_before_install(tmp_path, state, monkeypatch, valid
     monkeypatch.setattr(render, "SSHD_CONFIG", str(tmp_path / "sshd_config"))
     monkeypatch.setattr(render, "AUTHORIZED_KEYS", str(tmp_path / "authorized_keys"))
     monkeypatch.setattr(start, "ensure_host_key", lambda: None)
+    monkeypatch.setattr(logexport, "SWITCH_FILE", tmp_path / "log-download.json")
     calls = []
 
     def run_quiet(argv):

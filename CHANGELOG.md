@@ -3,6 +3,19 @@
 All notable changes to this project are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.26] - 2026-12-26
+
+### Added
+
+- You can download a Keeper's logs from your Sender to find out why a copy failed.
+- The Keeper keeps its own log through restarts and updates.
+
+### Changed
+
+- Log downloads are on after the update. The Keeper's owner can switch them off by setting
+  `ALLOW_LOG_DOWNLOAD` to `no` and restarting the Keeper.
+- The Keeper uses Backup Controller 0.7.8.
+
 ## [0.1.25] - 2026-12-23
 
 ### Added

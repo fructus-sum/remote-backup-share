@@ -42,6 +42,7 @@ from rbs.sender import (
     web_commands,
     web_guide,
     web_kit,
+    web_logs,
     web_notices,
     web_notify,
     web_p3,
@@ -56,7 +57,7 @@ from rbs.sender import (
 
 MAX_BODY = 4096
 MAX_COMMAND_BODY = 32 * 1024
-COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed|space)/([0-9a-f]{6})")
+COMMAND_ROUTE = re.compile(r"/(stops|email|run-missed|space|logs)/([0-9a-f]{6})")
 MAX_FOLDER_SKIP_BODY = 512 * 1024
 NOTIFY_ROUTE = re.compile(r"/notifications(?:/(email|ntfy|telegram)(?:/(remove|test|find))?)?")
 FOLDER_ID = r"f-[0-9a-f]{10}"
@@ -544,17 +545,18 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
         def _send(
             self,
             status: int,
-            page: str,
+            page: str | bytes,
             cookie: str = "",
             location: str = "",
             *,
             terminal: bool = False,
             attachment: str = "",
+            content_type: str = "text/plain; charset=utf-8",
         ) -> None:
-            data = page.encode("utf-8")
+            data = page if isinstance(page, bytes) else page.encode("utf-8")
             self.send_response(status)
             if attachment:
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
             else:
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -795,6 +797,16 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                     )
                 row = ctx.monitor.snapshot()[0].get(keeper.id)
                 return self._send(200, web_commands.space_page(keeper, csrf, row))
+            match = re.fullmatch(r"/logs/([0-9a-f]{6})", path)
+            if match:
+                keeper = self._keeper(match[1])
+                if keeper is None:
+                    return self._send(404, error_page("That Keeper is not here any more.", csrf))
+                if not commands.ready(ctx.directory, keeper):
+                    return self._send(
+                        403, error_page("Use the remote screen for this Keeper.", csrf)
+                    )
+                return self._send(200, web_logs.logs_page(keeper, csrf))
             match = re.fullmatch(r"/(screen|stops|email)/([0-9a-f]{6})", path)
             if match:
                 params = parse_qs(query)
@@ -1143,6 +1155,26 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
             return self._send(400, error_page("That request was not understood.", csrf))
 
+        def _logs_command(self, keeper: store.Keeper, form: dict[str, str], csrf: str) -> None:
+            chosen = form.get("range", "")
+            if form.get("action") != "download" or chosen not in web_logs.RANGE_WORDS:
+                return self._send(400, error_page("That request was not understood.", csrf))
+            when = ctx.now()
+            result = ctx.command_runner.download_logs(
+                keeper,
+                chosen,
+                lambda first, second: web_logs.build_file(first, second, when),
+            )
+            if result.word == "ok":
+                return self._send(
+                    200,
+                    result.data,
+                    attachment=web_logs.file_name(keeper.name, when),
+                    content_type="application/zip",
+                )
+            problem = web_logs.PROBLEMS.get(result.word, web_logs.PROBLEMS["unreadable"])
+            return self._send(200, web_logs.logs_page(keeper, csrf, chosen=chosen, problem=problem))
+
         def _keeper_command(
             self, kind: str, keeper_id: str, form: dict[str, str], csrf: str
         ) -> None:
@@ -1156,6 +1188,8 @@ def make_server(ctx: Context, address: str = "0.0.0.0", port: int = PORT) -> Thr
                 )
             if not commands.ready(ctx.directory, keeper):
                 return self._send(403, error_page("Use the remote screen for this Keeper.", csrf))
+            if kind == "logs":
+                return self._logs_command(keeper, form, csrf)
             if kind == "space":
                 return self._space_command(keeper, form, csrf)
             if kind == "stops":

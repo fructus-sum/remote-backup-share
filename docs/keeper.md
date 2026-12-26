@@ -6,7 +6,7 @@ For the friend who keeps a copy of someone else's files. You do not need to unde
 
 You keep a locked (encrypted) copy of a friend's files on your NAS or computer, in dated versions. **You can't read the files, and nobody who has your NAS can.** If your friend's NAS is lost, they ask you for a copy.
 
-The Keeper in release 0.1.25 uses Backup Controller 0.7.6.
+The Keeper in release 0.1.26 uses Backup Controller 0.7.8.
 
 You need Docker and enough free space for your friend’s files and the copies you keep. Ask your friend how much space their files take. The Keeper connects out to your friend's Sender. You do not forward any port, and the Keeper publishes no ports.
 
@@ -58,6 +58,19 @@ Agree on how much space your friend needs and what storage you provide (single d
 ## Speed limit
 
 `MAX_TRANSFER_SPEED_MBPS` is the most backup speed, in megabits per second (like your broadband speed), for example `20`. Empty or 0 means no limit. It caps how fast backups arrive, so a first backup does not swamp your internet or NAS. Change it and restart the container. The log says "Incoming backups are limited to N Mbit/s." or "Incoming backups are not speed-limited." Speed limits work on Unraid too. If the limit can't be set, the log says so in one line and backups run at full speed. You can use your router's own limit. If your friend limits the Sender's upload too, the lower limit applies. The value must be a whole number up to 10000.
+
+## Logs your friend can download
+
+Your friend can download the Keeper's own log and the backup program's log from their Sender. They can choose the last 24 hours, the last 7 days or everything still kept. The logs go only through the private tunnel. The Keeper writes a line in its log each time.
+
+The Keeper takes out passwords and keys and hides email addresses and local network addresses. Your friend can still see your public internet address, your mail server's name and any computer and folder names in the logs.
+
+Downloads are on by default, even after an update from an older version. To switch them off, set `ALLOW_LOG_DOWNLOAD` to `no` and restart the Keeper.
+
+- **Unraid** — Edit the container and set **Let your friend download the logs** to **no**. If you installed before 0.1.26, the setting may be missing. Choose **Add another Path, Port, Variable, Label or Device**. Choose **Variable** as the type. Enter `ALLOW_LOG_DOWNLOAD` for both the name and the key, and `no` for the value.
+- **Docker Compose** — Add the line `ALLOW_LOG_DOWNLOAD: "no"` under `environment:`.
+
+The Keeper now also saves its own log in the `logs` folder inside the folder that holds its pairing keys. It keeps up to about 30 MB and removes the oldest logs first.
 
 ## Email alerts
 
